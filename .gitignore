@@ -1,0 +1,58 @@
+# OS / エディタ
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+
+# Visual Studio / Rider / VS Code
+.vs/
+.idea/
+*.user
+*.suo
+*.VC.db
+*.VC.opendb
+*.ipch
+*.aps
+*.sln.docstates
+enc_temp_folder/
+
+# C++ ビルド成果物
+[Bb]uild/
+[Oo]ut/
+[Bb]in/
+x64/
+x86/
+Debug/
+Release/
+RelWithDebInfo/
+MinSizeRel/
+*.pdb
+*.idb
+*.ilk
+*.tlog
+*.lastbuildstate
+*.iobj
+*.ipdb
+*.exp
+*.log
+*.tmp
+
+# エンジン / ツールのキャッシュ・生成物
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Ll]ogs/
+[Uu]ser[Ss]ettings/
+[Mm]emoryCaptures/
+[Rr]ecordings/
+*.blend1
+imgui.ini
+
+# AI ツールのローカル設定（共有したいルールは CLAUDE.md / AGENTS.md に書いてコミットする）
+.claude/settings.local.json
+.agent/
+.cursor/
+
+# ライセンス上コミットすべきでない素材（必要になったらコメントを外す）
+# *.fbx
+# /Game/Assets/assets/
