@@ -30,10 +30,11 @@ add_library(aie_core STATIC
   src/bot.cpp
   src/platform_win32.cpp
   src/png.cpp
+  src/gltf_loader.cpp
   src/scene_gpu.cpp
   src/renderer.cpp
 )
-target_include_directories(aie_core PUBLIC src)
+target_include_directories(aie_core PUBLIC src PRIVATE third_party/cgltf)
 target_compile_options(aie_core PRIVATE /W4 /permissive- /utf-8 /EHsc /MP)
 target_compile_definitions(aie_core PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_link_libraries(aie_core PUBLIC d3d12 dxgi d3dcompiler windowscodecs ole32 user32 gdi32)
@@ -50,7 +51,8 @@ set_target_properties(AIEngine PROPERTIES
 add_custom_command(TARGET AIEngine POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/shaders" "$<TARGET_FILE_DIR:AIEngine>/shaders"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/scenes" "$<TARGET_FILE_DIR:AIEngine>/scenes"
-  COMMENT "Copying shaders and scenes next to AIEngine.exe"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:AIEngine>/assets"
+  COMMENT "Copying shaders, scenes and assets next to AIEngine.exe"
 )
 
 # ---------------------------------------------------------------- Studio editor executable (optional for early bootstrap)
@@ -67,6 +69,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/studio.cpp")
   add_custom_command(TARGET AIEngineStudio POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/shaders" "$<TARGET_FILE_DIR:AIEngineStudio>/shaders"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/scenes" "$<TARGET_FILE_DIR:AIEngineStudio>/scenes"
-    COMMENT "Copying shaders and scenes next to AIEngineStudio.exe"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:AIEngineStudio>/assets"
+    COMMENT "Copying shaders, scenes and assets next to AIEngineStudio.exe"
   )
 endif()

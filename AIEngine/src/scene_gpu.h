@@ -2,7 +2,11 @@
 #include <windows.h>
 #include <wrl/client.h>
 #include <d3d12.h>
+#include <DirectXMath.h>
+#include <cstdint>
+#include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "game.h"
@@ -10,6 +14,9 @@
 
 // Draws the scene's DrawItem list into an internal offscreen color target (Direct3D 12).
 // Shared by the native runtime (AIEngine.exe) and the Studio editor (AIEngineStudio.exe).
+//
+// Sprint 1 additions: directional shadow map (PCF), PNG textures for procedural meshes,
+// static glTF/GLB models (baseColor factor/texture), sky pass, filmic tone mapping.
 class SceneGpu {
 public:
   SceneGpu() = default;
@@ -19,13 +26,17 @@ public:
 
   // srvCpu: optional CPU handle of an SRV descriptor (in a shader-visible heap) that receives
   // a view of the color target. Pass nullptr when sampling is not needed.
-  void init(ID3D12Device* device, int width, int height, const std::string& shaderPath,
+  // queue is used for synchronous texture / model uploads.
+  void init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, int height, const std::string& shaderPath,
             const D3D12_CPU_DESCRIPTOR_HANDLE* srvCpu);
   void shutdown();
 
   // Records the scene pass into cmd. On return the color target is in PIXEL_SHADER_RESOURCE state.
   void record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, const RenderCfg& rc,
               const std::vector<DrawItem>& items);
+
+  // Non-fatal asset warnings (missing texture/model, etc.) collected since the last call.
+  std::vector<std::string> takeAssetMessages();
 
   ID3D12Resource* colorResource() const { return offscreen_.Get(); }
   int width() const { return width_; }
@@ -39,20 +50,90 @@ private:
     UINT count = 0;
   };
 
+  struct TexEntry {
+    std::string key;
+    uint64_t mtime = 0;
+    UINT srvIndex = 1;
+    int width = 0;
+    int height = 0;
+    Microsoft::WRL::ComPtr<ID3D12Resource> res;
+  };
+
+  struct ModelPart {
+    Microsoft::WRL::ComPtr<ID3D12Resource> vb;
+    Microsoft::WRL::ComPtr<ID3D12Resource> ib;
+    D3D12_VERTEX_BUFFER_VIEW vbv{};
+    D3D12_INDEX_BUFFER_VIEW ibv{};
+    UINT indexCount = 0;
+    float baseColor[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    UINT texSrvIndex = 1;
+  };
+
+  struct ModelInstance {
+    int part = 0;
+    DirectX::XMFLOAT4X4 matrix{};
+  };
+
+  struct ModelEntry {
+    std::string path;
+    uint64_t mtime = 0;
+    std::vector<ModelPart> parts;
+    std::vector<ModelInstance> instances;
+    bool failed = false;
+  };
+
   void createMesh(int slot, const std::vector<float>& verts);
   void createMeshes();
+
+  // Descriptor / resource helpers
+  D3D12_CPU_DESCRIPTOR_HANDLE srvCpu(UINT index) const;
+  D3D12_GPU_DESCRIPTOR_HANDLE srvGpu(UINT index) const;
+
+  // Asset helpers (textures / models). Return SRV heap index (1 = default white) on success.
+  UINT uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, int h);
+  UINT createWhiteTexture();
+  UINT ensureTexture(const std::string& relPath);
+  int ensureModel(const std::string& relPath);
+  void runUploadCommands();
+  void addAssetMessage(const std::string& msg);
 
   int width_ = 0;
   int height_ = 0;
   Microsoft::WRL::ComPtr<ID3D12Device> device_;
+  Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue_;
   Microsoft::WRL::ComPtr<ID3D12Resource> offscreen_;
   Microsoft::WRL::ComPtr<ID3D12Resource> depth_;
+  Microsoft::WRL::ComPtr<ID3D12Resource> shadowMap_;
   Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtvHeap_;
   Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> dsvHeap_;
+  Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> srvHeap_;
+  UINT srvInc_ = 0;
+  UINT dsvInc_ = 0;
   Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSig_;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> skyPso_;
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> shadowPso_;
   MeshGPU meshes_[4];
+
+  // Per-frame constant buffer ring (root CBV).
+  Microsoft::WRL::ComPtr<ID3D12Resource> frameCB_;
+  float* frameCbMapped_ = nullptr;
+  UINT frameSlot_ = 0;
+
+  // Synchronous upload command objects (textures / models).
+  Microsoft::WRL::ComPtr<ID3D12CommandAllocator> uploadAlloc_;
+  Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> uploadCmd_;
+  Microsoft::WRL::ComPtr<ID3D12Fence> uploadFence_;
+  HANDLE uploadEvent_ = nullptr;
+  UINT64 uploadFenceValue_ = 0;
+
+  std::vector<TexEntry> textures_;
+  UINT nextSrvIndex_ = 2;  // 0 = shadow map, 1 = default white
+  std::vector<std::unique_ptr<ModelEntry>> models_;
+  std::unordered_map<std::string, int> modelIndex_;
+
   D3D12_RESOURCE_STATES state_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+  D3D12_RESOURCE_STATES shadowState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
   bool initialized_ = false;
+  std::vector<std::string> assetMessages_;
 };

@@ -34,6 +34,9 @@ struct RenderCfg {
 struct EntityDef {
   std::string id;
   MeshKind mesh = MeshKind::Cube;
+  // Optional asset overrides (Sprint 1): texture on procedural meshes, or a static glTF/GLB model.
+  std::string texture;
+  std::string model;
   // transform
   Vec3 pos{0.0f, 0.0f, 0.0f};
   Vec3 scale{1.0f, 1.0f, 1.0f};

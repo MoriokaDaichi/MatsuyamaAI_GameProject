@@ -1017,6 +1017,23 @@ static bool colorEdit3(const char* label, Vec3& v, ImGuiColorEditFlags flags = 0
   return false;
 }
 
+// Editable std::string field backed by a shared char buffer (refreshed whenever the bound string changes
+// and the widget is not being edited). Used for the optional texture / model asset paths.
+static bool inputStringField(const char* label, std::string& value) {
+  static char buf[256];
+  static const void* bound = nullptr;
+  const bool editing = bound == static_cast<const void*>(&value) && ImGui::IsAnyItemActive();
+  if (bound != static_cast<const void*>(&value) || (!editing && std::strncmp(buf, value.c_str(), sizeof(buf)) != 0)) {
+    std::snprintf(buf, sizeof(buf), "%s", value.c_str());
+    bound = static_cast<const void*>(&value);
+  }
+  if (ImGui::InputText(label, buf, sizeof(buf))) {
+    value = buf;
+    return true;
+  }
+  return false;
+}
+
 static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size) {
   ImGui::SetNextWindowPos(pos);
   ImGui::SetNextWindowSize(size);
@@ -1048,6 +1065,9 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
       }
     }
     ImGui::TextDisabled("メッシュ");
+    changed |= inputStringField("テクスチャ (PNG)", e.texture);
+    changed |= inputStringField("モデル (glTF/GLB)", e.model);
+    ImGui::TextDisabled("アセットパスは AIEngine フォルダ基準 (例: assets/textures/crate.png)");
 
     if (ImGui::CollapsingHeader("トランスフォーム", ImGuiTreeNodeFlags_DefaultOpen)) {
       changed |= dragFloat3("位置", e.pos, 0.05f, -200.0f, 200.0f);
@@ -2024,7 +2044,7 @@ int main(int argc, char** argv) {
   // ---------- Scene GPU pass (1280x720 offscreen color target sampled by the viewport) ----------
   SceneGpu sceneGpu;
   try {
-    sceneGpu.init(dx.device.Get(), 1280, 720, studioResolve("shaders/basic.hlsl"), &vpSrvCpu);
+    sceneGpu.init(dx.device.Get(), dx.queue.Get(), 1280, 720, studioResolve("shaders/basic.hlsl"), &vpSrvCpu);
   } catch (const std::exception& e) {
     fatalBox(std::string("シーン描画の初期化に失敗しました: ") + e.what());
     return 1;
@@ -2068,6 +2088,7 @@ int main(int argc, char** argv) {
     // Make sure the previous frame has finished on the GPU before building the UI: UI code may upload
     // texture previews or release cached textures synchronously.
     dx.waitIdle();
+    for (const std::string& assetMsg : sceneGpu.takeAssetMessages()) studioLog(LogLevel::Warning, assetMsg);
     ImGui_ImplDX12_NewFrame();
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();

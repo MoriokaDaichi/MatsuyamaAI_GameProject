@@ -1,4 +1,5 @@
-// AIEngine mesh + sky shader (Sprint 1: gradient sky, linear lighting, filmic tone mapping, gamma).
+// AIEngine Sprint 1 shader: textured/vertex-lit meshes, directional shadow map (PCF),
+// gradient sky pass, linear lighting + filmic tone mapping + gamma.
 // Compiled at startup by the engine with D3DCompile, so shader edits do not need a C++ rebuild.
 
 #pragma pack_matrix(row_major)
@@ -6,26 +7,33 @@
 cbuffer Frame : register(b0)
 {
     float4x4 gViewProj;
-    float4 gCamPos;    // xyz: camera world position
-    float4 gSunDir;    // xyz: normalized direction TO the sun, w: fog density
-    float4 gAmbient;   // rgb: ambient light color (sRGB-authored)
-    float4 gFogColor;  // rgb: fog / horizon color (sRGB-authored)
+    float4x4 gLightViewProj;
+    float4 gCamPos;        // xyz: camera world position
+    float4 gSunDir;        // xyz: normalized direction TO the sun, w: fog density
+    float4 gAmbient;       // rgb: ambient light color (sRGB-authored)
+    float4 gFogColor;      // rgb: fog / horizon color (sRGB-authored)
+    float4 gShadowParams;  // x: texel size, y: depth bias, z: normal offset, w: enabled
 };
 
 cbuffer Object : register(b1)
 {
-    float4x4 gModel;   // mesh: model matrix; sky pass: inverse(view * projection)
+    float4x4 gModel;       // mesh: model matrix; sky pass: inverse(view * projection)
 };
 
 cbuffer Material : register(b2)
 {
-    float4 gColor;     // rgb: base color (sRGB-authored), a: 1 = grid floor
+    float4 gColor;         // rgb: base color (multiplied with texture, sRGB-authored)
 };
 
 cbuffer Material2 : register(b3)
 {
-    float4 gEmissive;  // rgb: emissive radiance (linear HDR)
+    float4 gEmissive;      // rgb: emissive color (sRGB-authored HDR); w: flags (bit0 = grid floor)
 };
+
+Texture2D gTexture : register(t0);
+Texture2D gShadowMap : register(t1);
+SamplerState gSampler : register(s0);
+SamplerComparisonState gShadowSampler : register(s1);
 
 static const float kExposure = 1.0;
 static const float kGamma = 2.2;
@@ -55,10 +63,37 @@ float3 grade(float3 linearColor)
     return toGamma(toneMap(linearColor * kExposure));
 }
 
+// 3x3 PCF shadow lookup: returns 0 (in shadow) .. 1 (lit).
+float sampleShadow(float3 worldPos)
+{
+    if (gShadowParams.w < 0.5) return 1.0;
+    float4 sp = mul(float4(worldPos, 1.0), gLightViewProj);
+    float3 ndc = sp.xyz / sp.w;
+    float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    float depth = ndc.z - gShadowParams.y;
+    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) return 1.0;
+    if (depth <= 0.0 || depth >= 1.0) return 1.0;
+    float sum = 0.0;
+    float texel = gShadowParams.x;
+    [unroll] for (int dy = -1; dy <= 1; ++dy)
+    {
+        [unroll] for (int dx = -1; dx <= 1; ++dx)
+        {
+            // Manual depth comparison (avoids comparison-sampler state; depth bias is already applied above).
+            float stored = gShadowMap.SampleLevel(gSampler, uv + float2(dx, dy) * texel, 0);
+            sum += (depth <= stored + 0.00002) ? 1.0 : 0.0;
+        }
+    }
+    return sum / 9.0;
+}
+
+// ------------------------------------------------------------------ Main mesh pass
+
 struct VSInput
 {
     float3 pos : POSITION;
     float3 nrm : NORMAL;
+    float2 uv : TEXCOORD0;
 };
 
 struct PSInput
@@ -66,6 +101,7 @@ struct PSInput
     float4 sv : SV_POSITION;
     float3 worldPos : TEXCOORD0;
     float3 nrm : TEXCOORD1;
+    float2 uv : TEXCOORD2;
     float4 color : COLOR0;
 };
 
@@ -76,6 +112,7 @@ PSInput VSMain(VSInput input)
     o.worldPos = world.xyz;
     o.nrm = mul(float4(input.nrm, 0.0), gModel).xyz;
     o.sv = mul(float4(world.xyz, 1.0), gViewProj);
+    o.uv = input.uv;
     o.color = gColor;
     return o;
 }
@@ -83,14 +120,16 @@ PSInput VSMain(VSInput input)
 float4 PSMain(PSInput input) : SV_TARGET
 {
     float3 n = normalize(input.nrm);
-    float3 baseSrgb = input.color.rgb;
+    float3 texRgb = gTexture.Sample(gSampler, input.uv).rgb;
+    float3 baseSrgb = input.color.rgb * texRgb;
 
     // Emissive colors are authored like bright display colors; convert them to linear radiance.
     float3 emissiveLin = toLinear(saturate(gEmissive.rgb)) * kEmissiveGain;
 
-    // Grid lines on flagged floor geometry (anti-aliased with screen-space derivatives).
-    if (gColor.a > 0.5)
+    int flags = (int)(gEmissive.w + 0.5);
+    if ((flags & 1) != 0)
     {
+        // Grid lines on flagged floor geometry (anti-aliased with screen-space derivatives).
         float2 g = input.worldPos.xz / 2.0;
         float2 d = abs(frac(g - 0.5) - 0.5) / max(fwidth(g), 1e-5);
         float gridLine = 1.0 - saturate(min(d.x, d.y));
@@ -107,7 +146,9 @@ float4 PSMain(PSInput input) : SV_TARGET
     float3 V = normalize(gCamPos.xyz - input.worldPos);
     float3 H = normalize(L + V);
 
-    float ndl = saturate(dot(n, L));
+    float shadow = sampleShadow(input.worldPos);
+    float ndlRaw = saturate(dot(n, L));
+    float ndl = ndlRaw * shadow;
     float spec = pow(saturate(dot(n, H)), 48.0) * 0.50 * ndl;
     float rim = pow(1.0 - saturate(dot(n, V)), 3.3) * 0.45;
     float hemi = 0.65 + 0.35 * saturate(n.y * 0.5 + 0.5);
@@ -122,6 +163,22 @@ float4 PSMain(PSInput input) : SV_TARGET
     color = lerp(color, toLinear(gFogColor.rgb), fog);
 
     return float4(grade(color), 1.0);
+}
+
+// ------------------------------------------------------------------ Shadow depth pass
+
+struct ShadowVSInput
+{
+    float3 pos : POSITION;
+    float3 nrm : NORMAL;
+};
+
+float4 ShadowVSMain(ShadowVSInput input) : SV_POSITION
+{
+    // Offset slightly along the normal to reduce shadow acne.
+    float3 pushed = input.pos + input.nrm * (gShadowParams.z * 0.6);
+    float4 world = mul(float4(pushed, 1.0), gModel);
+    return mul(float4(world.xyz, 1.0), gLightViewProj);
 }
 
 // ------------------------------------------------------------------ Sky pass

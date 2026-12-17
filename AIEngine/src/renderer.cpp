@@ -132,7 +132,7 @@ void Renderer::init(HWND hwnd, int width, int height, const std::string& shaderP
   if (!fenceEvent_) throw std::runtime_error("CreateEventW failed");
 
   // --- Scene pass (shaders, pipeline state, meshes, offscreen color/depth targets)
-  scene_.init(device_.Get(), width_, height_, shaderPath, nullptr);
+  scene_.init(device_.Get(), queue_.Get(), width_, height_, shaderPath, nullptr);
   initialized_ = true;
 }
 
