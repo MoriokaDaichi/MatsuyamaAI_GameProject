@@ -4,7 +4,7 @@
 3 人のチームメンバーがそれぞれの AI（DeepSeek Flash など）で作業する。作業前にこのファイルと `llms.txt` を読むこと。
 
 ## プロジェクトの北極星
-- **Windows ネイティブ（.exe） / C++20 / Direct3D 12**。外部依存は **vendoring 済みの Dear ImGui（`third_party/imgui/`、MIT）のみ**。新規の外部ライブラリ導入は必ず提案・合意してから（勝手に増やさない）。
+- **Windows ネイティブ（.exe） / C++20 / Direct3D 12**。外部依存は **vendoring 済みの Dear ImGui（`third_party/imgui/`、MIT）と cgltf（`third_party/cgltf/`、MIT）のみ**（cgltf は Sprint 1 で glTF/GLB 読み込み用にチーム承認済み）。新規の外部ライブラリ導入は必ず提案・合意してから（勝手に増やさない）。
 - **テキストが正本（Source of Truth）**。シーン・設定・レポート・ログ・AI への依頼メモはすべて JSON。GUI は独自のバイナリ形式を持たず、同じ JSON を読み書きするビューに過ぎない。
 - **AI の操作面は CLI / JSON / ファイル、人間の操作面は AIEngine Studio（`AIEngineStudio.exe`）**。互いの変更はライブリロードで反映し合う。
 - **AI が自分で実装し、起動し、スクリーンショットを見て、自動プレイテストで合否を判定できる** 状態を常に保つ。
@@ -35,14 +35,14 @@ tools\studio.bat                    :: Studio をリポジトリルートから�
 - 終了コード: `sim`/`watch` は合格 0、不合格 1、引数エラー 2。
 
 ## ソース構成（Sprint 0 以降）
-- `aie_core` 静的ライブラリ: `json`, `scene`, `game`, `bot`, `platform_win32`, `png`, `scene_gpu`, `renderer`
+- `aie_core` 静的ライブラリ: `json`, `scene`, `game`, `bot`, `platform_win32`, `png`, `gltf_loader`, `scene_gpu`, `renderer`
 - `imgui` 静的ライブラリ: `third_party/imgui/` の必要ファイルのみ（Win32 + DX12 バックエンド）。`/w` で警告抑止
 - `AIEngine.exe`: `src/main.cpp` のみ（ランタイム CLI）
 - `AIEngineStudio.exe`: `src/studio.cpp` のみ（GUI、`WIN32_EXECUTABLE` + `/ENTRY:mainCRTStartup`）
 
 ## 既知の技術メモ（D3D12 / Win32 / ImGui）
 - **SceneGpu**（`scene_gpu.h/.cpp`）: シェーダ読込・ルートシグネチャ・PSO・4 メッシュ・オフスクリーン RT・深度を所有。`record(cmd, cam, rc, items)` は RT を `RENDER_TARGET` に遷移→描画→`PIXEL_SHADER_RESOURCE` で終える。ランタイム（`Renderer`）はその後 `COPY_SOURCE` に遷移してバックバッファ／読み戻しへコピー。Studio は SRV としてビューポートに描画。
-- **ルートシグネチャ**: ルート定数 4 ブロック（`b0` 32 + `b1` 16 + `b2` 4 + `b3` 4 = 56 DWORD、上限 64）。`b0` = viewProj/camPos/sunDir+fog/ambient/fogColor、`b1` = model、`b2` = color(rgb)+grid(a)、`b3` = emissive(rgb)。増やすときは上限に注意。
+- **ルートシグネチャ**: Sprint 1 で v2 に変更（param0 = Frame 定数 CBV、param1..3 = ルート定数 `b1`/`b2`/`b3`、param4..5 = SRV テーブル `t0`/`t1`）。詳細は下の「レンダリング v2（Sprint 1）」を参照。
 - **HLSL**: `#pragma pack_matrix(row_major)` + `mul(float4(p,1), M)` の行ベクトル規約。C++ 側は DirectXMath の S*R*T をそのまま渡す。`sunDir` は「光源の方向」。HLSL の予約語に注意（`line` などは変数名にできない）。
 - **場所に依存する名前**: MSVC の `/I src` があるため、`src/` に `math.h` や `windows.h` など標準ヘッダと同名のファイルを置かない。
 - **Studio の D3D12 構成**（`studio.cpp` の `Dx12Host`）: デバイス・キュー・スワップチェーン（`R8G8B8A8_UNORM`、FLIP_DISCARD、2 バッファ）・RTV ヒープ・**shader-visible SRV ヒープ（64 個）** を所有。ImGui の DX12 バックエンドには `SrvDescriptorAllocFn/FreeFn` でこのヒープを貸し出す。`SceneGpu` のビューポート SRV は同じヒープから 1 個予約し、`ImTextureID` に `D3D12_GPU_DESCRIPTOR_HANDLE.ptr` を入れて `ImGui::Image(ImTextureRef(id), ...)` で表示する（ImGui 1.93 のテクスチャ API）。
@@ -52,6 +52,12 @@ tools\studio.bat                    :: Studio をリポジトリルートから�
 - **JSON**: オブジェクトは挿入順を保持する `std::vector<std::pair<std::string, Json>>`（旧 `std::map` ではない）。数値は `%.9g`。`json.cpp` のパーサは UTF-8 BOM を許容する（PowerShell 等が付けるため）。
 - **プレイテストハブ**: `runHeadlessPlaytest()` を呼び、`reports/studio_playtest.json` に保存する。`sim` と同じ計算・同じ `stateHash` になる。
 
+- **レンダリング（Sprint 1〜）**: `basic.hlsl` はリニアライティング → フィルミックトーンマップ → ガンマの順。素材色・ambient・fog は sRGB としてリニア化し、ライト（ambient/sun）もリニア前提のため `kExposure = 1.0`。`emissive` は sRGB 風の表示色を `saturate` してリニア化 × `kEmissiveGain (1.15)`、床グリッドは床シェーダー内で加算。空パス `SkyVSMain/SkyPSMain` は深度無効のフルスクリーン三角形で、`gModel`（b1）に `inverse(view * proj)` を入れて本描画前に 1 回だけ `DrawInstanced(3)`。空の地平線色は `fogColor` から導出し、地平線でフォグ色と一致する。
+- **Studio の PNG プレビュー**: `loadTextureCached()` が WIC で BGRA にデコード → アップロードバッファ経由で D3D12 テクスチャ化 → `dx.srvAlloc` から SRV を 1 個予約して `ImTextureID` として返す。GPU が空いている必要があるので、Studio のフレーム冒頭で `dx.waitIdle()` を呼んでから UI を構築する（この waitIdle を消さないこと）。コンテンツ再読込時は `freeAllTextures()` で SRV を返却する。キャッシュは 16 枚を超えると全解放。
+- **Studio のウィンドウサイズ**: プライマリモニタの作業領域（`GetMonitorInfoW` の物理ピクセル）に収まるようクライアントサイズをクランプする。2018x1172 のウィンドウが 2560x1440（125% 表示）の画面に収まる前提でレイアウトを確認している。
+- **レンダリング v2（Sprint 1）**: ルートシグネチャは param0=Frame 定数 CBV、param1..3=ルート定数 b1(16)/b2(4)/b3(4)、param4=SRV テーブル t0（マテリアルテクスチャ）、param5=SRV テーブル t1（シャドウマップ）、静的サンプラ s0（リニアラップ）/s1（比較・未使用でも宣言あり）。gEmissive.w（b3.w）はフラグ（bit0=グリッド床）。SceneGpu::init(device, queue, w, h, shaderPath, srvCpu)。SRV ヒープは 256 個で、index0=シャドウマップ（R32_TYPELESS を DSV D32_FLOAT / SRV R32_FLOAT、2048²）、index1=白 1x1 テクスチャ、index2..=キャッシュしたテクスチャ/モデル埋め込みテクスチャ。シャドウは深度専用パス（ShadowVSMain、法線方向に少し押し出し、PS 無し）→ メインで 3x3 PCF（SampleLevel(gSampler) による手動比較）。ライトは sunDir から XMMatrixLookAtRH＋XMMatrixOrthographicRH(±26, 1..140)。**床メッシュの法線は +Y を明示すること**（以前 pushTri の巻き順で -Y になり、床に太陽光と影が乗らないバグがあった）。
+- **テクスチャ / モデル**: シーン entity に任意で "texture": "assets/..." と "model": "assets/....glb" を追加（EntityDef::texture/model → DrawItem）。同時指定時は model が優先。パスは cwd → exe ディレクトリの順に解決（assets はビルド時に exe 隣へコピー）。ensureTexture() はパス+mtime でキャッシュし、WIC で BGRA デコード→アップロード用コマンドリストで同期アップロード。ensureModel() は loadGltfModel()（cgltf。静的三角形、POSITION/NORMAL/TEXCOORD_0、baseColorFactor/Texture、ノード階層をワールド行列に展開。スキニング/モーフは未適用）で読み込み、プリミティブごとに VB/IB を作成。**cgltf のノード行列は column-major の列ベクトル規約だが、16 float をそのままコピーすれば DirectXMath の row-major 行ベクトル行列として正しい**（転置すると平行移動が w 列に入り投影が壊れる）。モデル描画は inst.matrix * entityMatrix。失敗時はマゼンタのキューブでフォールバックし、takeAssetMessages() に警告を溜める（Studio は毎フレーム先頭で拾ってコンソールへ）。
+- **シーン更新時のアセット再読込**: Studio で texture/model パスを編集すると applySceneEdit → game.load で次フレームの record() が新パスを ensureTexture/ensureModel で読み込む。テクスチャは mtime 変更で再アップロード、モデルは新エントリを追加して modelIndex_ を差し替え（旧リソースは解放せず保持）。
 ## 実装の流れ（推奨）
 1. 変更内容をコンポーネント/データ/CLI/Studio のどこに置くか決める（ゲーム固有のルールは `game.cpp` と `scenes/*.json` に閉じ込める）。
 2. 実装 → `tools\build.bat` → `sim` で合格と `stateHash` 確認 → `watch --shots` または Studio の PrintWindow キャプチャで画像確認。

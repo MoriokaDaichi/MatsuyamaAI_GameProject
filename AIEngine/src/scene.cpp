@@ -83,6 +83,8 @@ void saveScene(const SceneDef& s, const std::string& path) {
     Json ej = Json::makeObject();
     ej.set("id", Json::makeString(e.id));
     ej.set("mesh", Json::makeString(meshToString(e.mesh)));
+    if (!e.texture.empty()) ej.set("texture", Json::makeString(e.texture));
+    if (!e.model.empty()) ej.set("model", Json::makeString(e.model));
     Json t = Json::makeObject();
     t.set("pos", vec3Json(e.pos));
     t.set("scale", vec3Json(e.scale));
@@ -198,9 +200,20 @@ SceneDef loadScene(const std::string& path) {
     EntityDef e;
     e.id = ej.has("id") ? ej.at("id").string("") : "";
     if (e.id.empty()) e.id = "entity_" + std::to_string(index);
-    if (!ej.has("mesh")) throw std::runtime_error("scene: entity '" + e.id + "' is missing 'mesh'");
-    if (!ej.at("mesh").isString()) throw std::runtime_error("scene: entity '" + e.id + "' has a non-string 'mesh'");
-    e.mesh = meshFromString(ej.at("mesh").string(""));
+    if (ej.has("texture")) {
+      if (!ej.at("texture").isString()) throw std::runtime_error("scene: entity '" + e.id + "' has a non-string 'texture'");
+      e.texture = ej.at("texture").string("");
+    }
+    if (ej.has("model")) {
+      if (!ej.at("model").isString()) throw std::runtime_error("scene: entity '" + e.id + "' has a non-string 'model'");
+      e.model = ej.at("model").string("");
+    }
+    if (ej.has("mesh")) {
+      if (!ej.at("mesh").isString()) throw std::runtime_error("scene: entity '" + e.id + "' has a non-string 'mesh'");
+      e.mesh = meshFromString(ej.at("mesh").string(""));
+    } else if (e.model.empty()) {
+      throw std::runtime_error("scene: entity '" + e.id + "' is missing 'mesh'");
+    }
 
     if (ej.has("transform")) {
       const Json& t = ej.at("transform");

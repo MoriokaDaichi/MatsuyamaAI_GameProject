@@ -28,6 +28,8 @@ struct DrawItem {
   Vec3 emissive{0.0f, 0.0f, 0.0f};
   float yaw = 0.0f;
   bool grid = false;
+  std::string texture;  // optional PNG texture for procedural meshes
+  std::string model;    // optional static glTF/GLB model path (replaces the procedural mesh)
 };
 
 struct CollectEvent {
