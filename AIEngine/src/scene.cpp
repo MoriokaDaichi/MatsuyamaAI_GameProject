@@ -290,5 +290,9 @@ SceneDef loadScene(const std::string& path) {
   }
 
   if (s.entities.empty()) throw std::runtime_error("scene: 'entities' is empty");
+  for (const EntityDef& e : s.entities) {
+    if (e.id == "player" && e.collectible)
+      throw std::runtime_error("scene: entity 'player' cannot be a collectible (remove its 'collectible' block)");
+  }
   return s;
 }

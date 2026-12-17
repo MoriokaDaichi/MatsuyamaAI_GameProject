@@ -50,7 +50,8 @@ void Game::reset() {
     e.phase = 0.0f;
     e.active = true;
     e.triggerInside = false;
-    if (d.collectible) {
+    // The player is never a collectible: if it were, it would pick itself up at frame 1 (distance 0) and vanish.
+    if (d.collectible && i != playerIndex) {
       totalOrbs++;
       e.phase = (float)orbCounter * 0.77f;
       orbCounter++;
@@ -208,7 +209,7 @@ void Game::step(const InputState& inRaw, float dt) {
   // --- Collectibles: bob, spin, and check pickup against the player.
   for (int i = 0; i < (int)entities.size(); ++i) {
     Entity& e = entities[i];
-    if (!e.def.collectible || !e.active) continue;
+    if (i == playerIndex || !e.def.collectible || !e.active) continue;
     if (e.def.bobAmp != 0.0f || e.def.bobFreq != 0.0f) {
       e.pos.y = e.def.pos.y + e.def.bobAmp * std::sin(time * e.def.bobFreq + e.phase);
     }
@@ -255,7 +256,7 @@ int Game::nearestOrbIndex() const {
   const Vec3 p = entities[playerIndex].pos;
   for (int i = 0; i < (int)entities.size(); ++i) {
     const Entity& e = entities[i];
-    if (!e.def.collectible || !e.active) continue;
+    if (i == playerIndex || !e.def.collectible || !e.active) continue;
     const float dx = e.pos.x - p.x;
     const float dz = e.pos.z - p.z;
     const float d2 = dx * dx + dz * dz;

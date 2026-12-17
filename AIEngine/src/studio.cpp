@@ -1194,6 +1194,11 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
 
   if (st.selected >= 0 && st.selected < (int)st.sceneDef.entities.size()) {
     EntityDef& e = st.sceneDef.entities[st.selected];
+    // Self-heal an old unsaved edit where the player had been ticked as a collectible.
+    if (e.id == "player" && e.collectible) {
+      e.collectible = false;
+      changed = true;
+    }
     ImGui::TextColored(kColAccent, "%s", e.id.c_str());
     ImGui::SameLine();
     if (e.id == "player") ImGui::TextColored(kColOk, "[プレイヤー]");
@@ -1246,7 +1251,12 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
       if (e.trigger) changed |= ImGui::DragFloat("トリガー半径", &e.triggerRadius, 0.05f, 0.1f, 30.0f, "%.2f");
     }
     if (ImGui::CollapsingHeader("コレクティブル (collectible)", ImGuiTreeNodeFlags_DefaultOpen)) {
-      changed |= ImGui::Checkbox("集められる結晶にする", &e.collectible);
+      const bool isPlayerEntity = (e.id == "player");
+      if (isPlayerEntity) ImGui::BeginDisabled();
+      bool collectible = e.collectible;
+      if (ImGui::Checkbox("集められる結晶にする", &collectible) && !isPlayerEntity) e.collectible = collectible;
+      if (isPlayerEntity) ImGui::EndDisabled();
+      if (isPlayerEntity) ImGui::TextDisabled("プレイヤーはコレクティブルにできません（自分を回収して消えてしまうため）");
       if (e.collectible) changed |= ImGui::DragFloat("取得半径", &e.collectRadius, 0.05f, 0.1f, 10.0f, "%.2f");
     }
     if (ImGui::CollapsingHeader("モーション (motion)", ImGuiTreeNodeFlags_DefaultOpen)) {
