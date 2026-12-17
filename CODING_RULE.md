@@ -6,7 +6,7 @@
 
 **優先順位**: 1. `AIEngine/AGENTS.md` の不変条件（決定論性など） > 2. この規約 > 3. 周りの既存コードの流儀。迷ったら、そのファイルの周りに合わせる。
 
-> `AIEngine/` はチームで作っているエンジンなので、OVERFLOW のときの学校配布エンジンのように「触らないもの」ではない。ただし `AIEngine/AGENTS.md` の不変条件と `llms.txt` の仕様を壊さないこと。
+> `AIEngine/` はチームで作っているエンジンなので、必要なら誰でも手を入れてよい。ただし `AIEngine/AGENTS.md` の不変条件と `llms.txt` の仕様を壊さないこと。
 
 ## 基本ルール
 
@@ -17,7 +17,7 @@
 | R-03 | ファイル名 | snake_case。例: `game.cpp`、`platform_win32.cpp`、`basic.hlsl` | エンジンの既存ファイルがこの形。ファイル名を見ただけで中身の種類（ゲームロジック、Win32 層など）が分かる |
 | R-04 | クラス・構造体・enum 名 | UpperCamelCase。例: `Game`、`EntityDef`、`MeshKind` | C++ では名前の形以外に「型か値か」を一目で見分ける手段がない。型名を大文字始まりに固定しておけば、宣言を読み返さずに済む |
 | R-05 | 関数名 | メンバ関数・自由関数ともに lowerCamelCase。動詞、または名詞＋動詞で始める。例: `step()`、`buildDrawList()`、`loadScene()`、`writePngBgra()`、`playerPos()`、`width()` | エンジンの既存コードがこの形（`Game::step`、`Json::parse`、`vlen` など）。ローカル変数・引数も lowerCamelCase にする。小文字始まりは「関数と値」、大文字始まりは「型」という使い分けになる |
-| R-06 | クラスのメンバ変数 | 末尾に `_` を付ける。例: `width_`、`rng_`、`fenceEvent_` | エンジンの既存コードがこの形（`Renderer`、`Bot`、`Window`）。`SetEnable(bool enable)` のように引数名とメンバ名が同じ単語になっても、`_` があれば「引数か、メンバか」を毎回確認せずに済む。**OVERFLOW の `m_` 接頭辞とは違うので注意** |
+| R-06 | クラスのメンバ変数 | 末尾に `_` を付ける。例: `width_`、`rng_`、`fenceEvent_` | エンジンの既存コードがこの形（`Renderer`、`Bot`、`Window`）。`setSpeed(float speed)` のように引数名とメンバ名が同じ単語になっても、`_` があれば「引数か、メンバか」を毎回確認せずに済む。`m_` 接頭辞は使わない |
 | R-07 | 構造体の公開メンバ | 末尾に `_` を付けない lowerCamelCase。例: `x`、`jump`、`moveSpeed`、`arenaHalf` | クラスと構造体を書き分けるのは、「ふるまいを持つ実体」と「ただのデータの入れ物」を区別したいから。`_` の有無をその境界線にすると、名前を見ただけでどちら側か分かる。`InputState` や `EntityDef` がこの形 |
 | R-08 | enum | 新規は `enum class`。列挙子は PascalCase。例: `enum class MeshKind { Sphere, Cube, Plane, Diamond };`、`Json::Type::Object` | `enum class` ならスコープが名前の衝突を防ぎ、暗黙の int 変換によるバグも防げる。値が外部仕様（JSON など）で決まる場合は `= 0` のように数値を明示する。サイズが重要なときは基底型を明示する（`enum class Foo : uint8_t`） |
 | R-09 | 定数 | `constexpr` などの定数は `k` ＋ UpperCamelCase。例: `kFixedDt`、`kFixedHz`、`kFrames`、`kColorFormat` | エンジンの既存コードがこの形。`constexpr` を付けると、途中で値が変わらないことと、コンパイル時に値が決まることを名前で示せる。マクロをどうしても使う場合だけ UPPER_SNAKE_CASE（極力使わない） |
@@ -54,7 +54,7 @@
 
 ### 配列の要素の数は `std::size` で出す
 
-**ルール: C の配列（`const char* NAMES[] = { ... }` など）の要素の数は、`sizeof(a) / sizeof(a[0])` ではなく `std::size(a)`（`<iterator>`）で出す。** `static_assert(std::size(kNames) == static_cast<std::size_t>(EnFoo::Count), "...")` のように、enum と数がそろっているかを確かめるときにも使う。
+**ルール: C の配列（`const char* kNames[] = { ... }` など）の要素の数は、`sizeof(a) / sizeof(a[0])` ではなく `std::size(a)`（`<iterator>`）で出す。** `static_assert(std::size(kNames) == static_cast<std::size_t>(Foo::Count), "...")` のように、enum と数がそろっているかを確かめるときにも使う。
 
 理由: `sizeof / sizeof` は長くて意図が読み取りにくく、配列ではなくポインタを渡すと黙って間違った数になる。`std::size` はポインタを渡すとコンパイルエラーで止めてくれる。Windows の `ARRAYSIZE` は使わない。`game.*`、`bot.*`、`scene.*`、`json.*` は Windows ヘッダに依存できない（ヘッドレス純度）ため、どのファイルでも同じ書き方ができる `std::size` にそろえる。
 
@@ -78,7 +78,7 @@
 
 ### グローバル変数・シングルトンを避ける
 
-**ルール: ゲーム全体で1つしかないものも、まずは `main()` から引数・参照で渡す。** `AIEngine` は `main()` が `Game`、`Renderer`、`Window` を作って、必要な関数に参照で渡す形になっている。これに合わせる。どうしてもシングルトンが必要な場合だけ、コンストラクタを `private` にし、コピーコンストラクタと代入演算子を `= delete` で消し、`GetInstance()` などの `static` 関数から唯一の実体を受け取る形にする。
+**ルール: ゲーム全体で1つしかないものも、まずは `main()` から引数・参照で渡す。** `AIEngine` は `main()` が `Game`、`Renderer`、`Window` を作って、必要な関数に参照で渡す形になっている。これに合わせる。どうしてもシングルトンが必要な場合だけ、コンストラクタを `private` にし、コピーコンストラクタと代入演算子を `= delete` で消し、`instance()` などの `static` 関数から唯一の実体を受け取る形にする。
 
 理由: どこからでも呼べるグローバルやシングルトンは、どのコードが何に依存しているかを見えにくくする。参照で渡しておけば依存が引数に現れ、テストでも別の実体を差し込める。どうしても1つであるべきもの（ウィンドウ、レンダラなど）を2つ作ってしまい、片方だけ更新されて古い値を返す、というバグも防げる。AI にとっても、状態の持ち主が引数から追えるほうが変更しやすい。
 
@@ -198,20 +198,3 @@
 ### この規約の見直し
 
 この規約はチームの判断を記録するもの。実際のコードと合わなくなったり、新しいやり方が必要になったりしたら、理由を書いて PR で直す。ルールを破るときは、破る理由をコードに1行コメントで残す（R-13）。
-
-## 付録: OVERFLOW の規約から変えた点
-
-OVERFLOW の `CODING_RULE.md` を土台に、`AIEngine` の既存コードとチーム開発に合わせて次の点を変えた。
-
-| 項目 | OVERFLOW | このプロジェクト | 合わせた相手 |
-|---|---|---|---|
-| 文字コード | UTF-8（BOM 付き） | UTF-8（BOM なし） | `AIEngine` は `/utf-8` でコンパイルされ、既存ファイルも BOM なし |
-| クラスのメンバ変数 | `m_` 接頭辞 | 末尾に `_` | `AIEngine` の既存コード（`width_`、`rng_` など） |
-| 関数名 | UpperCamelCase | lowerCamelCase | `AIEngine` の既存コード（`step()`、`loadScene()` など） |
-| 定数 | UPPER_SNAKE_CASE | `k` ＋ UpperCamelCase | `AIEngine` の既存コード（`kFixedDt`、`kFrames`） |
-| コード内コメント | `/** */` の Doxygen 形式 | 英語の `//` | `AIEngine` の既存コード |
-| 配列の要素数 | `ARRAYSIZE` | `std::size` | ヘッドレスなファイルでは Windows ヘッダを使えないため |
-| 調整値の置き場所 | `Assets/param` の JSON | `AIEngine/scenes/*.json` | `AIEngine` の「データはテキスト JSON」 |
-| シングルトン | 必要なものはシングルトンにする | まず参照で渡す。必要なら最小限 | `AIEngine` の `main` から参照で渡す形 |
-| キャスト | `static_cast` のみ | `static_cast` のみ（既存エンジンの C 形式キャストは触ったときについでに直す） | 既存コードは一括変更しない |
-| チーム・AI ルール | なし | 追加（読ませる順番、ビルド・テストの実行、PR、ドキュメント更新、秘密情報、レビュー観点） | 3人 + 各自の AI で進めるため |
