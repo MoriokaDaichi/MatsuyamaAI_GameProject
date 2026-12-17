@@ -69,3 +69,10 @@ tools\studio.bat                    :: Studio をリポジトリルートから�
 - 完了: Phase 0（D3D12 描画・決定論的 sim・ボット自動テスト・レポート・スクショ読み戻し）、Sprint 0（コアライブラリ化・`SceneGpu` 分離・AIEngine Studio・シーン書き出し・ライブリロード・AIメモ・ヘッドレス実行ヘルパ）
 - 次（Sprint 1）: glTF/GLB 読み込み（スケルトン・モーフ）、テクスチャ（WIC）、PBR＋IBL、シャドウマップ、トーンマップ/MSAA/SSAO/ブルーム、スカイボックス、パーティクル、透過、可変解像度・リサイズ・フルスクリーン・HDR、インスタンシング・カリング・LOD、Blender 自動変換。Studio：アセットサムネイル・インポート、マテリアル/ライティング調整、ギズモ操作
 - その後: Sprint 2（Jolt、キャラクターコントローラ、カメラリグ、入力、状態機械、リプレイ）、Sprint 3（HUD/UI、音、セーブ、設定、ローカライズ）、Sprint 4（MCP、ホットリロード完全版、動画/GIF、検証コマンド、CI、パッケージング、Steamworks、変更レビュー）
+
+## Sprint 2 メモ（Jolt Physics）
+- `third_party/JoltPhysics/` に Jolt 5.7.0（MIT）を vendoring（Jolt/ と Build/ のみ）。CMake で `add_subdirectory(... EXCLUDE_FROM_ALL)` し、Jolt 静的ライブラリを `aie_core` にリンク。Jolt ターゲットのコンパイル定義（JPH_DEBUG_RENDERER 等）はディレクトリ伝播するので、Jolt ヘッダを include する側も必ず同じ定義でコンパイルされる（CMake 経由でビルドすること）。
+- **Jolt 初期化順**: `JPH::RegisterDefaultAllocator()` → `JPH::Factory::sInstance = new JPH::Factory()` → `JPH::RegisterTypes()`（`src/physics.cpp` の static ラムダで 1 回だけ）。これを飛ばすと `RegisterTypes()` でクラッシュする。
+- `PhysicsWorld`（`src/physics.h/.cpp`）: シングルスレッド JobSystem（`JobSystemSingleThreaded`）で決定論を維持。ObjectLayer は 0=NON_MOVING（床・壁）、1=MOVING（動的剛体）。`init(arenaHalf, worldGravityY)` が床（上位面 y=0）と不可視の境界壁（中心 ±(arenaHalf+0.5)）を作る。`addStaticBox/addDynamicSphere/addDynamicBox/addCharacter/characterStep/raycast` を提供。
+- `Game` は `PhysicsWorld physics_`（move-only）・`playerCharacter_`・`entityBody_` を所有。`Game::reset()` で物理世界を作り直す。`Game` はコピー不可・ムーブ可（`main.cpp` の runWatch/runSim は `SceneDef` から `Game` を作り直す）。プレイヤーは CharacterVirtual（球半径 playerRadius、静的レイヤのみと衝突＝動く球は透過）。動く球は Jolt 動的球（restitution/friction/velocity）で、`step` ごとに位置・速度を読み戻す。
+- プレイヤーの入力速度計算（加減速）は維持し、`characterSetLinearVelocity` → `characterStep` → 位置読み戻し（アリーナ境界で安全クランプ）→ `physics_.step(dt)`。平地では旧実装と同じ軌跡になり、`stateHash f3dd4c07d56f5920` を維持している。

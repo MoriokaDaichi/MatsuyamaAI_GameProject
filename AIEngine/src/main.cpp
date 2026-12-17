@@ -268,8 +268,9 @@ static int runPlay(const SceneDef& def) {
 
 // ------------------------------------------------------------------ watch
 
-static int runWatch(const Options& opt, const Game& loadedGame, const std::string& scenePath) {
-  Game game = loadedGame;
+static int runWatch(const Options& opt, const SceneDef& def, const std::string& scenePath) {
+  Game game;
+  game.load(def);
   Bot bot;
   bot.init(opt.bot, game.scene.seed);
   Playtest pt;
@@ -340,8 +341,9 @@ static int runWatch(const Options& opt, const Game& loadedGame, const std::strin
 
 // -------------------------------------------------------------------- sim
 
-static int runSim(const Options& opt, const Game& loadedGame, const std::string& scenePath) {
-  Game game = loadedGame;
+static int runSim(const Options& opt, const SceneDef& def, const std::string& scenePath) {
+  Game game;
+  game.load(def);
   Bot bot;
   bot.init(opt.bot, game.scene.seed);
   Playtest pt;
@@ -396,14 +398,12 @@ int main(int argc, char** argv) {
   try {
     const std::string scenePath = resolveAsset(opt.scene);
     const SceneDef def = loadScene(scenePath);
-    Game game;
-    game.load(def);
-    if (opt.cmd == "play") {
+        if (opt.cmd == "play") {
       rc = runPlay(def);
     } else if (opt.cmd == "sim") {
-      rc = runSim(opt, game, scenePath);
+      rc = runSim(opt, def, scenePath);
     } else {
-      rc = runWatch(opt, game, scenePath);
+      rc = runWatch(opt, def, scenePath);
     }
   } catch (const std::exception& e) {
     std::cerr << "[error] " << e.what() << "\n";

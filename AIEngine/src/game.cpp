@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <stdexcept>
 
 void Game::load(const SceneDef& def) {
@@ -52,6 +53,16 @@ void Game::reset() {
   playerYaw = 0.0f;
   playerGrounded = true;
   updateCamera();
+
+  // Rebuild the Jolt physics world: floor + invisible walls, dynamic rigid bodies, player character.
+  physics_.init(scene.arenaHalf, -20.0f);
+  entityBody_.assign(entities.size(), -1);
+  for (int i = 0; i < (int)entities.size(); ++i) {
+    const EntityDef& d = scene.entities[i];
+    if (i == playerIndex || !d.dynamic) continue;
+    entityBody_[i] = physics_.addDynamicSphere(d.pos, d.radius, d.velocity, d.restitution, 0.6f);
+  }
+  playerCharacter_ = physics_.addCharacter(entities[playerIndex].pos, playerRadius);
 }
 
 void Game::step(const InputState& inRaw, float dt) {
@@ -88,30 +99,29 @@ void Game::step(const InputState& inRaw, float dt) {
     }
   }
 
-  const float limit = std::max(0.0f, scene.arenaHalf - playerRadius);
-  p.pos.x += playerVel.x * dt;
-  p.pos.z += playerVel.z * dt;
-  if (p.pos.x < -limit) { p.pos.x = -limit; if (playerVel.x < 0.0f) playerVel.x = 0.0f; }
-  if (p.pos.x > limit) { p.pos.x = limit; if (playerVel.x > 0.0f) playerVel.x = 0.0f; }
-  if (p.pos.z < -limit) { p.pos.z = -limit; if (playerVel.z < 0.0f) playerVel.z = 0.0f; }
-  if (p.pos.z > limit) { p.pos.z = limit; if (playerVel.z > 0.0f) playerVel.z = 0.0f; }
-
-  // --- Jump / vertical movement.
+  // --- Character controller (Jolt CharacterVirtual): jump/gravity, move against floor and arena walls.
   if (in.jump && playerGrounded) {
     playerVel.y = scene.player.jumpSpeed;
     playerGrounded = false;
   }
   if (!playerGrounded) {
     playerVel.y += scene.player.gravity * dt;
-    p.pos.y += playerVel.y * dt;
-    if (p.pos.y <= playerRadius) {
-      p.pos.y = playerRadius;
-      playerVel.y = 0.0f;
-      playerGrounded = true;
-    }
   } else {
-    p.pos.y = playerRadius;
     playerVel.y = 0.0f;
+  }
+  physics_.characterSetLinearVelocity(playerCharacter_, playerVel);
+  physics_.characterStep(playerCharacter_, dt, scene.player.gravity);
+  {
+    const Vec3 cp = physics_.characterPosition(playerCharacter_);
+    const float limit = std::max(0.0f, scene.arenaHalf - playerRadius);
+    p.pos.x = clampf(cp.x, -limit, limit);
+    p.pos.z = clampf(cp.z, -limit, limit);
+    p.pos.y = std::max(cp.y, playerRadius);
+    playerGrounded = physics_.characterSupported(playerCharacter_);
+    if (playerGrounded && playerVel.y < 0.0f) playerVel.y = 0.0f;
+    // Drop velocity components when the safety clamp stops the character at an arena boundary.
+    if (cp.x < -limit || cp.x > limit) playerVel.x = 0.0f;
+    if (cp.z < -limit || cp.z > limit) playerVel.z = 0.0f;
   }
 
   // --- Facing direction (visual only).
@@ -124,31 +134,13 @@ void Game::step(const InputState& inRaw, float dt) {
     playerYaw += delta * std::min(1.0f, 12.0f * dt);
   }
 
-  // --- Dynamic spheres (decorative bouncers) against the floor.
+  // --- Dynamic rigid bodies (Jolt): step the world and read back sphere transforms.
+  physics_.step(dt);
   for (int i = 0; i < (int)entities.size(); ++i) {
-    if (i == playerIndex) continue;
+    if (i == playerIndex || entityBody_[i] < 0) continue;
     Entity& e = entities[i];
-    if (!e.def.dynamic) continue;
-    e.vel.y += e.def.gravity * dt;
-    e.pos.x += e.vel.x * dt;
-    e.pos.y += e.vel.y * dt;
-    e.pos.z += e.vel.z * dt;
-    if (e.pos.y <= e.def.radius) {
-      e.pos.y = e.def.radius;
-      if (e.vel.y < 0.0f) {
-        const float impact = -e.vel.y;
-        if (impact < 1.0f) {
-          e.vel.y = 0.0f;
-          const float fr = std::max(0.0f, 1.0f - 1.2f * dt);
-          e.vel.x *= fr;
-          e.vel.z *= fr;
-        } else {
-          e.vel.y = impact * e.def.restitution;
-          e.vel.x *= 0.94f;
-          e.vel.z *= 0.94f;
-        }
-      }
-    }
+    e.pos = physics_.bodyPosition(entityBody_[i]);
+    e.vel = physics_.bodyLinearVelocity(entityBody_[i]);
   }
 
   // --- Collectibles: bob, spin, and check pickup against the player.

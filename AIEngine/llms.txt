@@ -128,3 +128,10 @@ vecmath.h       Vec3 {x,y,z}, vlen, vlenXZ, clampf
 - New mesh: add enum value in MeshKind (scene.h), name in meshFromString/meshToString, builder in scene_gpu.cpp createMeshes (slot = enum value), raise bounds checks if slot count changes, label in studio.cpp.
 - New check/metric: extend Playtest in bot.h/.cpp (afterStep, passed, toJson, summary) and update README + this file.
 - New CLI option or Studio panel: keep README, AGENTS.md and this file in sync. For Studio layout, use drawStudioUI() and fixed rects computed from io.DisplaySize; scale constants with UI().
+
+## Sprint 2 (Jolt Physics)
+- Vendored Jolt Physics 5.7.0 in third_party/JoltPhysics (MIT; only Jolt/ + Build/). Linked into aie_core via CMake add_subdirectory(EXCLUDE_FROM_ALL).
+- Jolt init order (once): JPH::RegisterDefaultAllocator(); JPH::Factory::sInstance = new JPH::Factory(); JPH::RegisterTypes(); (done in src/physics.cpp static lambda).
+- PhysicsWorld (src/physics.h/.cpp): single-threaded job system for determinism. ObjectLayer 0 = NON_MOVING (floor + invisible arena walls at +-(arenaHalf+0.5)), 1 = MOVING. init(arenaHalf, worldGravityY) adds floor (top y=0) and walls. API: addStaticBox, addDynamicSphere, addDynamicBox, step(dt), bodyPosition/Velocity, addCharacter(pos, radius), characterSetLinearVelocity, characterStep(character, dt, gravityY), characterPosition, characterSupported, raycast(origin, dir, maxDist, outHitPoint).
+- Game owns PhysicsWorld physics_ (move-only; Game is non-copyable / movable), playerCharacter_, entityBody_. reset() rebuilds the physics world. Player = CharacterVirtual sphere (collides with static layer only). Dynamic entities (body) = Jolt dynamic spheres; positions/velocities are read back after physics_.step(dt). Character input model unchanged (accel/decel in Game::step) -> flat-ground trajectory and stateHash f3dd4c07d56f5920 are preserved. runWatch/runSim construct Game from SceneDef.
+- Not yet: box/capsule/mesh colliders for scene entities, collision/trigger events, camera rigs, gamepad, state machines, input replay, Studio collider visualization.

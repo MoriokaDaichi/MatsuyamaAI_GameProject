@@ -42,6 +42,7 @@ add_library(aie_core STATIC
   src/platform_win32.cpp
   src/png.cpp
   src/gltf_loader.cpp
+  src/physics.cpp
   src/scene_gpu.cpp
   src/renderer.cpp
 )

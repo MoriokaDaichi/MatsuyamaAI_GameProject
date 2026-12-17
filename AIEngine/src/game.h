@@ -1,4 +1,5 @@
 #pragma once
+#include "physics.h"
 #include "scene.h"
 
 #include <string>
@@ -53,6 +54,12 @@ struct Game {
   std::vector<Entity> entities;
   int playerIndex = -1;
   float playerRadius = 0.5f;
+
+  // Jolt physics world owned by this Game instance (move-only). The player is a CharacterVirtual;
+  // dynamic spheres are rigid bodies mapped through entityBody_.
+  PhysicsWorld physics_;
+  int playerCharacter_ = -1;
+  std::vector<int> entityBody_;
 
   Vec3 playerVel{0.0f, 0.0f, 0.0f};
   float playerYaw = 0.0f;
