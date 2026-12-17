@@ -441,7 +441,8 @@ void SceneGpu::runUploadCommands() {
   }
 }
 
-UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, int h) {
+UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, int h, bool* outCreated) {
+  if (outCreated) *outCreated = false;
   if (w <= 0 || h <= 0 || nextSrvIndex_ >= kSrvHeapSize) return kDefaultWhiteSrv;
   const UINT srvIndex = nextSrvIndex_++;
   const UINT rowPitch = (static_cast<UINT>(w) * 4u + 255u) & ~255u;
@@ -509,13 +510,15 @@ UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, 
   entry.height = h;
   entry.res = tex;
   textures_.push_back(std::move(entry));
+  if (outCreated) *outCreated = true;
   return srvIndex;
 }
 
 UINT SceneGpu::createWhiteTexture() {
   const std::vector<uint8_t> white(4, 255);
-  const UINT srv = uploadTextureFromBgra(white, 1, 1);
-  if (!textures_.empty()) textures_.back().key = "<white>";
+  bool created = false;
+  const UINT srv = uploadTextureFromBgra(white, 1, 1, &created);
+  if (created) textures_.back().key = "<white>";
   return srv;
 }
 
@@ -523,7 +526,16 @@ UINT SceneGpu::ensureTexture(const std::string& relPath) {
   if (relPath.empty()) return kDefaultWhiteSrv;
   const std::string resolved = resolveAssetFile(relPath);
   if (resolved.empty()) {
+    // Cache the missing file (mtime 0) so the warning is emitted once; a newly created file gets a fresh mtime.
+    for (const TexEntry& t : textures_) {
+      if (t.key == relPath && t.mtime == 0) return t.srvIndex;
+    }
     addAssetMessage("texture not found: " + relPath);
+    TexEntry failed;
+    failed.key = relPath;
+    failed.mtime = 0;
+    failed.srvIndex = kDefaultWhiteSrv;
+    textures_.push_back(std::move(failed));
     return kDefaultWhiteSrv;
   }
   const uint64_t m = fileMtimeOf(resolved);
@@ -542,11 +554,18 @@ UINT SceneGpu::ensureTexture(const std::string& relPath) {
     textures_.push_back(std::move(failed));
     return kDefaultWhiteSrv;
   }
-  const UINT srv = uploadTextureFromBgra(pixels, w, h);
-  // uploadTextureFromBgra pushed a TexEntry; stamp it with the path/mtime for the cache lookup.
-  if (!textures_.empty()) {
+  bool created = false;
+  const UINT srv = uploadTextureFromBgra(pixels, w, h, &created);
+  if (created) {
+    // uploadTextureFromBgra appended a TexEntry; stamp it with the path/mtime for the cache lookup.
     textures_.back().key = relPath;
     textures_.back().mtime = m;
+  } else {
+    TexEntry failed;
+    failed.key = relPath;
+    failed.mtime = m;
+    failed.srvIndex = kDefaultWhiteSrv;
+    textures_.push_back(std::move(failed));
   }
   return srv;
 }
@@ -558,8 +577,8 @@ int SceneGpu::ensureModel(const std::string& relPath) {
   const auto found = modelIndex_.find(relPath);
   if (found != modelIndex_.end()) {
     const ModelEntry& existing = *models_[found->second];
-    if (existing.failed) return -1;
-    if (existing.mtime == m) return found->second;
+    // Same mtime: reuse success or suppress repeated failures; a changed/created file is retried.
+    if (existing.mtime == m) return existing.failed ? -1 : found->second;
   }
   auto markFailed = [&](const std::string& why) -> int {
     addAssetMessage("model failed (" + why + "): " + relPath);
@@ -600,8 +619,9 @@ int SceneGpu::ensureModel(const std::string& relPath) {
       ok = decodeImageFile(tp, pixels, w, h, err);
     }
     if (ok) {
-      const UINT srv = uploadTextureFromBgra(pixels, w, h);
-      if (srv != kDefaultWhiteSrv && !textures_.empty()) textures_.back().key = "<model:" + relPath + ":" + std::to_string(i) + ">";
+      bool created = false;
+      const UINT srv = uploadTextureFromBgra(pixels, w, h, &created);
+      if (created) textures_.back().key = "<model:" + relPath + ":" + std::to_string(i) + ">";
       texSrv[i] = srv;
     } else {
       addAssetMessage("model texture decode failed (" + err + "): " + relPath);
@@ -609,7 +629,9 @@ int SceneGpu::ensureModel(const std::string& relPath) {
   }
 
   const D3D12_HEAP_PROPERTIES uploadHeap = heapProps(D3D12_HEAP_TYPE_UPLOAD);
-  for (const GltfPrimitive& gp : gm.primitives) {
+  std::vector<int> primitiveToPart(gm.primitives.size(), -1);
+  for (size_t pi = 0; pi < gm.primitives.size(); ++pi) {
+    const GltfPrimitive& gp = gm.primitives[pi];
     ModelPart part;
     const UINT64 vbBytes = static_cast<UINT64>(gp.vertices.size()) * sizeof(GltfVertex);
     const UINT64 ibBytes = static_cast<UINT64>(gp.indices.size()) * sizeof(uint32_t);
@@ -640,14 +662,17 @@ int SceneGpu::ensureModel(const std::string& relPath) {
     for (int k = 0; k < 4; ++k) part.baseColor[k] = gp.baseColor[k];
     part.texSrvIndex = (gp.textureIndex >= 0 && gp.textureIndex < static_cast<int>(texSrv.size())) ? texSrv[static_cast<size_t>(gp.textureIndex)]
                                                                                                    : kDefaultWhiteSrv;
+    primitiveToPart[pi] = static_cast<int>(entry->parts.size());
     entry->parts.push_back(std::move(part));
   }
   if (entry->parts.empty()) return markFailed("no usable primitives");
 
   for (const GltfInstance& gi : gm.instances) {
-    if (gi.primitive < 0 || gi.primitive >= static_cast<int>(entry->parts.size())) continue;
+    if (gi.primitive < 0 || gi.primitive >= static_cast<int>(primitiveToPart.size())) continue;
+    const int partIndex = primitiveToPart[static_cast<size_t>(gi.primitive)];
+    if (partIndex < 0) continue;
     ModelInstance mi;
-    mi.part = gi.primitive;
+    mi.part = partIndex;
     std::memcpy(&mi.matrix, gi.matrix.data(), 16 * sizeof(float));
     entry->instances.push_back(mi);
   }

@@ -90,7 +90,8 @@ private:
   D3D12_GPU_DESCRIPTOR_HANDLE srvGpu(UINT index) const;
 
   // Asset helpers (textures / models). Return SRV heap index (1 = default white) on success.
-  UINT uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, int h);
+  // outCreated (optional) is set to true only when a new texture entry was appended.
+  UINT uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, int h, bool* outCreated = nullptr);
   UINT createWhiteTexture();
   UINT ensureTexture(const std::string& relPath);
   int ensureModel(const std::string& relPath);

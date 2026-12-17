@@ -1,7 +1,10 @@
 #include "gltf_loader.h"
 
+#pragma warning(push)
+#pragma warning(disable : 4996)  // vendored cgltf.h uses the CRT's fopen/strncpy
 #define CGLTF_IMPLEMENTATION
 #include "cgltf.h"
+#pragma warning(pop)
 
 #include <cstdint>
 #include <cstring>
