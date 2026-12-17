@@ -1,0 +1,1934 @@
+// Rule exception: this Sprint 0 prototype is a single GUI translation unit that still uses file-scope
+// UI state and C-style casts for fast iteration. Refactoring into a StudioApp class (no globals) and
+// a static_cast pass is planned in the next Sprint; do not copy this style into new engine code.
+//
+// AIEngine Studio — native editor GUI (Dear ImGui + Direct3D 12).
+// Layout is modeled after UE / Unity style editors:
+//   top: menu bar + playback toolbar
+//   left: Hierarchy (Outliner)    center: Viewport    right: Inspector (Details)
+//   bottom: Content / Playtest / Console / AI Notes tabs
+//   very bottom: status bar
+// The Studio is a view over the same text JSON scenes, code and CLI the AI uses.
+// Inspector edits modify the in-memory scene; "Save" writes the same JSON format back to disk.
+
+#include <windows.h>
+#include <objbase.h>
+#include <wrl/client.h>
+#include <d3d12.h>
+#include <dxgi1_4.h>
+
+#include "imgui.h"
+#include "imgui_impl_win32.h"
+#include "imgui_impl_dx12.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "bot.h"
+#include "game.h"
+#include "json.h"
+#include "platform_win32.h"
+#include "scene.h"
+#include "scene_gpu.h"
+
+namespace fs = std::filesystem;
+using Microsoft::WRL::ComPtr;
+
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+// ============================================================================
+// Small utilities
+// ============================================================================
+
+static float g_uiScale = 1.0f;
+static float UI(float v) { return v * g_uiScale; }
+static std::string g_rootDir;  // project root (cwd when launched from repo root, else exe dir)
+static std::string g_exeDirUtf8;
+
+static std::string toUtf8(const std::wstring& w) {
+  if (w.empty()) return std::string();
+  const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+  std::string s((size_t)n, '\0');
+  WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), s.data(), n, nullptr, nullptr);
+  return s;
+}
+
+static std::wstring toWide(const std::string& s) {
+  if (s.empty()) return std::wstring();
+  const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+  std::wstring w((size_t)n, L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
+  return w;
+}
+
+static bool fileExists(const std::string& p) {
+  std::error_code ec;
+  return fs::exists(fs::path(p), ec);
+}
+
+static void fatalBox(const std::string& msg) {
+  MessageBoxW(nullptr, toWide(msg).c_str(), L"AIEngine Studio - エラー", MB_OK | MB_ICONERROR);
+}
+
+// Prefer the working directory (repo root during development), then the exe directory.
+static std::string studioResolve(const std::string& rel) {
+  std::error_code ec;
+  fs::path p = fs::current_path(ec) / fs::path(rel);
+  if (fs::exists(p, ec)) return p.string();
+  p = fs::path(toWide(g_exeDirUtf8)) / fs::path(rel);
+  if (fs::exists(p, ec)) return p.string();
+  return rel;
+}
+
+static std::string pathInRoot(const std::string& rel) {
+  std::error_code ec;
+  return (fs::path(toWide(g_rootDir)) / fs::path(rel)).string();
+}
+
+static uint64_t fileMtime(const std::string& path) {
+  std::error_code ec;
+  auto t = fs::last_write_time(fs::path(path), ec);
+  if (ec) return 0;
+  return (uint64_t)t.time_since_epoch().count();
+}
+
+static std::string clockString() {
+  SYSTEMTIME st;
+  GetLocalTime(&st);
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d", st.wHour, st.wMinute, st.wSecond);
+  return std::string(buf);
+}
+
+static std::string dateTimeString() {
+  SYSTEMTIME st;
+  GetLocalTime(&st);
+  char buf[40];
+  std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute,
+                st.wSecond);
+  return std::string(buf);
+}
+
+static std::string humanSize(uint64_t bytes) {
+  char buf[32];
+  if (bytes < 1024) std::snprintf(buf, sizeof(buf), "%llu B", (unsigned long long)bytes);
+  else if (bytes < 1024 * 1024) std::snprintf(buf, sizeof(buf), "%.1f KB", (double)bytes / 1024.0);
+  else std::snprintf(buf, sizeof(buf), "%.1f MB", (double)bytes / (1024.0 * 1024.0));
+  return std::string(buf);
+}
+
+static Vec3 vadd(const Vec3& a, const Vec3& b) { return Vec3(a.x + b.x, a.y + b.y, a.z + b.z); }
+static Vec3 vsub(const Vec3& a, const Vec3& b) { return Vec3(a.x - b.x, a.y - b.y, a.z - b.z); }
+static Vec3 vmul(const Vec3& a, float s) { return Vec3(a.x * s, a.y * s, a.z * s); }
+static Vec3 vcross(const Vec3& a, const Vec3& b) {
+  return Vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+}
+static Vec3 vnorm(const Vec3& v) {
+  const float l = vlen(v);
+  return l > 1e-6f ? Vec3(v.x / l, v.y / l, v.z / l) : Vec3(0, 0, 0);
+}
+
+// ============================================================================
+// Log ring buffer
+// ============================================================================
+
+enum class LogLevel { Info, Success, Warning, Error };
+struct LogLine {
+  std::string time;
+  LogLevel level;
+  std::string text;
+};
+static std::vector<LogLine> g_log;
+static bool g_logScrollToBottom = false;
+
+static void studioLog(LogLevel lvl, const std::string& text) {
+  g_log.push_back(LogLine{clockString(), lvl, text});
+  if (g_log.size() > 600) g_log.erase(g_log.begin(), g_log.begin() + 100);
+  g_logScrollToBottom = true;
+}
+
+static void logf(LogLevel lvl, const char* fmt, ...) {
+  char buf[1024];
+  va_list args;
+  va_start(args, fmt);
+  std::vsnprintf(buf, sizeof(buf), fmt, args);
+  va_end(args);
+  studioLog(lvl, std::string(buf));
+}
+
+// ============================================================================
+// Minimal Direct3D 12 host for the editor window (modeled on the Dear ImGui DX12 example)
+// ============================================================================
+
+static constexpr int kFramesInFlight = 2;
+static constexpr int kBackBuffers = 2;
+static constexpr int kSrvHeapSize = 64;
+
+static std::string hrText(HRESULT hr) {
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "0x%08X", (unsigned)hr);
+  return std::string(buf);
+}
+
+struct SrvHeapAllocator {
+  ID3D12DescriptorHeap* heap = nullptr;
+  D3D12_CPU_DESCRIPTOR_HANDLE startCpu{};
+  D3D12_GPU_DESCRIPTOR_HANDLE startGpu{};
+  UINT inc = 0;
+  std::vector<int> freeIndices;
+
+  void create(ID3D12Device* device, ID3D12DescriptorHeap* h) {
+    heap = h;
+    const D3D12_DESCRIPTOR_HEAP_DESC desc = heap->GetDesc();
+    startCpu = heap->GetCPUDescriptorHandleForHeapStart();
+    startGpu = heap->GetGPUDescriptorHandleForHeapStart();
+    inc = device->GetDescriptorHandleIncrementSize(desc.Type);
+    freeIndices.clear();
+    for (int n = (int)desc.NumDescriptors; n > 0; n--) freeIndices.push_back(n - 1);
+  }
+  void alloc(D3D12_CPU_DESCRIPTOR_HANDLE* cpu, D3D12_GPU_DESCRIPTOR_HANDLE* gpu) {
+    if (freeIndices.empty()) {
+      cpu->ptr = 0;
+      gpu->ptr = 0;
+      return;
+    }
+    const int idx = freeIndices.back();
+    freeIndices.pop_back();
+    cpu->ptr = startCpu.ptr + (SIZE_T)idx * inc;
+    gpu->ptr = startGpu.ptr + (UINT64)idx * inc;
+  }
+  void free(D3D12_CPU_DESCRIPTOR_HANDLE cpu, D3D12_GPU_DESCRIPTOR_HANDLE gpu) {
+    const int cpuIdx = (int)((cpu.ptr - startCpu.ptr) / inc);
+    const int gpuIdx = (int)((gpu.ptr - startGpu.ptr) / inc);
+    if (cpuIdx == gpuIdx && cpuIdx >= 0) freeIndices.push_back(cpuIdx);
+  }
+};
+
+struct Dx12Host {
+  ComPtr<ID3D12Device> device;
+  ComPtr<ID3D12CommandQueue> queue;
+  ComPtr<IDXGISwapChain3> swap;
+  ComPtr<ID3D12DescriptorHeap> rtvHeap;
+  ComPtr<ID3D12DescriptorHeap> srvHeap;
+  SrvHeapAllocator srvAlloc;
+  ComPtr<ID3D12CommandAllocator> alloc;
+  ComPtr<ID3D12GraphicsCommandList> cmd;
+  ComPtr<ID3D12Fence> fence;
+  HANDLE fenceEvent = nullptr;
+  UINT64 fenceValue = 0;
+  UINT64 lastSignaled = 0;
+  ComPtr<ID3D12Resource> backbuffers[kBackBuffers];
+  D3D12_CPU_DESCRIPTOR_HANDLE rtvHandles[kBackBuffers]{};
+  D3D12_RESOURCE_STATES bbState[kBackBuffers]{};
+  int width = 0;
+  int height = 0;
+
+  void waitValue(UINT64 v) {
+    if (!fence || v == 0) return;
+    if (fence->GetCompletedValue() < v) {
+      if (SUCCEEDED(fence->SetEventOnCompletion(v, fenceEvent))) WaitForSingleObject(fenceEvent, 10000);
+    }
+  }
+  void waitIdle() { waitValue(lastSignaled); }
+
+  void createRenderTargets() {
+    const UINT inc = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    D3D12_CPU_DESCRIPTOR_HANDLE h = rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    for (int i = 0; i < kBackBuffers; ++i) {
+      if (FAILED(swap->GetBuffer((UINT)i, IID_PPV_ARGS(backbuffers[i].ReleaseAndGetAddressOf())))) return;
+      rtvHandles[i] = h;
+      device->CreateRenderTargetView(backbuffers[i].Get(), nullptr, rtvHandles[i]);
+      bbState[i] = D3D12_RESOURCE_STATE_COMMON;
+      h.ptr += inc;
+    }
+  }
+  void releaseRenderTargets() {
+    for (int i = 0; i < kBackBuffers; ++i) backbuffers[i].Reset();
+  }
+
+  bool init(HWND hwnd, int w, int h, std::string& err) {
+    width = w;
+    height = h;
+    ComPtr<IDXGIFactory4> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf())))) { err = "CreateDXGIFactory1 failed"; return false; }
+    if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(device.GetAddressOf())))) {
+      err = "D3D12CreateDevice failed";
+      return false;
+    }
+    D3D12_COMMAND_QUEUE_DESC qd{};
+    qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    qd.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
+    if (FAILED(device->CreateCommandQueue(&qd, IID_PPV_ARGS(queue.GetAddressOf())))) { err = "CreateCommandQueue failed"; return false; }
+
+    D3D12_DESCRIPTOR_HEAP_DESC rtvHd{};
+    rtvHd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    rtvHd.NumDescriptors = kBackBuffers;
+    if (FAILED(device->CreateDescriptorHeap(&rtvHd, IID_PPV_ARGS(rtvHeap.GetAddressOf())))) { err = "Create RTV heap failed"; return false; }
+
+    D3D12_DESCRIPTOR_HEAP_DESC srvHd{};
+    srvHd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    srvHd.NumDescriptors = kSrvHeapSize;
+    srvHd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    if (FAILED(device->CreateDescriptorHeap(&srvHd, IID_PPV_ARGS(srvHeap.GetAddressOf())))) { err = "Create SRV heap failed"; return false; }
+    srvAlloc.create(device.Get(), srvHeap.Get());
+
+    if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(alloc.GetAddressOf())))) { err = "CreateCommandAllocator failed"; return false; }
+    if (FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(cmd.GetAddressOf())))) { err = "CreateCommandList failed"; return false; }
+    cmd->Close();
+
+    if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.GetAddressOf())))) { err = "CreateFence failed"; return false; }
+    fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!fenceEvent) { err = "CreateEventW failed"; return false; }
+
+    DXGI_SWAP_CHAIN_DESC1 sd{};
+    sd.BufferCount = kBackBuffers;
+    sd.Width = (UINT)w;
+    sd.Height = (UINT)h;
+    sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd.SampleDesc.Count = 1;
+    sd.SampleDesc.Quality = 0;
+    sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    sd.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
+    sd.Scaling = DXGI_SCALING_STRETCH;
+    sd.Stereo = FALSE;
+    sd.Flags = 0;
+    ComPtr<IDXGISwapChain1> sc1;
+    if (FAILED(factory->CreateSwapChainForHwnd(queue.Get(), hwnd, &sd, nullptr, nullptr, sc1.GetAddressOf()))) { err = "CreateSwapChainForHwnd failed"; return false; }
+    if (FAILED(sc1.As(&swap))) { err = "QueryInterface IDXGISwapChain3 failed"; return false; }
+    factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+
+    createRenderTargets();
+    return true;
+  }
+
+  void resize(UINT w, UINT h) {
+    if (!swap || w == 0 || h == 0) return;
+    if ((int)w == width && (int)h == height) return;
+    waitIdle();
+    releaseRenderTargets();
+    const HRESULT hr = swap->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
+    if (FAILED(hr)) {
+      logf(LogLevel::Error, "ResizeBuffers failed (%s)", hrText(hr).c_str());
+      return;
+    }
+    width = (int)w;
+    height = (int)h;
+    createRenderTargets();
+  }
+
+  void shutdown() {
+    waitIdle();
+    releaseRenderTargets();
+    if (fenceEvent) { CloseHandle(fenceEvent); fenceEvent = nullptr; }
+    cmd.Reset();
+    alloc.Reset();
+    fence.Reset();
+    rtvHeap.Reset();
+    srvHeap.Reset();
+    swap.Reset();
+    queue.Reset();
+    device.Reset();
+  }
+};
+
+static Dx12Host* g_dxPtr = nullptr;
+static bool g_imguiWin32Ready = false;
+static bool g_quitRequested = false;
+
+static LRESULT WINAPI studioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  if (g_imguiWin32Ready && ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return TRUE;
+  switch (msg) {
+    case WM_SIZE:
+      if (wp != SIZE_MINIMIZED && g_dxPtr && g_dxPtr->device) {
+        g_dxPtr->resize((UINT)LOWORD(lp), (UINT)HIWORD(lp));
+      }
+      return 0;
+    case WM_SYSCOMMAND:
+      if ((wp & 0xfff0) == SC_KEYMENU) return 0;  // disable ALT application menu
+      break;
+    case WM_CLOSE:
+      g_quitRequested = true;
+      DestroyWindow(hwnd);
+      return 0;
+    case WM_DESTROY:
+      PostQuitMessage(0);
+      return 0;
+    default:
+      break;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+// ============================================================================
+// Colors used by Studio UI (kept in one place so panels feel consistent)
+// ============================================================================
+
+static const ImVec4 kColPlay(0.13f, 0.50f, 0.24f, 1.0f);
+static const ImVec4 kColPlayHover(0.17f, 0.60f, 0.30f, 1.0f);
+static const ImVec4 kColStop(0.62f, 0.20f, 0.20f, 1.0f);
+static const ImVec4 kColStopHover(0.74f, 0.25f, 0.25f, 1.0f);
+static const ImVec4 kColAccent(0.24f, 0.48f, 0.88f, 1.0f);
+static const ImVec4 kColAccentHover(0.30f, 0.56f, 0.96f, 1.0f);
+static const ImVec4 kColOk(0.36f, 0.86f, 0.52f, 1.0f);
+static const ImVec4 kColWarn(0.98f, 0.76f, 0.32f, 1.0f);
+static const ImVec4 kColBad(1.0f, 0.42f, 0.42f, 1.0f);
+static const ImVec4 kColMuted(0.58f, 0.61f, 0.66f, 1.0f);
+
+// ============================================================================
+// Studio state
+// ============================================================================
+
+struct FileEntry {
+  std::string rel;
+  std::string full;
+  uint64_t size = 0;
+};
+
+struct StudioState {
+  // ---- scene / simulation
+  std::string scenePath;   // absolute path of the open scene
+  SceneDef sceneDef;
+  Game game;
+  int selected = -1;       // index into sceneDef.entities
+  bool dirty = false;
+  uint64_t sceneMtime = 0;
+  char sceneNameBuf[128]{};
+
+  // ---- playback (Unity style Play / Pause / Step)
+  int playMode = 0;        // 0 = stopped, 1 = playing, 2 = paused
+  bool stepOnce = false;
+  int controlIdx = 0;      // 0 = manual, 1 = greedy, 2 = idle, 3 = wander
+  const char* controlName() const {
+    static const char* names[4] = {"manual", "greedy", "idle", "wander"};
+    return names[controlIdx < 0 || controlIdx > 3 ? 0 : controlIdx];
+  }
+  Bot bot;
+
+  // ---- editor camera (orbit)
+  float camYaw = 0.72f;
+  float camPitch = 0.62f;
+  float camDist = 26.0f;
+  Vec3 camPivot{0.0f, 1.0f, 0.0f};
+
+  // ---- hierarchy
+  char hierFilter[64]{};
+
+  // ---- viewport texture
+  ImTextureID viewportTex = 0;
+
+  // ---- content browser
+  int contentCat = 0;
+  int contentSel = -1;
+  bool contentDirty = true;
+  std::vector<FileEntry> contentFiles;
+  std::string previewText;
+  uint64_t previewMtime = 0;
+
+  // ---- playtest hub
+  int ptBotIdx = 0;
+  int ptFrames = 3600;
+  bool ptHasReport = false;
+  bool ptPassed = false;
+  Json ptReport;
+  std::string ptSummary;
+  std::string ptReportPath;
+
+  // ---- AI notes
+  char noteText[1024]{};
+  bool noteAttach = true;
+  std::vector<Json> notes;
+
+  // ---- misc
+  bool showHelp = false;
+  std::string windowTitle;
+  int uiFrame = 0;
+};
+
+// ============================================================================
+// Scene helpers
+// ============================================================================
+
+static std::string uniqueEntityId(const SceneDef& def, const std::string& base) {
+  int n = 1;
+  while (true) {
+    const std::string cand = base + "_" + std::to_string(n);
+    bool used = false;
+    for (const EntityDef& e : def.entities) {
+      if (e.id == cand) { used = true; break; }
+    }
+    if (!used) return cand;
+    n++;
+  }
+}
+
+static std::string relToRoot(const std::string& absPath) {
+  std::error_code ec;
+  fs::path rel = fs::relative(fs::path(absPath), fs::path(toWide(g_rootDir)), ec);
+  if (ec || rel.empty()) return absPath;
+  const std::string s = rel.generic_string();
+  if (s.rfind("..", 0) == 0) return absPath;
+  return s;
+}
+
+static void applySceneEdit(StudioState& st) {
+  st.game.load(st.sceneDef);
+  if (st.playMode == 1 && st.controlIdx != 0) {
+    try {
+      st.bot.init(st.controlName(), st.game.scene.seed);
+    } catch (...) {
+    }
+  }
+}
+
+static void resetEditorCamera(StudioState& st) {
+  st.camPivot = Vec3(0.0f, 1.0f, 0.0f);
+  st.camYaw = 0.72f;
+  st.camPitch = 0.62f;
+  st.camDist = std::max(14.0f, st.sceneDef.arenaHalf * 1.9f);
+}
+
+static void selectEntityById(StudioState& st, const std::string& id) {
+  st.selected = -1;
+  for (int i = 0; i < (int)st.sceneDef.entities.size(); ++i) {
+    if (st.sceneDef.entities[i].id == id) { st.selected = i; break; }
+  }
+}
+
+// Loads (or reloads) a scene file. If keepView is true, the editor camera and selection are preserved when possible.
+static bool openSceneFile(StudioState& st, const std::string& path, bool keepView, std::string& errOut) {
+  try {
+    SceneDef def = loadScene(path);
+    const std::string prevSelected = (st.selected >= 0 && st.selected < (int)st.sceneDef.entities.size())
+                                         ? st.sceneDef.entities[st.selected].id
+                                         : std::string("player");
+    st.scenePath = path;
+    st.sceneDef = def;
+    st.game.load(st.sceneDef);
+    std::snprintf(st.sceneNameBuf, sizeof(st.sceneNameBuf), "%s", st.sceneDef.name.c_str());
+    st.dirty = false;
+    st.sceneMtime = fileMtime(path);
+    st.playMode = 0;
+    st.stepOnce = false;
+    st.ptHasReport = false;
+    st.ptReport = Json();
+    st.ptSummary.clear();
+    selectEntityById(st, prevSelected);
+    if (st.selected < 0) selectEntityById(st, "player");
+    if (!keepView) resetEditorCamera(st);
+    return true;
+  } catch (const std::exception& e) {
+    errOut = e.what();
+    return false;
+  }
+}
+
+static bool saveSceneFile(StudioState& st) {
+  try {
+    // Keep the scene name buffer in sync before writing.
+    if (st.sceneNameBuf[0] != '\0') st.sceneDef.name = st.sceneNameBuf;
+    saveScene(st.sceneDef, st.scenePath);
+    st.sceneMtime = fileMtime(st.scenePath);
+    st.dirty = false;
+    logf(LogLevel::Success, "シーンを保存しました: %s", relToRoot(st.scenePath).c_str());
+    return true;
+  } catch (const std::exception& e) {
+    logf(LogLevel::Error, "シーン保存に失敗: %s", e.what());
+    return false;
+  }
+}
+
+static void loadNotes(StudioState& st) {
+  st.notes.clear();
+  const std::string p = pathInRoot("ai_notes.json");
+  if (!fileExists(p)) return;
+  try {
+    Json j = Json::parseFile(p);
+    if (j.has("notes") && j.at("notes").isArray()) st.notes = j.at("notes").arrayValue;
+  } catch (const std::exception& e) {
+    logf(LogLevel::Warning, "ai_notes.json を読めませんでした: %s", e.what());
+  }
+}
+
+static bool saveNotesFile(const StudioState& st) {
+  try {
+    Json root = Json::makeObject();
+    Json arr = Json::makeArray();
+    for (const Json& n : st.notes) arr.push(n);
+    root.set("notes", arr);
+    const std::string p = pathInRoot("ai_notes.json");
+    std::ofstream f(fs::path(p), std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f << root.dump(2) << "\n";
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+// ============================================================================
+// UI: menu bar + toolbar + status bar
+// ============================================================================
+
+static const ImGuiWindowFlags kPanelFlags =
+    ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
+    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus;
+
+static void togglePlayStop(StudioState& st) {
+  if (st.playMode == 0) {
+    st.game.load(st.sceneDef);
+    st.playMode = 1;
+    st.stepOnce = false;
+    if (st.controlIdx != 0) {
+      try {
+        st.bot.init(st.controlName(), st.game.scene.seed);
+        logf(LogLevel::Info, "再生開始 (操作: ボット %s)", st.controlName());
+      } catch (const std::exception& e) {
+        st.controlIdx = 0;
+        logf(LogLevel::Error, "ボット初期化に失敗: %s", e.what());
+      }
+    } else {
+      studioLog(LogLevel::Info, "再生開始 (操作: 手動 — ビューポート上で WASD / 矢印キー / Space)");
+    }
+  } else {
+    st.playMode = 0;
+    st.stepOnce = false;
+    st.game.load(st.sceneDef);
+    studioLog(LogLevel::Info, "停止しました（シーンを初期状態に戻しました）");
+  }
+}
+
+static void resetPlayback(StudioState& st) {
+  st.game.load(st.sceneDef);
+  if (st.playMode == 1 && st.controlIdx != 0) {
+    try {
+      st.bot.init(st.controlName(), st.game.scene.seed);
+    } catch (...) {
+    }
+  }
+  studioLog(LogLevel::Info, "シミュレーションをリセットしました");
+}
+
+static void drawMenuBar(StudioState& st) {
+  if (!ImGui::BeginMainMenuBar()) return;
+  if (ImGui::BeginMenu("ファイル")) {
+    if (ImGui::MenuItem("シーンを保存", "Ctrl+S", false, true)) {
+      if (saveSceneFile(st)) st.contentDirty = true;
+    }
+    if (ImGui::MenuItem("シーンを再読込（未保存の変更を破棄）")) {
+      std::string err;
+      if (openSceneFile(st, st.scenePath, false, err)) studioLog(LogLevel::Info, "シーンを再読込しました");
+      else logf(LogLevel::Error, "シーン再読込に失敗: %s", err.c_str());
+    }
+    ImGui::Separator();
+    if (ImGui::MenuItem("終了")) g_quitRequested = true;
+    ImGui::EndMenu();
+  }
+  if (ImGui::BeginMenu("編集")) {
+    if (ImGui::MenuItem("選択を解除", nullptr, false, st.selected >= 0)) st.selected = -1;
+    const bool canDelete = st.selected >= 0 && st.selected < (int)st.sceneDef.entities.size() &&
+                           st.sceneDef.entities[st.selected].id != "player";
+    if (ImGui::MenuItem("選択中のエンティティを削除", nullptr, false, canDelete)) {
+      const std::string id = st.sceneDef.entities[st.selected].id;
+      st.sceneDef.entities.erase(st.sceneDef.entities.begin() + st.selected);
+      st.selected = -1;
+      applySceneEdit(st);
+      st.dirty = true;
+      st.contentDirty = true;
+      logf(LogLevel::Info, "エンティティ '%s' を削除しました", id.c_str());
+    }
+    ImGui::EndMenu();
+  }
+  if (ImGui::BeginMenu("ヘルプ")) {
+    if (ImGui::MenuItem("操作説明")) st.showHelp = true;
+    ImGui::EndMenu();
+  }
+  // Right-aligned app name.
+  const char* appName = "AIEngine Studio  v0.1";
+  const float tw = ImGui::CalcTextSize(appName).x;
+  ImGui::SameLine(ImGui::GetWindowWidth() - tw - UI(16));
+  ImGui::TextColored(kColMuted, "%s", appName);
+  ImGui::EndMainMenuBar();
+}
+
+static void drawToolbar(StudioState& st, float y, float width, float height) {
+  ImGui::SetNextWindowPos(ImVec2(0, y));
+  ImGui::SetNextWindowSize(ImVec2(width, height));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(UI(8), UI(5)));
+  ImGui::Begin("##toolbar", nullptr,
+               ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                   ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollWithMouse);
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextColored(st.dirty ? kColWarn : kColMuted, "%s%s", st.sceneDef.name.c_str(), st.dirty ? " *" : "");
+  ImGui::SameLine(UI(265));
+
+  // Play / Stop
+  const bool playing = st.playMode != 0;
+  if (playing) {
+    ImGui::PushStyleColor(ImGuiCol_Button, kColStop);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kColStopHover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, kColStop);
+  } else {
+    ImGui::PushStyleColor(ImGuiCol_Button, kColPlay);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kColPlayHover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, kColPlay);
+  }
+  if (ImGui::Button(playing ? "■ 停止" : "▶ 再生", ImVec2(UI(92), 0))) togglePlayStop(st);
+  ImGui::PopStyleColor(3);
+  ImGui::SameLine();
+
+  // Pause / Resume
+  ImGui::BeginDisabled(st.playMode == 0);
+  if (ImGui::Button(st.playMode == 2 ? "▶ 再開" : "|| 一時停止", ImVec2(UI(102), 0))) {
+    st.playMode = (st.playMode == 2) ? 1 : 2;
+    studioLog(LogLevel::Info, st.playMode == 2 ? "一時停止" : "再開");
+  }
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+
+  // Step one frame (Unity style)
+  ImGui::BeginDisabled(st.playMode != 2);
+  if (ImGui::Button(">| 1コマ進む", ImVec2(UI(112), 0))) st.stepOnce = true;
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+
+  if (ImGui::Button("リセット", ImVec2(UI(84), 0))) resetPlayback(st);
+  ImGui::SameLine();
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextDisabled("操作");
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(UI(116));
+  static const char* controlLabels[4] = {"手動", "ボット: greedy", "ボット: idle", "ボット: wander"};
+  if (ImGui::Combo("##control", &st.controlIdx, controlLabels, 4)) {
+    if (st.playMode == 1) {
+      resetPlayback(st);
+    }
+    logf(LogLevel::Info, "操作を「%s」に変更しました", controlLabels[st.controlIdx]);
+  }
+
+  // Save button (right side) + dirty indicator
+  const float saveW = UI(108);
+  const float rightX = width - saveW - UI(14);
+  if (rightX > ImGui::GetCursorPosX() + UI(8)) ImGui::SameLine(rightX);
+  else ImGui::SameLine();
+  ImGui::BeginDisabled(!st.dirty);
+  if (ImGui::Button("保存 (Ctrl+S)", ImVec2(saveW, 0))) {
+    if (saveSceneFile(st)) st.contentDirty = true;
+  }
+  ImGui::EndDisabled();
+  if (st.dirty) {
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(kColWarn, "● 未保存");
+  }
+  ImGui::End();
+  ImGui::PopStyleVar();
+}
+
+static void drawStatusBar(StudioState& st, float y, float width, float height) {
+  ImGui::SetNextWindowPos(ImVec2(0, y));
+  ImGui::SetNextWindowSize(ImVec2(width, height));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(UI(10), UI(4)));
+  ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.075f, 0.08f, 0.095f, 1.0f));
+  ImGui::Begin("##statusbar", nullptr,
+               ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                   ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollWithMouse);
+  const char* modeTxt = st.playMode == 0 ? "停止中" : (st.playMode == 1 ? "再生中" : "一時停止中");
+  const ImVec4 modeCol = st.playMode == 0 ? kColMuted : (st.playMode == 1 ? kColOk : kColWarn);
+  ImGui::TextColored(modeCol, "● %s", modeTxt);
+  ImGui::SameLine(0, UI(18));
+  ImGui::Text("フレーム %d  (%.2fs)", st.game.frame, st.game.time);
+  ImGui::SameLine(0, UI(18));
+  ImGui::Text("収集 %d / %d", st.game.collected, st.game.totalOrbs);
+  if (st.game.cleared) {
+    ImGui::SameLine(0, UI(12));
+    ImGui::TextColored(kColOk, "[クリア]");
+  }
+  ImGui::SameLine(0, UI(18));
+  const std::string selTxt = (st.selected >= 0 && st.selected < (int)st.sceneDef.entities.size())
+                                 ? st.sceneDef.entities[st.selected].id
+                                 : std::string("なし");
+  ImGui::Text("選択: %s", selTxt.c_str());
+  ImGui::SameLine(0, UI(18));
+  ImGui::TextColored(kColMuted, "AIEngine Studio 0.1 | D3D12 | 右ドラッグ回転 / ホイールズーム");
+  ImGui::End();
+  ImGui::PopStyleColor();
+  ImGui::PopStyleVar();
+}
+
+// ============================================================================
+// UI: Hierarchy (left)
+// ============================================================================
+
+static void drawHierarchy(StudioState& st, const ImVec2& pos, const ImVec2& size) {
+  ImGui::SetNextWindowPos(pos);
+  ImGui::SetNextWindowSize(size);
+  ImGui::Begin("ヒエラルキー", nullptr, kPanelFlags);
+
+  ImGui::SetNextItemWidth(-1.0f);
+  ImGui::InputTextWithHint("##hierFilter", "エンティティを検索...", st.hierFilter, sizeof(st.hierFilter));
+  if (ImGui::SmallButton("+ 追加")) {
+    EntityDef e;
+    e.id = uniqueEntityId(st.sceneDef, "entity");
+    e.mesh = MeshKind::Cube;
+    e.pos = Vec3(0.0f, 1.0f, 0.0f);
+    e.scale = Vec3(1.0f, 1.0f, 1.0f);
+    e.color = Vec3(0.85f, 0.55f, 0.25f);
+    e.emissive = Vec3(0.05f, 0.03f, 0.01f);
+    st.sceneDef.entities.push_back(e);
+    st.selected = (int)st.sceneDef.entities.size() - 1;
+    applySceneEdit(st);
+    st.dirty = true;
+    st.contentDirty = true;
+    logf(LogLevel::Info, "エンティティ '%s' を追加しました", e.id.c_str());
+  }
+  ImGui::SameLine();
+  ImGui::BeginDisabled(st.selected < 0 || st.selected >= (int)st.sceneDef.entities.size());
+  if (ImGui::SmallButton("複製")) {
+    EntityDef copy = st.sceneDef.entities[st.selected];
+    copy.id = uniqueEntityId(st.sceneDef, copy.id);
+    copy.pos.x += 1.0f;
+    st.sceneDef.entities.push_back(copy);
+    st.selected = (int)st.sceneDef.entities.size() - 1;
+    applySceneEdit(st);
+    st.dirty = true;
+    st.contentDirty = true;
+    logf(LogLevel::Info, "エンティティ '%s' を複製しました", copy.id.c_str());
+  }
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  const bool canDelete = st.selected >= 0 && st.selected < (int)st.sceneDef.entities.size() &&
+                         st.sceneDef.entities[st.selected].id != "player";
+  ImGui::BeginDisabled(!canDelete);
+  if (ImGui::SmallButton("削除")) {
+    const std::string id = st.sceneDef.entities[st.selected].id;
+    st.sceneDef.entities.erase(st.sceneDef.entities.begin() + st.selected);
+    st.selected = -1;
+    applySceneEdit(st);
+    st.dirty = true;
+    st.contentDirty = true;
+    logf(LogLevel::Info, "エンティティ '%s' を削除しました", id.c_str());
+  }
+  ImGui::EndDisabled();
+  ImGui::Separator();
+
+  // Filter (ASCII case-insensitive substring).
+  auto matches = [&](const std::string& id) {
+    if (st.hierFilter[0] == '\0') return true;
+    std::string a = id, b = st.hierFilter;
+    for (char& c : a) c = (char)std::tolower((unsigned char)c);
+    for (char& c : b) c = (char)std::tolower((unsigned char)c);
+    return a.find(b) != std::string::npos;
+  };
+
+  ImGui::BeginChild("##hierList", ImVec2(0, 0), ImGuiChildFlags_None);
+  int shown = 0;
+  for (int i = 0; i < (int)st.sceneDef.entities.size(); ++i) {
+    const EntityDef& e = st.sceneDef.entities[i];
+    if (!matches(e.id)) continue;
+    shown++;
+    ImGui::PushID(i);
+    const bool isPlayer = (e.id == "player");
+    const char* icon = isPlayer ? "[P]" : (e.collectible ? "[C]" : (e.dynamic ? "[D]" : (e.grid ? "---" : "[ ]")));
+    const char* meshShort = e.mesh == MeshKind::Sphere ? "球" : (e.mesh == MeshKind::Cube ? "箱" : (e.mesh == MeshKind::Plane ? "面" : "結晶"));
+    // Color swatch (clickable to select as well).
+    ImGui::ColorButton("##sw", ImVec4(e.color.x, e.color.y, e.color.z, 1.0f),
+                       ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop | ImGuiColorEditFlags_NoPicker |
+                           ImGuiColorEditFlags_NoAlpha,
+                       ImVec2(UI(14), UI(14)));
+    if (ImGui::IsItemClicked()) st.selected = i;
+    ImGui::SameLine();
+    const std::string label = std::string(icon) + " " + e.id + "  (" + meshShort + ")";
+    if (ImGui::Selectable(label.c_str(), st.selected == i, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(0, UI(18)))) {
+      st.selected = i;
+      if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        st.camPivot = e.pos;
+        st.camDist = std::min(st.camDist, 14.0f);
+        logf(LogLevel::Info, "'%s' にエディタカメラをフォーカスしました", e.id.c_str());
+      }
+    }
+    ImGui::PopID();
+  }
+  if (shown == 0) ImGui::TextDisabled("一致するエンティティがありません");
+  ImGui::EndChild();
+  ImGui::End();
+}
+
+// ============================================================================
+// UI: Viewport (center)
+// ============================================================================
+
+static void drawViewport(StudioState& st, SceneGpu& sceneGpu, const ImVec2& pos, const ImVec2& size) {
+  ImGui::SetNextWindowPos(pos);
+  ImGui::SetNextWindowSize(size);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+  ImGui::Begin("ビューポート", nullptr, kPanelFlags);
+  ImGui::PopStyleVar();
+
+  const ImVec2 avail = ImGui::GetContentRegionAvail();
+  const float aspect = (float)sceneGpu.width() / (float)sceneGpu.height();
+  float w = avail.x;
+  float h = w / aspect;
+  if (h > avail.y) {
+    h = avail.y;
+    w = h * aspect;
+  }
+  w = std::max(w, 64.0f);
+  h = std::max(h, 36.0f);
+  const float offX = (avail.x - w) * 0.5f;
+  const float offY = (avail.y - h) * 0.5f;
+
+  // Backdrop behind the letterboxed image.
+  const ImVec2 winPos = ImGui::GetWindowPos();
+  const ImVec2 contentOrigin(winPos.x + ImGui::GetCursorPosX(), winPos.y + ImGui::GetCursorPosY());
+  ImGui::GetWindowDrawList()->AddRectFilled(contentOrigin, ImVec2(contentOrigin.x + avail.x, contentOrigin.y + avail.y),
+                                            IM_COL32(8, 9, 12, 255));
+
+  ImGui::SetCursorPos(ImVec2(ImGui::GetCursorPosX() + offX, ImGui::GetCursorPosY() + offY));
+  const ImVec2 imgScreen = ImGui::GetCursorScreenPos();
+  ImGui::Image(ImTextureRef(st.viewportTex), ImVec2(w, h));
+
+  // Invisible interaction layer over the image.
+  ImGui::SetCursorScreenPos(imgScreen);
+  ImGui::InvisibleButton("##vp_input", ImVec2(w, h),
+                         ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
+                             ImGuiButtonFlags_MouseButtonMiddle);
+  const bool hovered = ImGui::IsItemHovered();
+  const bool active = ImGui::IsItemActive();
+  ImGuiIO& io = ImGui::GetIO();
+
+  // Editor camera controls only while simulation is stopped (like editing mode in UE/Unity).
+  if (st.playMode == 0) {
+    if (hovered || active) {
+      if (ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
+        st.camYaw -= io.MouseDelta.x * 0.006f;
+        st.camPitch = clampf(st.camPitch + io.MouseDelta.y * 0.006f, 0.06f, 1.50f);
+      }
+      if (ImGui::IsMouseDragging(ImGuiMouseButton_Middle)) {
+        // Pan the pivot in camera space.
+        const Vec3 eye = vadd(st.camPivot, Vec3(std::cos(st.camPitch) * std::sin(st.camYaw), std::sin(st.camPitch),
+                                                 std::cos(st.camPitch) * std::cos(st.camYaw)) * st.camDist);
+        const Vec3 fwd = vnorm(vsub(st.camPivot, eye));
+        const Vec3 right = vnorm(vcross(fwd, Vec3(0, 1, 0)));
+        const Vec3 up = vcross(right, fwd);
+        const float k = st.camDist * 0.0017f;
+        st.camPivot = vadd(st.camPivot, vadd(vmul(right, -io.MouseDelta.x * k), vmul(up, io.MouseDelta.y * k)));
+      }
+      if (hovered && io.MouseWheel != 0.0f) {
+        st.camDist = clampf(st.camDist * std::pow(0.88f, io.MouseWheel), 2.5f, 95.0f);
+      }
+      if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && st.selected >= 0 &&
+          st.selected < (int)st.sceneDef.entities.size()) {
+        st.camPivot = st.sceneDef.entities[st.selected].pos;
+        st.camDist = std::min(st.camDist, 12.0f);
+      }
+    }
+  }
+
+  // Overlay badges & hints (drawn over the image via the window draw list).
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const float pad = UI(8);
+  {
+    const char* camLabel = st.playMode == 0 ? "エディタカメラ" : "ゲームカメラ";
+    char ov[160];
+    std::snprintf(ov, sizeof(ov), " %s  |  %d x %d ", camLabel, sceneGpu.width(), sceneGpu.height());
+    const ImVec2 ts = ImGui::CalcTextSize(ov);
+    const ImVec2 p0(imgScreen.x + pad, imgScreen.y + pad);
+    const ImVec2 p1(p0.x + ts.x + UI(8), p0.y + ts.y + UI(6));
+    dl->AddRectFilled(p0, p1, IM_COL32(10, 12, 16, 195), UI(3));
+    dl->AddRect(p0, p1, IM_COL32(255, 255, 255, 22), UI(3));
+    dl->AddText(ImVec2(p0.x + UI(4), p0.y + UI(3)), IM_COL32(225, 232, 242, 255), ov);
+  }
+  {
+    const char* modeTxt = st.playMode == 0 ? "停止中" : (st.playMode == 1 ? "再生中" : "一時停止中");
+    const ImU32 modeCol = st.playMode == 0 ? IM_COL32(200, 205, 215, 255)
+                                           : (st.playMode == 1 ? IM_COL32(110, 240, 150, 255) : IM_COL32(255, 205, 100, 255));
+    char ov[96];
+    std::snprintf(ov, sizeof(ov), " %s ", modeTxt);
+    const ImVec2 ts = ImGui::CalcTextSize(ov);
+    const ImVec2 p1(imgScreen.x + w - pad, imgScreen.y + pad);
+    const ImVec2 p0(p1.x - ts.x - UI(12), p1.y);
+    dl->AddRectFilled(p0, ImVec2(p1.x, p0.y + ts.y + UI(6)), IM_COL32(10, 12, 16, 195), UI(3));
+    dl->AddText(ImVec2(p0.x + UI(6), p0.y + UI(3)), modeCol, ov);
+  }
+  {
+    // Bottom hint strip.
+    const char* hint = "";
+    if (st.playMode == 0)
+      hint = "右ドラッグ: 回転   中ドラッグ: 平行移動   ホイール: ズーム   ダブルクリック: 選択を注視   (再生でゲームカメラに切替)";
+    else if (st.playMode == 2)
+      hint = "一時停止中 — ツールバーの「1コマ進む」で 1 フレームずつ確認できます";
+    else if (st.controlIdx == 0)
+      hint = "手動操作: W A S D / 矢印キー: 移動   Space: ジャンプ   ※ テキスト入力中は操作できません";
+    else
+      hint = "ボットが自動プレイ中 — 停止すると結果を確認できます";
+    const ImVec2 ts = ImGui::CalcTextSize(hint);
+    const ImVec2 p0(imgScreen.x, imgScreen.y + h - ts.y - UI(14));
+    dl->AddRectFilled(p0, ImVec2(imgScreen.x + w, imgScreen.y + h), IM_COL32(8, 10, 14, 170));
+    dl->AddText(ImVec2(imgScreen.x + UI(10), p0.y + UI(6)), IM_COL32(215, 222, 235, 255), hint);
+  }
+  ImGui::End();
+}
+
+// ============================================================================
+// UI: Inspector (right)
+// ============================================================================
+
+static bool dragFloat3(const char* label, Vec3& v, float speed, float lo, float hi) {
+  float arr[3] = {v.x, v.y, v.z};
+  if (ImGui::DragFloat3(label, arr, speed, lo, hi, "%.3f")) {
+    v = Vec3(arr[0], arr[1], arr[2]);
+    return true;
+  }
+  return false;
+}
+
+static bool colorEdit3(const char* label, Vec3& v, ImGuiColorEditFlags flags = 0) {
+  float arr[3] = {v.x, v.y, v.z};
+  if (ImGui::ColorEdit3(label, arr, flags)) {
+    v = Vec3(arr[0], arr[1], arr[2]);
+    return true;
+  }
+  return false;
+}
+
+static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size) {
+  ImGui::SetNextWindowPos(pos);
+  ImGui::SetNextWindowSize(size);
+  ImGui::Begin("インスペクター", nullptr, kPanelFlags);
+
+  bool changed = false;
+  const ImGuiColorEditFlags kHdr = ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR;
+
+  if (st.selected >= 0 && st.selected < (int)st.sceneDef.entities.size()) {
+    EntityDef& e = st.sceneDef.entities[st.selected];
+    ImGui::TextColored(kColAccent, "%s", e.id.c_str());
+    ImGui::SameLine();
+    if (e.id == "player") ImGui::TextColored(kColOk, "[プレイヤー]");
+    else if (e.collectible) ImGui::TextColored(kColWarn, "[コレクティブル]");
+    else if (e.dynamic) ImGui::TextColored(ImVec4(0.55f, 0.75f, 1.0f, 1.0f), "[動く球]");
+    else if (e.grid) ImGui::TextColored(kColMuted, "[グリッド床]");
+    else ImGui::TextColored(kColMuted, "[静的]");
+    ImGui::Separator();
+
+    int meshIdx = (int)e.mesh;
+    static const char* meshLabels[4] = {"sphere (球)", "cube (立方体)", "plane (平面)", "diamond (結晶)"};
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::Combo("##mesh", &meshIdx, meshLabels, 4)) {
+      int cnt = 0;
+      const MeshKind* kinds = allMeshKinds(cnt);
+      if (meshIdx >= 0 && meshIdx < cnt) {
+        e.mesh = kinds[meshIdx];
+        changed = true;
+      }
+    }
+    ImGui::TextDisabled("メッシュ");
+
+    if (ImGui::CollapsingHeader("トランスフォーム", ImGuiTreeNodeFlags_DefaultOpen)) {
+      changed |= dragFloat3("位置", e.pos, 0.05f, -200.0f, 200.0f);
+      changed |= dragFloat3("スケール", e.scale, 0.01f, 0.001f, 200.0f);
+    }
+    if (ImGui::CollapsingHeader("マテリアル", ImGuiTreeNodeFlags_DefaultOpen)) {
+      changed |= colorEdit3("ベースカラー", e.color);
+      changed |= colorEdit3("発光色", e.emissive, kHdr);
+      changed |= ImGui::Checkbox("グリッド床シェーダー", &e.grid);
+    }
+    if (ImGui::CollapsingHeader("物理学 (body)", ImGuiTreeNodeFlags_DefaultOpen)) {
+      bool dyn = e.dynamic;
+      if (ImGui::Checkbox("動く球として物理演算する", &dyn)) {
+        e.dynamic = dyn;
+        if (dyn && e.radius <= 0.0f) e.radius = 0.5f;
+        changed = true;
+      }
+      if (e.dynamic) {
+        changed |= ImGui::DragFloat("半径", &e.radius, 0.01f, 0.05f, 20.0f, "%.2f");
+        changed |= ImGui::SliderFloat("反発係数", &e.restitution, 0.0f, 1.0f, "%.2f");
+        changed |= ImGui::DragFloat("重力", &e.gravity, 0.1f, -60.0f, 0.0f, "%.2f");
+        changed |= dragFloat3("初速", e.velocity, 0.05f, -50.0f, 50.0f);
+      }
+    }
+    if (ImGui::CollapsingHeader("コレクティブル (collectible)", ImGuiTreeNodeFlags_DefaultOpen)) {
+      changed |= ImGui::Checkbox("集められる結晶にする", &e.collectible);
+      if (e.collectible) changed |= ImGui::DragFloat("取得半径", &e.collectRadius, 0.05f, 0.1f, 10.0f, "%.2f");
+    }
+    if (ImGui::CollapsingHeader("モーション (motion)", ImGuiTreeNodeFlags_DefaultOpen)) {
+      changed |= ImGui::DragFloat("ふわふわ振幅", &e.bobAmp, 0.01f, 0.0f, 5.0f, "%.2f");
+      changed |= ImGui::DragFloat("ふわふわ周波数", &e.bobFreq, 0.05f, 0.0f, 20.0f, "%.2f");
+      changed |= ImGui::SliderFloat("回転速度 (rad/s)", &e.spinSpeed, -10.0f, 10.0f, "%.2f");
+    }
+
+    if (st.playMode != 0 && st.selected < (int)st.game.entities.size()) {
+      const Entity& re = st.game.entities[st.selected];
+      ImGui::SeparatorText("実行時の状態（読み取り専用）");
+      ImGui::Text("active: %s   現在位置: (%.2f, %.2f, %.2f)", re.active ? "true" : "false", re.pos.x, re.pos.y, re.pos.z);
+      if (st.selected == st.game.playerIndex) {
+        ImGui::Text("速度: (%.2f, %.2f, %.2f)  接地: %s", st.game.playerVel.x, st.game.playerVel.y, st.game.playerVel.z,
+                    st.game.playerGrounded ? "true" : "false");
+      }
+    }
+  } else {
+    ImGui::TextWrapped("エンティティが選択されていません。\n左のヒエラルキーから選択すると、ここで細かく調整できます。");
+  }
+
+  ImGui::Separator();
+  ImGui::SeparatorText("シーン設定");
+
+  // Scene name lives in a char buffer so InputText can edit it directly.
+  if (ImGui::InputText("シーン名", st.sceneNameBuf, sizeof(st.sceneNameBuf))) {
+    st.sceneDef.name = st.sceneNameBuf;
+  }
+  changed |= ImGui::DragFloat("アリーナ半径", &st.sceneDef.arenaHalf, 0.1f, 2.0f, 200.0f, "%.2f");
+  changed |= ImGui::InputInt("シード", &st.sceneDef.seed);
+
+  if (ImGui::CollapsingHeader("カメラ設定")) {
+    changed |= ImGui::DragFloat("距離", &st.sceneDef.camera.distance, 0.1f, 1.0f, 80.0f, "%.2f");
+    changed |= ImGui::DragFloat("高さ", &st.sceneDef.camera.height, 0.1f, 0.5f, 80.0f, "%.2f");
+    changed |= ImGui::DragFloat("注視点 Y", &st.sceneDef.camera.lookY, 0.02f, -10.0f, 10.0f, "%.2f");
+    changed |= ImGui::DragFloat("注視点 Z", &st.sceneDef.camera.lookZ, 0.02f, -20.0f, 20.0f, "%.2f");
+    changed |= ImGui::SliderFloat("視野角 (FOV)", &st.sceneDef.camera.fovDeg, 20.0f, 110.0f, "%.1f");
+  }
+  if (ImGui::CollapsingHeader("プレイヤー設定")) {
+    changed |= ImGui::DragFloat("半径", &st.sceneDef.player.radius, 0.01f, 0.1f, 5.0f, "%.2f");
+    changed |= ImGui::DragFloat("移動速度", &st.sceneDef.player.moveSpeed, 0.1f, 0.5f, 50.0f, "%.2f");
+    changed |= ImGui::DragFloat("加速度", &st.sceneDef.player.accel, 0.5f, 0.0f, 200.0f, "%.1f");
+    changed |= ImGui::DragFloat("減速度", &st.sceneDef.player.decel, 0.5f, 0.0f, 200.0f, "%.1f");
+    changed |= ImGui::DragFloat("ジャンプ速度", &st.sceneDef.player.jumpSpeed, 0.1f, 0.0f, 40.0f, "%.2f");
+    changed |= ImGui::DragFloat("重力", &st.sceneDef.player.gravity, 0.1f, -80.0f, 0.0f, "%.2f");
+  }
+  if (ImGui::CollapsingHeader("レンダー設定")) {
+    changed |= colorEdit3("クリア色", st.sceneDef.render.clearColor);
+    changed |= colorEdit3("フォグ色", st.sceneDef.render.fogColor);
+    changed |= ImGui::DragFloat("フォグ濃度", &st.sceneDef.render.fogDensity, 0.0005f, 0.0f, 0.2f, "%.4f");
+    changed |= colorEdit3("環境光", st.sceneDef.render.ambient);
+    changed |= dragFloat3("太陽方向", st.sceneDef.render.sunDir, 0.02f, -5.0f, 5.0f);
+  }
+
+  if (changed) {
+    applySceneEdit(st);
+    st.dirty = true;
+    st.contentDirty = true;
+  }
+  ImGui::End();
+}
+
+// ============================================================================
+// Bottom panel: Content browser
+// ============================================================================
+
+static void refreshContentFiles(StudioState& st) {
+  static const char* kDirs[4] = {"scenes", "shaders", "shots", "reports"};
+  st.contentFiles.clear();
+  st.contentSel = -1;
+  st.contentDirty = false;
+  st.previewText.clear();
+  const std::string dir = pathInRoot(kDirs[st.contentCat]);
+  std::error_code ec;
+  if (!fs::exists(fs::path(dir), ec)) return;
+  std::vector<FileEntry> list;
+  for (auto it = fs::recursive_directory_iterator(fs::path(dir), fs::directory_options::skip_permission_denied, ec);
+       !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+    if (!it->is_regular_file(ec)) continue;
+    const std::string rel = fs::relative(it->path(), fs::path(dir), ec).generic_string();
+    // Skip noisy deep trees (e.g. image folders with more than 2 levels).
+    int depth = 0;
+    for (char c : rel) if (c == '/') depth++;
+    if (depth > 2) continue;
+    FileEntry fe;
+    fe.rel = rel;
+    fe.full = it->path().string();
+    fe.size = (uint64_t)it->file_size(ec);
+    list.push_back(fe);
+  }
+  std::sort(list.begin(), list.end(), [](const FileEntry& a, const FileEntry& b) { return a.rel < b.rel; });
+  st.contentFiles = std::move(list);
+}
+
+static std::string readPreview(const std::string& path, size_t maxLines) {
+  std::ifstream f(fs::path(path), std::ios::binary);
+  if (!f) return "(開けません)";
+  std::string out, line;
+  size_t n = 0;
+  while (n < maxLines && std::getline(f, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    out += line;
+    out.push_back('\n');
+    n++;
+  }
+  if (n == maxLines) out += "...\n";
+  return out;
+}
+
+static void drawContentTab(StudioState& st) {
+  static const char* kCats[4] = {"シーン", "シェーダー", "スクリーンショット", "レポート"};
+  static const char* kDirs[4] = {"scenes", "shaders", "shots", "reports"};
+
+  ImGui::BeginChild("##content_left", ImVec2(UI(210), 0), ImGuiChildFlags_Borders);
+  ImGui::TextColored(kColMuted, "コンテンツ ブラウザ");
+  ImGui::Separator();
+  for (int i = 0; i < 4; ++i) {
+    if (ImGui::Selectable(kCats[i], st.contentCat == i, 0, ImVec2(0, UI(22)))) {
+      st.contentCat = i;
+      st.contentDirty = true;
+    }
+  }
+  ImGui::Separator();
+  ImGui::TextDisabled("%s/", kDirs[st.contentCat]);
+  ImGui::TextDisabled("項目数: %d", (int)st.contentFiles.size());
+  if (ImGui::Button("再読込")) st.contentDirty = true;
+  ImGui::EndChild();
+
+  ImGui::SameLine();
+  ImGui::BeginChild("##content_right", ImVec2(UI(430), 0), ImGuiChildFlags_Borders);
+  if (st.contentDirty || st.contentSel < 0) {
+    if (st.contentDirty) refreshContentFiles(st);
+  }
+  if (st.contentFiles.empty()) {
+    ImGui::TextDisabled("ファイルがありません");
+  } else {
+    if (ImGui::BeginTable("##files", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV)) {
+      ImGui::TableSetupColumn("ファイル", ImGuiTableColumnFlags_WidthStretch);
+      ImGui::TableSetupColumn("サイズ", ImGuiTableColumnFlags_WidthFixed, UI(78));
+      ImGui::TableHeadersRow();
+      for (int i = 0; i < (int)st.contentFiles.size(); ++i) {
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        if (ImGui::Selectable(st.contentFiles[i].rel.c_str(), st.contentSel == i)) {
+          st.contentSel = i;
+          st.contentDirty = false;
+          static const char* textExts[5] = {".json", ".jsonl", ".hlsl", ".md", ".txt"};
+          const std::string& name = st.contentFiles[i].rel;
+          const bool isText = std::any_of(std::begin(textExts), std::end(textExts),
+                                          [&](const char* ext) { return name.size() >= strlen(ext) && name.substr(name.size() - strlen(ext)) == ext; });
+          if (isText && name.rfind(".jsonl") == std::string::npos) {
+            st.previewText = readPreview(st.contentFiles[i].full, 40);
+          } else {
+            st.previewText = "(" + humanSize(st.contentFiles[i].size) + " のファイルです — プレビュー非対応)";
+          }
+        }
+        ImGui::TableSetColumnIndex(1);
+        ImGui::TextDisabled("%s", humanSize(st.contentFiles[i].size).c_str());
+      }
+      ImGui::EndTable();
+    }
+  }
+  ImGui::EndChild();
+
+  ImGui::SameLine();
+  ImGui::BeginChild("##content_preview", ImVec2(0, 0), ImGuiChildFlags_Borders);
+  if (st.contentSel >= 0 && st.contentSel < (int)st.contentFiles.size()) {
+    ImGui::TextColored(kColAccent, "%s", st.contentFiles[st.contentSel].rel.c_str());
+    if (st.contentCat == 0 && st.contentFiles[st.contentSel].rel.rfind(".json") != std::string::npos) {
+      if (ImGui::SmallButton("このシーンを開く")) {
+        std::string err;
+        if (openSceneFile(st, st.contentFiles[st.contentSel].full, false, err)) {
+          logf(LogLevel::Success, "シーンを開きました: %s", st.contentFiles[st.contentSel].rel.c_str());
+        } else {
+          logf(LogLevel::Error, "シーンを開けません: %s", err.c_str());
+        }
+      }
+      ImGui::SameLine();
+      ImGui::TextDisabled("(未保存の変更は破棄されます)");
+    }
+    ImGui::Separator();
+    ImGui::BeginChild("##preview_text", ImVec2(0, 0), ImGuiChildFlags_None);
+    ImGui::TextUnformatted(st.previewText.c_str());
+    ImGui::EndChild();
+  } else {
+    ImGui::TextDisabled("ファイルを選択するとプレビューを表示します");
+  }
+  ImGui::EndChild();
+}
+
+// ============================================================================
+// Bottom panel: Playtest hub
+// ============================================================================
+
+static void runStudioPlaytest(StudioState& st) {
+  static const char* kBotNames[3] = {"greedy", "idle", "wander"};
+  const std::string botName = kBotNames[std::clamp(st.ptBotIdx, 0, 2)];
+  try {
+    studioLog(LogLevel::Info, "ヘッドレス自動プレイを実行中...");
+    HeadlessResult res = runHeadlessPlaytest(st.sceneDef, botName, st.ptFrames, relToRoot(st.scenePath), "sim");
+    st.ptReport = res.report;
+    st.ptHasReport = true;
+    st.ptPassed = res.pt.passed(res.game);
+    st.ptSummary = res.pt.summary(res.game);
+
+    // Save the report next to the other reports so teammates / AI can read it.
+    const std::string outRel = "reports/studio_playtest.json";
+    const std::string outAbs = pathInRoot(outRel);
+    std::error_code ec;
+    fs::create_directories(fs::path(outAbs).parent_path(), ec);
+    std::ofstream f(fs::path(outAbs), std::ios::binary | std::ios::trunc);
+    if (f) f << st.ptReport.dump(2) << "\n";
+    st.ptReportPath = outRel;
+    st.contentDirty = true;
+    logf(st.ptPassed ? LogLevel::Success : LogLevel::Error, "%s", st.ptSummary.c_str());
+    logf(LogLevel::Info, "レポートを保存: %s", outRel.c_str());
+  } catch (const std::exception& e) {
+    logf(LogLevel::Error, "プレイテスト実行エラー: %s", e.what());
+  }
+}
+
+static void drawPlaytestTab(StudioState& st) {
+  static const char* kBotLabels[3] = {"greedy (最寄りへ)", "idle (何もしない)", "wander (ランダム)"};
+  ImGui::BeginChild("##pt_left", ImVec2(UI(360), 0), ImGuiChildFlags_Borders);
+  ImGui::TextColored(kColMuted, "ヘッドレス自動テストプレイ（現在のシーン内容で実行）");
+  ImGui::SetNextItemWidth(UI(170));
+  ImGui::Combo("ボット", &st.ptBotIdx, kBotLabels, 3);
+  ImGui::SetNextItemWidth(UI(120));
+  ImGui::InputInt("最大フレーム", &st.ptFrames, 60, 600);
+  st.ptFrames = std::clamp(st.ptFrames, 1, 36000);
+  ImGui::PushStyleColor(ImGuiCol_Button, kColAccent);
+  ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kColAccentHover);
+  if (ImGui::Button("▶ 自動プレイを実行", ImVec2(UI(190), UI(30)))) runStudioPlaytest(st);
+  ImGui::PopStyleColor(2);
+  ImGui::TextDisabled("レポート保存先: reports/studio_playtest.json");
+  ImGui::Separator();
+
+  if (!st.ptHasReport) {
+    ImGui::TextWrapped("まだ実行されていません。\nボットを選んで「自動プレイを実行」を押すと、ゲームを最後まで自動でプレイし、\n収集・境界・接地・NaN・スタックの観点で合否を判定します。");
+  } else {
+    ImGui::TextColored(st.ptPassed ? kColOk : kColBad, "%s", st.ptPassed ? "PASS — 全チェック合格" : "FAIL — 不合格あり");
+    const Json& rep = st.ptReport;
+    ImGui::Text("収集: %d / %d    フレーム: %d (%.2f 秒)", rep.at("collectibles").at("collected").i(0),
+                rep.at("collectibles").at("total").i(0), rep.at("frames").i(0), rep.at("simSeconds").number(0.0));
+    ImGui::Text("走行距離: %.1f    軌跡ハッシュ: %s", rep.at("distanceTraveled").number(0.0),
+                rep.at("metrics").at("stateHash").string("-").c_str());
+    ImGui::TextDisabled("レポート: %s", st.ptReportPath.c_str());
+  }
+  ImGui::EndChild();
+
+  ImGui::SameLine();
+  ImGui::BeginChild("##pt_right", ImVec2(0, 0), ImGuiChildFlags_Borders);
+  if (!st.ptHasReport) {
+    ImGui::TextDisabled("ここにチェック結果と収集イベントが表示されます");
+  } else {
+    // Checks list on the left half, events on the right half.
+    const float halfW = (ImGui::GetContentRegionAvail().x - UI(8)) * 0.55f;
+    ImGui::BeginChild("##pt_checks", ImVec2(halfW, 0), ImGuiChildFlags_None);
+    ImGui::TextColored(kColMuted, "チェック項目");
+    if (st.ptReport.has("checks") && st.ptReport.at("checks").isArray()) {
+      for (const Json& c : st.ptReport.at("checks").arrayValue) {
+        const bool ok = c.at("passed").boolean(false);
+        ImGui::TextColored(ok ? kColOk : kColBad, "%s %s", ok ? "PASS" : "FAIL", c.at("name").string("").c_str());
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", c.at("detail").string("").c_str());
+      }
+    }
+    ImGui::EndChild();
+    ImGui::SameLine();
+    ImGui::BeginChild("##pt_events", ImVec2(0, 0), ImGuiChildFlags_None);
+    ImGui::TextColored(kColMuted, "収集イベント");
+    if (st.ptReport.has("events") && st.ptReport.at("events").isArray()) {
+      if (ImGui::BeginTable("##evt", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY)) {
+        ImGui::TableSetupColumn("結晶");
+        ImGui::TableSetupColumn("フレーム");
+        ImGui::TableSetupColumn("時刻 (s)");
+        ImGui::TableHeadersRow();
+        for (const Json& ev : st.ptReport.at("events").arrayValue) {
+          ImGui::TableNextRow();
+          ImGui::TableSetColumnIndex(0);
+          ImGui::TextUnformatted(ev.at("orb").string("").c_str());
+          ImGui::TableSetColumnIndex(1);
+          ImGui::Text("%d", ev.at("frame").i(0));
+          ImGui::TableSetColumnIndex(2);
+          ImGui::Text("%.2f", ev.at("time").number(0.0));
+        }
+        ImGui::EndTable();
+      }
+    }
+    ImGui::EndChild();
+  }
+  ImGui::EndChild();
+}
+
+// ============================================================================
+// Bottom panel: Console
+// ============================================================================
+
+static void drawConsoleTab(StudioState& st) {
+  (void)st;
+  if (ImGui::SmallButton("クリア")) g_log.clear();
+  ImGui::SameLine();
+  ImGui::TextDisabled("%d 行   (エラー・警告・操作ログを表示)", (int)g_log.size());
+  ImGui::Separator();
+  ImGui::BeginChild("##console_scroll", ImVec2(0, 0), ImGuiChildFlags_None);
+  for (const LogLine& l : g_log) {
+    const char* lvl = l.level == LogLevel::Info ? "INFO" : (l.level == LogLevel::Success ? " OK " : (l.level == LogLevel::Warning ? "WARN" : "ERR "));
+    const ImVec4 col = l.level == LogLevel::Info ? ImVec4(0.72f, 0.75f, 0.80f, 1.0f)
+                       : l.level == LogLevel::Success ? kColOk
+                       : l.level == LogLevel::Warning ? kColWarn : kColBad;
+    ImGui::TextDisabled("%s", l.time.c_str());
+    ImGui::SameLine(0, UI(8));
+    ImGui::TextColored(col, "[%s]", lvl);
+    ImGui::SameLine(0, UI(8));
+    ImGui::TextUnformatted(l.text.c_str());
+  }
+  if (g_logScrollToBottom) {
+    ImGui::SetScrollHereY(1.0f);
+    g_logScrollToBottom = false;
+  }
+  ImGui::EndChild();
+}
+
+// ============================================================================
+// Bottom panel: AI notes (tasks for the AI from a human)
+// ============================================================================
+
+static void drawNotesTab(StudioState& st) {
+  ImGui::BeginChild("##notes_left", ImVec2(UI(440), 0), ImGuiChildFlags_Borders);
+  ImGui::TextColored(kColMuted, "AI への依頼メモ（保存すると ai_notes.json に追記されます）");
+  ImGui::Checkbox("選択中のエンティティに紐付ける", &st.noteAttach);
+  std::string attachTo = (st.noteAttach && st.selected >= 0 && st.selected < (int)st.sceneDef.entities.size())
+                             ? st.sceneDef.entities[st.selected].id
+                             : std::string("(なし)");
+  ImGui::SameLine();
+  ImGui::TextDisabled("→ %s", attachTo.c_str());
+  ImGui::InputTextMultiline("##noteText", st.noteText, sizeof(st.noteText), ImVec2(-1, UI(72)));
+  ImGui::BeginDisabled(st.noteText[0] == '\0');
+  ImGui::PushStyleColor(ImGuiCol_Button, kColAccent);
+  ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kColAccentHover);
+  if (ImGui::Button("メモを保存", ImVec2(UI(140), 0))) {
+    Json note = Json::makeObject();
+    const long long t = (long long)std::time(nullptr);
+    note.set("id", Json::makeString("note_" + std::to_string(t)));
+    note.set("created", Json::makeString(dateTimeString()));
+    note.set("scene", Json::makeString(relToRoot(st.scenePath)));
+    note.set("entity", Json::makeString(attachTo == "(なし)" ? std::string() : attachTo));
+    note.set("text", Json::makeString(std::string(st.noteText)));
+    st.notes.push_back(note);
+    if (saveNotesFile(st)) {
+      logf(LogLevel::Success, "AIメモを保存しました: %s", st.noteText);
+      st.noteText[0] = '\0';
+      st.contentDirty = true;
+    } else {
+      studioLog(LogLevel::Error, "ai_notes.json の保存に失敗しました");
+    }
+  }
+  ImGui::PopStyleColor(2);
+  ImGui::EndDisabled();
+  ImGui::EndChild();
+
+  ImGui::SameLine();
+  ImGui::BeginChild("##notes_right", ImVec2(0, 0), ImGuiChildFlags_Borders);
+  ImGui::TextColored(kColMuted, "保存済みメモ: %d 件  (ai_notes.json)", (int)st.notes.size());
+  ImGui::Separator();
+  for (int i = (int)st.notes.size() - 1; i >= 0; --i) {
+    const Json& n = st.notes[i];
+    const std::string ent = n.has("entity") ? n.at("entity").string("") : std::string();
+    ImGui::TextDisabled("%s  %s", n.has("created") ? n.at("created").string("").c_str() : "",
+                        ent.empty() ? "" : ("対象: " + ent).c_str());
+    ImGui::TextWrapped("%s", n.has("text") ? n.at("text").string("").c_str() : "");
+    if (i > 0) ImGui::Separator();
+  }
+  ImGui::EndChild();
+}
+
+// ============================================================================
+// Bottom panel container
+// ============================================================================
+
+static void drawBottomPanel(StudioState& st, const ImVec2& pos, const ImVec2& size) {
+  ImGui::SetNextWindowPos(pos);
+  ImGui::SetNextWindowSize(size);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(UI(4), UI(2)));
+  ImGui::Begin("##bottom", nullptr,
+               ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                   ImGuiWindowFlags_NoBringToFrontOnFocus);
+  ImGui::PopStyleVar();
+  if (ImGui::BeginTabBar("##bottomTabs", ImGuiTabBarFlags_None)) {
+    if (ImGui::BeginTabItem("コンテンツ")) {
+      drawContentTab(st);
+      ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem("プレイテスト")) {
+      drawPlaytestTab(st);
+      ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem("コンソール")) {
+      drawConsoleTab(st);
+      ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem("AIメモ")) {
+      drawNotesTab(st);
+      ImGui::EndTabItem();
+    }
+    ImGui::EndTabBar();
+  }
+  ImGui::End();
+}
+
+// ============================================================================
+// Help modal
+// ============================================================================
+
+static void drawHelpModal(StudioState& st) {
+  if (st.showHelp) {
+    ImGui::OpenPopup("操作説明");
+    st.showHelp = false;
+  }
+  if (ImGui::BeginPopupModal("操作説明", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::TextUnformatted(
+        "AIEngine Studio — UE / Unity のエディタ構成を参考にした編集画面\n"
+        "\n"
+        "【再生コントロール（上部ツールバー）】\n"
+        "  ▶ 再生 / ■ 停止 : シミュレーションの開始・停止（停止で初期状態に戻ります）\n"
+        "  || 一時停止      : 再生を一時停止 / 再開\n"
+        "  >| 1コマ進む     : 一時停止中に 1 フレームだけ進めます\n"
+        "  リセット         : シーンを初期状態に戻します\n"
+        "  操作             : 手動（WASD / 矢印 / Space）またはボット自動プレイ\n"
+        "\n"
+        "【ビューポート（中央）】\n"
+        "  停止中はエディタカメラ：右ドラッグで回転、中ドラッグで平行移動、ホイールでズーム\n"
+        "  再生中はゲームカメラに切り替わります\n"
+        "\n"
+        "【ヒエラルキー（左）／インスペクター（右）】\n"
+        "  エンティティを選択すると、右で全パラメータを数値ドラッグ／カラーピッカーで調整できます\n"
+        "  変更は即座にビューポートへ反映されます。「保存 (Ctrl+S)」でシーン JSON に書き戻します\n"
+        "\n"
+        "【下部タブ】\n"
+        "  コンテンツ : scenes / shaders / shots / reports のファイル一覧とプレビュー\n"
+        "  プレイテスト : ボットを選んでヘッドレス自動プレイを実行し、合否とイベントを確認\n"
+        "  コンソール : 操作ログ・エラー\n"
+        "  AIメモ     : 気づいた点をメモして保存すると ai_notes.json に追記され、AI が読みます\n");
+    ImGui::Separator();
+    if (ImGui::Button("閉じる", ImVec2(UI(120), 0))) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+  }
+}
+
+// ============================================================================
+// Simulation stepping (human input or bot)
+// ============================================================================
+
+static void stepSimulation(StudioState& st, bool manualAllowed) {
+  InputState in;
+  if (st.controlIdx == 0) {
+    if (manualAllowed) {
+      ImGuiIO& io = ImGui::GetIO();
+      if (!io.WantCaptureKeyboard) {
+        auto kd = [](ImGuiKey k) { return ImGui::IsKeyDown(k); };
+        in.x = ((kd(ImGuiKey_D) || kd(ImGuiKey_RightArrow)) ? 1.0f : 0.0f) - ((kd(ImGuiKey_A) || kd(ImGuiKey_LeftArrow)) ? 1.0f : 0.0f);
+        in.z = ((kd(ImGuiKey_S) || kd(ImGuiKey_DownArrow)) ? 1.0f : 0.0f) - ((kd(ImGuiKey_W) || kd(ImGuiKey_UpArrow)) ? 1.0f : 0.0f);
+        in.jump = kd(ImGuiKey_Space);
+      }
+    }
+  } else {
+    if (!st.game.cleared) {
+      try {
+        in = st.bot.decide(st.game);
+      } catch (...) {
+      }
+    }
+  }
+  st.game.step(in, kFixedDt);
+}
+
+// ============================================================================
+// Frame composition (all panels, fixed editor layout)
+// ============================================================================
+
+static void updateExternalReload(StudioState& st) {
+  const uint64_t m = fileMtime(st.scenePath);
+  if (m == 0 || m == st.sceneMtime) return;
+  if (st.dirty) return;  // keep local unsaved edits; will reload after save (mtime refreshed)
+  std::string err;
+  if (openSceneFile(st, st.scenePath, true, err)) {
+    logf(LogLevel::Success, "外部変更を検知してシーンを再読込しました（AI / 他メンバーの編集）: %s", relToRoot(st.scenePath).c_str());
+    st.contentDirty = true;
+    st.ptHasReport = false;
+  } else {
+    st.sceneMtime = m;  // avoid spamming the same broken file; retry when it changes again
+    logf(LogLevel::Error, "外部変更の再読込に失敗しました: %s", err.c_str());
+  }
+}
+
+static void updateWindowTitle(StudioState& st, HWND hwnd) {
+  const std::string title = "AIEngine Studio - " + st.sceneDef.name + (st.dirty ? " *" : "");
+  if (title != st.windowTitle) {
+    st.windowTitle = title;
+    SetWindowTextW(hwnd, toWide(title).c_str());
+  }
+}
+
+static void drawStudioUI(StudioState& st, SceneGpu& sceneGpu, HWND hwnd) {
+  ImGuiIO& io = ImGui::GetIO();
+  const float W = io.DisplaySize.x;
+  const float H = io.DisplaySize.y;
+
+  // Keyboard shortcut: Ctrl+S saves the scene.
+  if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S)) {
+    if (saveSceneFile(st)) st.contentDirty = true;
+  }
+
+  drawMenuBar(st);
+  const float menuH = ImGui::GetFrameHeight();
+  const float toolbarH = UI(42);
+  const float statusH = UI(26);
+  const float bottomH = clampf(H * 36.5f / 100.0f, UI(150), UI(420));
+  const float leftW = clampf(W * 0.16f, UI(220), UI(360));
+  const float rightW = clampf(W * 0.225f, UI(300), UI(460));
+
+  drawToolbar(st, menuH, W, toolbarH);
+  const float topY = menuH + toolbarH;
+  const float bottomY = H - statusH - bottomH;
+  const float bodyH = std::max(UI(120), bottomY - topY);
+  const float centerX = leftW;
+  const float centerW = std::max(UI(200), W - leftW - rightW);
+
+  drawHierarchy(st, ImVec2(0, topY), ImVec2(leftW, bodyH));
+  drawViewport(st, sceneGpu, ImVec2(centerX, topY), ImVec2(centerW, bodyH));
+  drawInspector(st, ImVec2(W - rightW, topY), ImVec2(rightW, bodyH));
+  drawBottomPanel(st, ImVec2(0, bottomY), ImVec2(W, bottomH));
+  drawStatusBar(st, H - statusH, W, statusH);
+  drawHelpModal(st);
+
+  // Periodically poll for external scene edits (AI / teammates).
+  if ((st.uiFrame % 20) == 0) updateExternalReload(st);
+  updateWindowTitle(st, hwnd);
+}
+
+// ============================================================================
+// main
+// ============================================================================
+
+int main(int argc, char** argv) {
+  SetConsoleOutputCP(CP_UTF8);
+  CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  g_exeDirUtf8 = toUtf8(exeDirWide());
+
+  std::string sceneArg = "scenes/collector.json";
+  bool helpAsked = false;
+  for (int i = 1; i < argc; ++i) {
+    const std::string a = argv[i];
+    if (a == "--help" || a == "-h") helpAsked = true;
+    else if (a == "--scene" && i + 1 < argc) sceneArg = argv[++i];
+  }
+  if (helpAsked) {
+    std::printf("AIEngine Studio - native editor GUI (Dear ImGui + Direct3D 12)\n"
+                "Usage: AIEngineStudio.exe [--scene <file>]\n"
+                "Editor layout: menu + play toolbar, Hierarchy (left), Viewport (center), Inspector (right),\n"
+                "Content / Playtest / Console / AI Notes (bottom). Ctrl+S saves the scene back to JSON.\n"
+                "Inspector edits are written to the same text JSON the CLI and AI use.\n");
+    return 0;
+  }
+
+  // ---------- Project root & default scene ----------
+  {
+    std::error_code ec;
+    const fs::path cwd = fs::current_path(ec);
+    if (fs::exists(cwd / "scenes" / "collector.json", ec)) g_rootDir = cwd.string();
+    else g_rootDir = toUtf8(exeDirWide());
+  }
+  std::string scenePath;
+  {
+    std::error_code ec;
+    fs::path p = fs::path(toWide(g_rootDir)) / fs::path(sceneArg);
+    if (!fs::exists(p, ec)) p = fs::path(toWide(g_exeDirUtf8)) / fs::path(sceneArg);
+    scenePath = p.string();
+  }
+
+  // ---------- DPI, window, D3D12 ----------
+  ImGui_ImplWin32_EnableDpiAwareness();
+  const float dpiScale =
+      clampf(ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY)), 1.0f, 2.0f);
+  g_uiScale = dpiScale;
+
+  RECT work{0, 0, 1920, 1080};
+  SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+  const int workW = work.right - work.left;
+  const int workH = work.bottom - work.top;
+  int clientW = std::min((int)UI(1600.0f), workW - (int)UI(90.0f));
+  int clientH = std::min((int)UI(900.0f), workH - (int)UI(100.0f));
+  clientW = std::max(clientW, 980);
+  clientH = std::max(clientH, 640);
+
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.style = CS_CLASSDC;
+  wc.lpfnWndProc = studioWndProc;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  wc.lpszClassName = L"AIEngineStudioWindowClass";
+  RegisterClassExW(&wc);
+
+  const DWORD winStyle = WS_OVERLAPPEDWINDOW;
+  RECT wr{0, 0, clientW, clientH};
+  AdjustWindowRectEx(&wr, winStyle, FALSE, 0);
+  const int winW = wr.right - wr.left;
+  const int winH = wr.bottom - wr.top;
+  const int winX = work.left + std::max(0, (workW - winW) / 2);
+  const int winY = work.top + std::max(0, (workH - winH) / 2);
+  HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"AIEngine Studio", winStyle, winX, winY, winW, winH, nullptr, nullptr,
+                              wc.hInstance, nullptr);
+  if (!hwnd) {
+    fatalBox("ウィンドウの作成に失敗しました。");
+    return 1;
+  }
+
+  Dx12Host dx;
+  std::string err;
+  if (!dx.init(hwnd, clientW, clientH, err)) {
+    fatalBox("Direct3D 12 の初期化に失敗しました: " + err);
+    return 1;
+  }
+  g_dxPtr = &dx;
+  ShowWindow(hwnd, SW_SHOWDEFAULT);
+  UpdateWindow(hwnd);
+
+  // ---------- ImGui context, style, fonts, backends ----------
+  IMGUI_CHECKVERSION();
+  ImGui::CreateContext();
+  ImGuiIO& io = ImGui::GetIO();
+  io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+  io.IniFilename = nullptr;
+
+  ImGuiStyle& style = ImGui::GetStyle();
+  ImGui::StyleColorsDark();
+  style.WindowRounding = 0.0f;
+  style.ChildRounding = UI(2.0f);
+  style.FrameRounding = UI(3.0f);
+  style.GrabRounding = UI(3.0f);
+  style.PopupRounding = UI(2.0f);
+  style.ScrollbarRounding = UI(2.0f);
+  style.TabRounding = UI(2.0f);
+  style.WindowBorderSize = 1.0f;
+  style.FrameBorderSize = 0.0f;
+  style.ChildBorderSize = 1.0f;
+  style.TabBarBorderSize = 1.0f;
+  style.WindowPadding = ImVec2(UI(8.0f), UI(6.0f));
+  style.FramePadding = ImVec2(UI(6.0f), UI(3.0f));
+  style.ItemSpacing = ImVec2(UI(8.0f), UI(5.0f));
+  style.ItemInnerSpacing = ImVec2(UI(6.0f), UI(4.0f));
+  style.IndentSpacing = UI(16.0f);
+  style.ScrollbarSize = UI(12.0f);
+  style.SeparatorTextBorderSize = 1.0f;
+  style.DisabledAlpha = 0.45f;
+  ImVec4* c = style.Colors;
+  c[ImGuiCol_Text] = ImVec4(0.88f, 0.89f, 0.92f, 1.0f);
+  c[ImGuiCol_TextDisabled] = ImVec4(0.48f, 0.50f, 0.54f, 1.0f);
+  c[ImGuiCol_WindowBg] = ImVec4(0.125f, 0.13f, 0.145f, 1.0f);
+  c[ImGuiCol_ChildBg] = ImVec4(0.105f, 0.11f, 0.125f, 1.0f);
+  c[ImGuiCol_PopupBg] = ImVec4(0.11f, 0.115f, 0.13f, 0.98f);
+  c[ImGuiCol_Border] = ImVec4(0.055f, 0.058f, 0.065f, 1.0f);
+  c[ImGuiCol_FrameBg] = ImVec4(0.165f, 0.17f, 0.19f, 1.0f);
+  c[ImGuiCol_FrameBgHovered] = ImVec4(0.21f, 0.22f, 0.25f, 1.0f);
+  c[ImGuiCol_FrameBgActive] = ImVec4(0.25f, 0.26f, 0.30f, 1.0f);
+  c[ImGuiCol_TitleBg] = ImVec4(0.10f, 0.105f, 0.12f, 1.0f);
+  c[ImGuiCol_TitleBgActive] = ImVec4(0.115f, 0.12f, 0.14f, 1.0f);
+  c[ImGuiCol_MenuBarBg] = ImVec4(0.095f, 0.10f, 0.115f, 1.0f);
+  c[ImGuiCol_ScrollbarBg] = ImVec4(0.10f, 0.105f, 0.12f, 1.0f);
+  c[ImGuiCol_ScrollbarGrab] = ImVec4(0.27f, 0.28f, 0.32f, 1.0f);
+  c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.35f, 0.37f, 0.42f, 1.0f);
+  c[ImGuiCol_CheckMark] = ImVec4(0.29f, 0.56f, 0.95f, 1.0f);
+  c[ImGuiCol_SliderGrab] = ImVec4(0.29f, 0.56f, 0.95f, 1.0f);
+  c[ImGuiCol_SliderGrabActive] = ImVec4(0.38f, 0.64f, 1.0f, 1.0f);
+  c[ImGuiCol_Button] = ImVec4(0.20f, 0.21f, 0.24f, 1.0f);
+  c[ImGuiCol_ButtonHovered] = ImVec4(0.27f, 0.29f, 0.33f, 1.0f);
+  c[ImGuiCol_ButtonActive] = ImVec4(0.22f, 0.45f, 0.80f, 1.0f);
+  c[ImGuiCol_Header] = ImVec4(0.18f, 0.31f, 0.55f, 0.85f);
+  c[ImGuiCol_HeaderHovered] = ImVec4(0.22f, 0.26f, 0.34f, 1.0f);
+  c[ImGuiCol_HeaderActive] = ImVec4(0.22f, 0.40f, 0.72f, 1.0f);
+  c[ImGuiCol_Separator] = ImVec4(0.22f, 0.23f, 0.26f, 1.0f);
+  c[ImGuiCol_Tab] = ImVec4(0.135f, 0.14f, 0.16f, 1.0f);
+  c[ImGuiCol_TabHovered] = ImVec4(0.22f, 0.25f, 0.31f, 1.0f);
+  c[ImGuiCol_TabSelected] = ImVec4(0.20f, 0.21f, 0.245f, 1.0f);
+  c[ImGuiCol_TabSelectedOverline] = ImVec4(0.29f, 0.56f, 0.95f, 1.0f);
+  c[ImGuiCol_TabDimmed] = ImVec4(0.12f, 0.125f, 0.14f, 1.0f);
+  c[ImGuiCol_TabDimmedSelected] = ImVec4(0.165f, 0.17f, 0.20f, 1.0f);
+  c[ImGuiCol_ResizeGrip] = ImVec4(0, 0, 0, 0);
+  style.ScaleAllSizes(dpiScale);
+
+  // Font: Japanese-capable system font, falling back to other CJK / default fonts.
+  style.FontSizeBase = 15.0f * dpiScale;
+  ImFont* loadedFont = nullptr;
+  const char* fontCandidates[] = {"C:\\Windows\\Fonts\\YuGothM.ttc", "C:\\Windows\\Fonts\\meiryo.ttc",
+                                  "C:\\Windows\\Fonts\\msgothic.ttc", "C:\\Windows\\Fonts\\BIZ-UDGothicR.ttc",
+                                  "C:\\Windows\\Fonts\\NotoSansJP-VF.ttf", "C:\\Windows\\Fonts\\segoeui.ttf"};
+  for (const char* fp : fontCandidates) {
+    if (!fileExists(fp)) continue;
+    loadedFont = io.Fonts->AddFontFromFileTTF(fp, 0.0f);
+    if (loadedFont) {
+      studioLog(LogLevel::Info, std::string("UIフォント: ") + fp);
+      break;
+    }
+  }
+  if (!loadedFont) {
+    io.Fonts->AddFontDefault();
+    studioLog(LogLevel::Warning, "日本語フォントが見つかりませんでした（既定フォントを使用）");
+  }
+
+  ImGui_ImplWin32_Init(hwnd);
+  g_imguiWin32Ready = true;
+
+  ImGui_ImplDX12_InitInfo initInfo{};
+  initInfo.Device = dx.device.Get();
+  initInfo.CommandQueue = dx.queue.Get();
+  initInfo.NumFramesInFlight = kFramesInFlight;
+  initInfo.RTVFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+  initInfo.DSVFormat = DXGI_FORMAT_UNKNOWN;
+  initInfo.SrvDescriptorHeap = dx.srvHeap.Get();
+  initInfo.SrvDescriptorAllocFn = [](ImGui_ImplDX12_InitInfo*, D3D12_CPU_DESCRIPTOR_HANDLE* outCpu,
+                                     D3D12_GPU_DESCRIPTOR_HANDLE* outGpu) {
+    // The allocator lives in Dx12Host; reached through the global pointer.
+    g_dxPtr->srvAlloc.alloc(outCpu, outGpu);
+  };
+  initInfo.SrvDescriptorFreeFn = [](ImGui_ImplDX12_InitInfo*, D3D12_CPU_DESCRIPTOR_HANDLE cpu,
+                                    D3D12_GPU_DESCRIPTOR_HANDLE gpu) { g_dxPtr->srvAlloc.free(cpu, gpu); };
+  if (!ImGui_ImplDX12_Init(&initInfo)) {
+    fatalBox("ImGui の Direct3D 12 バックエンド初期化に失敗しました。");
+    return 1;
+  }
+
+  // Reserve one SRV descriptor for the SceneGpu viewport texture (never freed while Studio runs).
+  D3D12_CPU_DESCRIPTOR_HANDLE vpSrvCpu{};
+  D3D12_GPU_DESCRIPTOR_HANDLE vpSrvGpu{};
+  dx.srvAlloc.alloc(&vpSrvCpu, &vpSrvGpu);
+
+  // ---------- Scene GPU pass (1280x720 offscreen color target sampled by the viewport) ----------
+  SceneGpu sceneGpu;
+  try {
+    sceneGpu.init(dx.device.Get(), 1280, 720, studioResolve("shaders/basic.hlsl"), &vpSrvCpu);
+  } catch (const std::exception& e) {
+    fatalBox(std::string("シーン描画の初期化に失敗しました: ") + e.what());
+    return 1;
+  }
+
+  // ---------- Studio state & initial scene ----------
+  StudioState st;
+  st.viewportTex = (ImTextureID)vpSrvGpu.ptr;
+  std::string openErr;
+  studioLog(LogLevel::Info, "AIEngine Studio 0.1 を起動しました");
+  if (!openSceneFile(st, scenePath, false, openErr)) {
+    logf(LogLevel::Error, "シーンの読み込みに失敗: %s", openErr.c_str());
+  } else {
+    logf(LogLevel::Success, "シーンを読み込みました: %s (%d エンティティ)", relToRoot(scenePath).c_str(),
+          (int)st.sceneDef.entities.size());
+  }
+  loadNotes(st);
+  logf(LogLevel::Info, "エディタカメラ: 右ドラッグ=回転 / 中ドラッグ=平行移動 / ホイール=ズーム");
+
+  std::vector<DrawItem> items;
+  items.reserve(128);
+  bool done = false;
+
+  while (!done) {
+    MSG msg;
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+      if (msg.message == WM_QUIT) done = true;
+    }
+    if (done || g_quitRequested) break;
+    if (IsIconic(hwnd) || dx.width <= 0 || dx.height <= 0) {
+      Sleep(10);
+      continue;
+    }
+    if (FAILED(dx.device->GetDeviceRemovedReason())) {
+      studioLog(LogLevel::Error, "GPU デバイスが失われました（デバイスロスト）");
+      break;
+    }
+
+    ImGui_ImplDX12_NewFrame();
+    ImGui_ImplWin32_NewFrame();
+    ImGui::NewFrame();
+
+    drawStudioUI(st, sceneGpu, hwnd);
+
+    // Advance the simulation after UI actions are processed.
+    if (st.playMode == 1) {
+      stepSimulation(st, true);
+    } else if (st.playMode == 2 && st.stepOnce) {
+      st.stepOnce = false;
+      stepSimulation(st, false);
+    }
+
+    ImGui::Render();
+
+    // ----- Record one command list: scene pass into offscreen RT, then ImGui into the backbuffer.
+    dx.waitIdle();
+    if (FAILED(dx.alloc->Reset())) { studioLog(LogLevel::Error, "alloc Reset failed"); break; }
+    if (FAILED(dx.cmd->Reset(dx.alloc.Get(), nullptr))) { studioLog(LogLevel::Error, "cmd Reset failed"); break; }
+
+    // Scene pass
+    CameraState cam;
+    if (st.playMode != 0) {
+      cam = st.game.camera;
+    } else {
+      cam.eye = vadd(st.camPivot, Vec3(std::cos(st.camPitch) * std::sin(st.camYaw), std::sin(st.camPitch),
+                                       std::cos(st.camPitch) * std::cos(st.camYaw)) * st.camDist);
+      cam.target = st.camPivot;
+      cam.fovDeg = 45.0f;
+    }
+    st.game.buildDrawList(items);
+    sceneGpu.record(dx.cmd.Get(), cam, st.game.scene.render, items);
+
+    // ImGui pass to the current backbuffer
+    const UINT bb = dx.swap->GetCurrentBackBufferIndex();
+    auto transition = [](ID3D12Resource* res, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+      D3D12_RESOURCE_BARRIER b{};
+      b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+      b.Transition.pResource = res;
+      b.Transition.StateBefore = before;
+      b.Transition.StateAfter = after;
+      b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+      return b;
+    };
+    {
+      D3D12_RESOURCE_BARRIER b = transition(dx.backbuffers[bb].Get(), dx.bbState[bb], D3D12_RESOURCE_STATE_RENDER_TARGET);
+      dx.cmd->ResourceBarrier(1, &b);
+      dx.bbState[bb] = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    }
+    const float clearCol[4] = {0.085f, 0.09f, 0.105f, 1.0f};
+    dx.cmd->ClearRenderTargetView(dx.rtvHandles[bb], clearCol, 0, nullptr);
+    dx.cmd->OMSetRenderTargets(1, &dx.rtvHandles[bb], FALSE, nullptr);
+    ID3D12DescriptorHeap* heaps[] = {dx.srvHeap.Get()};
+    dx.cmd->SetDescriptorHeaps(1, heaps);
+    ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), dx.cmd.Get());
+    {
+      D3D12_RESOURCE_BARRIER b = transition(dx.backbuffers[bb].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+      dx.cmd->ResourceBarrier(1, &b);
+      dx.bbState[bb] = D3D12_RESOURCE_STATE_PRESENT;
+    }
+    if (FAILED(dx.cmd->Close())) { studioLog(LogLevel::Error, "cmd Close failed"); break; }
+    ID3D12CommandList* lists[] = {dx.cmd.Get()};
+    dx.queue->ExecuteCommandLists(1, lists);
+    const UINT64 sig = ++dx.fenceValue;
+    if (FAILED(dx.queue->Signal(dx.fence.Get(), sig))) { studioLog(LogLevel::Error, "fence Signal failed"); break; }
+    dx.lastSignaled = sig;
+    const HRESULT hrp = dx.swap->Present(1, 0);
+    if (FAILED(hrp)) {
+      logf(LogLevel::Error, "Present failed (%s)", hrText(hrp).c_str());
+      break;
+    }
+    st.uiFrame++;
+  }
+
+  studioLog(LogLevel::Info, "終了処理中...");
+  for (const LogLine& l : g_log) std::printf("[%s] %s\n", l.time.c_str(), l.text.c_str());
+  std::fflush(stdout);
+  dx.waitIdle();
+  ImGui_ImplDX12_Shutdown();
+  ImGui_ImplWin32_Shutdown();
+  g_imguiWin32Ready = false;
+  ImGui::DestroyContext();
+  sceneGpu.shutdown();
+  dx.shutdown();
+  g_dxPtr = nullptr;
+  if (hwnd) DestroyWindow(hwnd);
+  UnregisterClassW(wc.lpszClassName, wc.hInstance);
+  CoUninitialize();
+  return 0;
+}

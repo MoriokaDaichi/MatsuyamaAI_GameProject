@@ -243,10 +243,16 @@ Json Json::makeBool(bool v) {
 }
 
 Json Json::parse(const std::string& text, const std::string& sourceName) {
-  Parser parser(text, sourceName);
+  // Tolerate a UTF-8 BOM (editors and PowerShell's UTF8 encoding often add one).
+  std::string body = text;
+  if (body.size() >= 3 && (unsigned char)body[0] == 0xEF && (unsigned char)body[1] == 0xBB &&
+      (unsigned char)body[2] == 0xBF) {
+    body.erase(0, 3);
+  }
+  Parser parser(body, sourceName);
   Json v = parser.parseValue();
   parser.ws();
-  if (parser.p != text.size()) parser.err("trailing characters after top-level value");
+  if (parser.p != body.size()) parser.err("trailing characters after top-level value");
   return v;
 }
 
@@ -259,14 +265,19 @@ Json Json::parseFile(const std::string& path) {
 }
 
 bool Json::has(const std::string& key) const {
-  return type == Type::Object && objectValue.find(key) != objectValue.end();
+  if (type != Type::Object) return false;
+  for (const auto& kv : objectValue) {
+    if (kv.first == key) return true;
+  }
+  return false;
 }
 
 const Json& Json::at(const std::string& key) const {
   if (type != Type::Object) throw std::runtime_error("JSON: expected an object while reading key '" + key + "'");
-  auto it = objectValue.find(key);
-  if (it == objectValue.end()) throw std::runtime_error("JSON: missing required key '" + key + "'");
-  return it->second;
+  for (const auto& kv : objectValue) {
+    if (kv.first == key) return kv.second;
+  }
+  throw std::runtime_error("JSON: missing required key '" + key + "'");
 }
 
 const Json& Json::operator[](size_t index) const {
@@ -283,7 +294,13 @@ size_t Json::size() const {
 
 Json& Json::set(const std::string& key, Json value) {
   if (type != Type::Object) throw std::runtime_error("JSON: set() called on non-object");
-  objectValue[key] = std::move(value);
+  for (auto& kv : objectValue) {
+    if (kv.first == key) {
+      kv.second = std::move(value);
+      return *this;
+    }
+  }
+  objectValue.emplace_back(key, std::move(value));
   return *this;
 }
 

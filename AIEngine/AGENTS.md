@@ -1,54 +1,65 @@
 # AGENTS.md — AI 開発者向けの作業規約（AIEngine）
 
-このリポジトリは **AI が実装・調整・テストプレイの主担当** を行う前提で設計されている。
+このリポジトリは **AI が実装・調整・テストプレイの主担当** を行い、**人間は GUI（AIEngine Studio）で最終調整と確認を行う** 前提で設計されている。
 3 人のチームメンバーがそれぞれの AI（DeepSeek Flash など）で作業する。作業前にこのファイルと `llms.txt` を読むこと。
 
 ## プロジェクトの北極星
-- **Windows ネイティブ（.exe） / C++20 / Direct3D 12 / 外部依存なし（Windows SDK のみ）**。Phase 0 は追加ライブラリ禁止。導入したいものはまず提案する。
-- **GUI エディタは作らない**。人間はゲーム画面（実行中の .exe のウィンドウ）を見るだけ。データはすべてテキスト JSON。
+- **Windows ネイティブ（.exe） / C++20 / Direct3D 12**。外部依存は **vendoring 済みの Dear ImGui（`third_party/imgui/`、MIT）のみ**。新規の外部ライブラリ導入は必ず提案・合意してから（勝手に増やさない）。
+- **テキストが正本（Source of Truth）**。シーン・設定・レポート・ログ・AI への依頼メモはすべて JSON。GUI は独自のバイナリ形式を持たず、同じ JSON を読み書きするビューに過ぎない。
+- **AI の操作面は CLI / JSON / ファイル、人間の操作面は AIEngine Studio（`AIEngineStudio.exe`）**。互いの変更はライブリロードで反映し合う。
 - **AI が自分で実装し、起動し、スクリーンショットを見て、自動プレイテストで合否を判定できる** 状態を常に保つ。
-- ゲーム内容はまだ相談中。エンジン側は特定のゲームに依存しない汎用コンポーネント（transform/render/body/collectible/motion/...）を保つ。
+- ゲーム内容はまだ相談中。エンジン側は特定のゲームに依存しない汎用コンポーネントを保つ。
 
 ## 必ず守る不変条件
 1. **決定論性**: `Game::step` に乱数・実時間・`rand()`・非決定的な入力を持ち込まない。同じシーン・同じ入力列なら必ず同じ `stateHash` になる。乱数が要る場合はシード付きの自前 LCG を `Bot` のように引数で渡す。
-2. **ヘッドレス純度**: `game.*`, `bot.*`, `scene.*`, `json.*` は Windows/D3D12/ウィンドウ API に依存させない。`sim` は GPU なしで動くこと。
-3. **ボットは人間と同じ入力経路**: ボットは `InputState` を返すだけ。`Game` の内部状態を直接書き換えない。チートや近道はテストの意味を壊す。
-4. **データはテキスト JSON**: シーン・レポート・ログは JSON。読み込みエラーには「どのキーが」「何が悪いか」を必ず入れる（`scene.cpp` の流儀）。バイナリのシーンファイルやエディタ専用形式を作らない。
-5. **表示とスクショの一致**: 画面表示もスクリーンショットも同じオフスクリーン RT を通る。`watch --shots` の PNG が実際の画面と一致する状態を保つ。
+2. **ヘッドレス純度**: `game.*`, `bot.*`, `scene.*`, `json.*` は Windows/D3D12/ウィンドウ/ImGui API に依存させない。`sim` は GPU なしで動くこと。`bot.cpp` の `runHeadlessPlaytest()` も同様。
+3. **ボットは人間と同じ入力経路**: ボットは `InputState` を返すだけ。`Game` の内部状態を直接書き換えない。Studio の「手動」操作も同じ `InputState` 経路。
+4. **データはテキスト JSON**: シーン・レポート・ログ・`ai_notes.json` は JSON。読み込みエラーには「どのキーが」「何が悪いか」を必ず入れる。バイナリのシーンファイルやエディタ専用形式を作らない。保存は `saveScene()` を使い、スキーマ・キー順・6 桁有効数字の読みやすい形を保つ。
+5. **表示とスクショの一致**: ランタイムの画面表示もスクショも Studio のビューポートも、すべて `SceneGpu` のオフスクリーン RT を通る。`watch --shots` の PNG と実際の画面が一致する状態を保つ。
 6. **後方互換な CLI**: 既存フラグを壊さない。変更・追加したら README と `llms.txt` を同じコミットで更新する。
+7. **Studio はテキストを汚さない**: インスペクター編集はメモリ上の `sceneDef` を変更 → 即 `game.load()` で反映 → 「保存」で `saveScene()`。外部（AI / 他メンバー）が JSON を書き換えたら、未保存の編集が無い限り自動再読込する。この仕組みを壊さない。
 
 ## ビルドと検証（変更したら必ず実行）
 ```bat
-cd AIEngine                         :: リポジトリ直下から
-tools\build.bat                     :: ビルド → build\bin\AIEngine.exe（shaders/ scenes/ も exe 隣へコピー）
+cd C:\Users\01264021\Projects\AIEngine
+tools\build.bat                     :: ビルド → build\bin\AIEngine.exe と AIEngineStudio.exe（shaders/ scenes/ も exe 隣へコピー）
 tools\playtest.bat                  :: 自動テスト（greedy PASS / 決定論一致 / idle FAIL）
 build\bin\AIEngine.exe sim --bot greedy --report reports\t.json --log reports\t.jsonl
 build\bin\AIEngine.exe watch --bot greedy --shots shots\check --shot-every 90 --report reports\w.json
+tools\studio.bat                    :: Studio をリポジトリルートから起動（build\bin\AIEngineStudio.exe --scene なし）
 ```
 - 画面を見るときは `watch --shots` で出た PNG（`shots\check\final.png` など）を画像として読む。
-- `watch` は実際にウィンドウを開くので、ユーザーが PC を使っているときは `sim` を優先し、`watch` は短時間（`--frames` 指定）にする。
+- **Studio 自身の画面確認**: `AIEngineStudio.exe` は Win32 GUI サブシステム（コンソールなし）。AI が確認するときは PrintWindow（`PW_RENDERFULLCONTENT=2`）でウィンドウを PNG キャプチャして読む。`CopyFromScreen` は DPI 仮想化と前面ウィンドウの影響を受けるので非推奨。UI 映え（レイアウト崩れ・文字化け）は必ずスクショで確認する。
+- `watch` と Studio は実際にウィンドウを開くので、ユーザーが PC を使っているときは `sim` を優先し、`watch` は短時間（`--frames` 指定）にする。
 - シェーダ（`shaders/basic.hlsl`）は exe 隣のコピーが読まれる。ソースだけ直して再ビルドしない場合でも `build\bin\shaders\basic.hlsl` へコピーするか、再ビルドする。
 - 終了コード: `sim`/`watch` は合格 0、不合格 1、引数エラー 2。
 
-## 既知の技術メモ（D3D12 / Win32）
-- スワップチェーンは FLIP_DISCARD、形式 `B8G8R8A8_UNORM`、2 バッファ。表示は「オフスクリーン RT に描く → バックバッファへ CopyTextureRegion → Present」。
-- 読み戻し用バッファの RowPitch は 256 バイト境界（`rowPitch_ = (width*4 + 255) & ~255`）。PNG 書き出しは WIC（`png.cpp`）。`CoInitializeEx` は `main` で 1 回。
-- ルートシグネチャはルート定数 4 ブロック（`b0` 32 + `b1` 16 + `b2` 4 + `b3` 4 = 56 DWORD、上限 64）。増やすときは上限に注意。`b0` = viewProj/camPos/sunDir+fog/ambient/fogColor、`b1` = model、`b2` = color(rgb)+grid(a)、`b3` = emissive(rgb)。
-- HLSL は `#pragma pack_matrix(row_major)` + `mul(float4(p,1), M)` の行ベクトル規約。C++ 側は DirectXMath の S*R*T をそのまま渡す。ライトは **光源の方向**（`sunDir`）で、床法線 (0,1,0) と内積を取る。光源の向きを反転させない。
-- HLSL の予約語に注意（`line` などは変数名にできない）。
-- MSVC の `/I src` があるため、`src/` に `math.h` や `windows.h` など標準ヘッダと同名のファイルを置かない（標準ヘッダを隠してしまう）。
-- 外部ライブラリは Phase 0 では入れていない。ビルドは `tools\build.bat`（VS 18 の vcvars64 + CMake + Ninja, Release 固定）。
+## ソース構成（Sprint 0 以降）
+- `aie_core` 静的ライブラリ: `json`, `scene`, `game`, `bot`, `platform_win32`, `png`, `scene_gpu`, `renderer`
+- `imgui` 静的ライブラリ: `third_party/imgui/` の必要ファイルのみ（Win32 + DX12 バックエンド）。`/w` で警告抑止
+- `AIEngine.exe`: `src/main.cpp` のみ（ランタイム CLI）
+- `AIEngineStudio.exe`: `src/studio.cpp` のみ（GUI、`WIN32_EXECUTABLE` + `/ENTRY:mainCRTStartup`）
+
+## 既知の技術メモ（D3D12 / Win32 / ImGui）
+- **SceneGpu**（`scene_gpu.h/.cpp`）: シェーダ読込・ルートシグネチャ・PSO・4 メッシュ・オフスクリーン RT・深度を所有。`record(cmd, cam, rc, items)` は RT を `RENDER_TARGET` に遷移→描画→`PIXEL_SHADER_RESOURCE` で終える。ランタイム（`Renderer`）はその後 `COPY_SOURCE` に遷移してバックバッファ／読み戻しへコピー。Studio は SRV としてビューポートに描画。
+- **ルートシグネチャ**: ルート定数 4 ブロック（`b0` 32 + `b1` 16 + `b2` 4 + `b3` 4 = 56 DWORD、上限 64）。`b0` = viewProj/camPos/sunDir+fog/ambient/fogColor、`b1` = model、`b2` = color(rgb)+grid(a)、`b3` = emissive(rgb)。増やすときは上限に注意。
+- **HLSL**: `#pragma pack_matrix(row_major)` + `mul(float4(p,1), M)` の行ベクトル規約。C++ 側は DirectXMath の S*R*T をそのまま渡す。`sunDir` は「光源の方向」。HLSL の予約語に注意（`line` などは変数名にできない）。
+- **場所に依存する名前**: MSVC の `/I src` があるため、`src/` に `math.h` や `windows.h` など標準ヘッダと同名のファイルを置かない。
+- **Studio の D3D12 構成**（`studio.cpp` の `Dx12Host`）: デバイス・キュー・スワップチェーン（`R8G8B8A8_UNORM`、FLIP_DISCARD、2 バッファ）・RTV ヒープ・**shader-visible SRV ヒープ（64 個）** を所有。ImGui の DX12 バックエンドには `SrvDescriptorAllocFn/FreeFn` でこのヒープを貸し出す。`SceneGpu` のビューポート SRV は同じヒープから 1 個予約し、`ImTextureID` に `D3D12_GPU_DESCRIPTOR_HANDLE.ptr` を入れて `ImGui::Image(ImTextureRef(id), ...)` で表示する（ImGui 1.93 のテクスチャ API）。
+- **Studio の 1 フレーム**: メッセージ処理 → ImGui NewFrame → UI 構築（`drawStudioUI`）→ シミュレーション 1 ステップ → ImGui::Render → 前フレームのフェンス待ち → コマンドリスト 1 本に「SceneGpu のシーンパス → バックバッファ RTV に ImGui 描画」を記録 → 実行 → Signal → Present(1, 0)。`Present` の第 2 引数は Flags（0 を渡す。待機時間ではない）。
+- **Studio のレイアウト**: 固定分割（メニューバー → ツールバー → 左ヒエラルキー / 中央ビューポート / 右インスペクター → 下部タブ（コンテンツ / プレイテスト / コンソール / AIメモ）→ ステータスバー）。DPI スケールは `UI(v) = v * g_uiScale` を通す。ImGui のスタイルも `ScaleAllSizes(dpiScale)`。フォントは `style.FontSizeBase = 15 * dpiScale` ＋ system の日本語フォント（`YuGothM.ttc` → `meiryo.ttc` → … の順に試す）。ImGui 1.92+ は動的グリフなので glyph ranges 指定は不要。
+- **Studio のデータフロー**: インスペクター変更 → `sceneDef` を書き換え → `applySceneEdit()`（`game.load(sceneDef)`、再生中ならボット再初期化）→ `dirty = true` → 「保存 (Ctrl+S)」または `ImGuiMod_Ctrl | ImGuiKey_S` で `saveScene()`。`sceneMtime` を 20 フレームごとに確認し、外部変更があって `dirty == false` なら `openSceneFile(..., keepView=true, ...)` でライブリロード。
+- **JSON**: オブジェクトは挿入順を保持する `std::vector<std::pair<std::string, Json>>`（旧 `std::map` ではない）。数値は `%.9g`。`json.cpp` のパーサは UTF-8 BOM を許容する（PowerShell 等が付けるため）。
+- **プレイテストハブ**: `runHeadlessPlaytest()` を呼び、`reports/studio_playtest.json` に保存する。`sim` と同じ計算・同じ `stateHash` になる。
 
 ## 実装の流れ（推奨）
-1. 変更内容をコンポーネント/データ/CLI のどこに置くか決める（ゲーム固有のルールは `game.cpp` と `scenes/*.json` に閉じ込める）。
-2. 実装 → `tools\build.bat` → `sim` で合格と `stateHash` 確認 → `watch --shots` で画像確認。
-3. テストを追加/更新（新しいボット、`playtest.bat`、レポートのチェック項目など）。
+1. 変更内容をコンポーネント/データ/CLI/Studio のどこに置くか決める（ゲーム固有のルールは `game.cpp` と `scenes/*.json` に閉じ込める）。
+2. 実装 → `tools\build.bat` → `sim` で合格と `stateHash` 確認 → `watch --shots` または Studio の PrintWindow キャプチャで画像確認。
+3. テストを追加/更新（新しいボット、`playtest.bat`、レポートのチェック項目、Studio の表示確認など）。
 4. README / `llms.txt` / AGENTS.md のうち関係するものを更新。
 5. コミットメッセージは「何を」「なぜ」を 1 行で。
 
-## 現在の未実装・次の候補（Phase 1）
-- 物理: Jolt Physics（箱・カプセル・メッシュコライダー、キャラクターコントローラ）
-- アセット: glTF/GLB 読み込み（cgltf 等の単一ヘッダ or 自前）、PNG テクスチャ読み込み（WIC で可能）、マテリアル
-- 描画: シャドウマップ、トーンマップ、ポストプロセス、テクスチャ付き PBR、スキニング、FPS 表示や HUD テキスト描画
-- ツール: MCP サーバー（stdio JSON-RPC で AI から `sim`/`watch`/状態取得を呼ぶ）、ホットリロード、シーン検証コマンド
-- ゲーム基盤: イベント/Script、セーブ、設定、オーディオ、UI、パッケージング、CI
+## 現在の状態と次の候補（Sprint 1 以降）
+- 完了: Phase 0（D3D12 描画・決定論的 sim・ボット自動テスト・レポート・スクショ読み戻し）、Sprint 0（コアライブラリ化・`SceneGpu` 分離・AIEngine Studio・シーン書き出し・ライブリロード・AIメモ・ヘッドレス実行ヘルパ）
+- 次（Sprint 1）: glTF/GLB 読み込み（スケルトン・モーフ）、テクスチャ（WIC）、PBR＋IBL、シャドウマップ、トーンマップ/MSAA/SSAO/ブルーム、スカイボックス、パーティクル、透過、可変解像度・リサイズ・フルスクリーン・HDR、インスタンシング・カリング・LOD、Blender 自動変換。Studio：アセットサムネイル・インポート、マテリアル/ライティング調整、ギズモ操作
+- その後: Sprint 2（Jolt、キャラクターコントローラ、カメラリグ、入力、状態機械、リプレイ）、Sprint 3（HUD/UI、音、セーブ、設定、ローカライズ）、Sprint 4（MCP、ホットリロード完全版、動画/GIF、検証コマンド、CI、パッケージング、Steamworks、変更レビュー）
