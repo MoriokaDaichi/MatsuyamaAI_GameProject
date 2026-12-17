@@ -1756,7 +1756,11 @@ static void stepSimulation(StudioState& st, bool manualAllowed) {
   if (st.controlIdx == 0) {
     if (manualAllowed) {
       ImGuiIO& io = ImGui::GetIO();
-      if (!io.WantCaptureKeyboard) {
+      // Do not use io.WantCaptureKeyboard here: with keyboard navigation it is true whenever any ImGui
+      // window/item is focused, which blocked WASD control after clicking Play. Only block manual input while
+      // a text field is being edited (or a popup such as a combo list is open).
+      const bool popupOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+      if (!io.WantTextInput && !ImGui::IsAnyItemActive() && !popupOpen) {
         auto kd = [](ImGuiKey k) { return ImGui::IsKeyDown(k); };
         in.x = ((kd(ImGuiKey_D) || kd(ImGuiKey_RightArrow)) ? 1.0f : 0.0f) - ((kd(ImGuiKey_A) || kd(ImGuiKey_LeftArrow)) ? 1.0f : 0.0f);
         in.z = ((kd(ImGuiKey_S) || kd(ImGuiKey_DownArrow)) ? 1.0f : 0.0f) - ((kd(ImGuiKey_W) || kd(ImGuiKey_UpArrow)) ? 1.0f : 0.0f);
@@ -1936,7 +1940,8 @@ int main(int argc, char** argv) {
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
   ImGuiIO& io = ImGui::GetIO();
-  io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+  // Keyboard navigation stays off: the Studio is mouse-driven and WASD/Space are gameplay keys while playing
+  // (nav also makes io.WantCaptureKeyboard true whenever a window is focused).
   io.IniFilename = nullptr;
 
   ImGuiStyle& style = ImGui::GetStyle();
