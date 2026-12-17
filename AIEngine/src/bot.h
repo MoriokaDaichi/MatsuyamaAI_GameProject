@@ -49,3 +49,14 @@ struct Playtest {
   Json toJson(const Game& game, const std::string& scenePath, const std::string& mode) const;
   std::string summary(const Game& game) const;
 };
+
+// Runs a complete headless playtest in-process (no window, no GPU) and returns the end state,
+// metrics and report JSON. Throws std::runtime_error if the bot name is unknown.
+struct HeadlessResult {
+  Playtest pt;
+  Game game;
+  Json report;
+};
+
+HeadlessResult runHeadlessPlaytest(const SceneDef& sceneDef, const std::string& botName, int maxFrames,
+                                   const std::string& scenePath, const std::string& mode = "sim");

@@ -1,64 +1,67 @@
-# AIEngine — AI が開発・テストプレイする前提の国産 3D ゲームエンジン（Phase 0 簡易版）
+# AIEngine — AI が開発・テストプレイする前提の国産 3D ゲームエンジン
 
-**Windows ネイティブ（.exe） / C++20 / Direct3D 12 / テキストだけのデータ / GUI エディタなし**
+**Windows ネイティブ（.exe） / C++20 / Direct3D 12 / テキストが正本 / AI ファースト + 人間用 GUI「AIEngine Studio」**
 
 - 3 人チーム + 各自の AI（DeepSeek Flash など）でゲームを開発・公開することを想定
-- 人間は「実際のゲーム画面（.exe のウィンドウ）」を見るだけ。調整・実装・テストプレイは AI が担当
-- シーン・設定・ログ・レポートは **すべて JSON テキスト**。バイナリのエディタデータは使わない
-- 同じシミュレーションコードを「手動プレイ」「可視オートプレイ」「ヘッドレス自動テスト」で共有
+- **正本（Source of Truth）はテキスト**：シーン・設定・ログ・レポート・AI への依頼メモはすべて JSON。AI の操作面は CLI、人間の操作面は GUI
+- **AIEngine Studio**：UE / Unity のエディタ構成を参考にしたネイティブ GUI。同じシーン JSON を読み書きし、AI が JSON を編集すると自動で再読込（ライブリロード）、GUI の編集はそのまま JSON に保存される
+- 同じシミュレーションコードを「手動プレイ」「可視オートプレイ」「ヘッドレス自動テスト」「Studio 内再生」で共有
 
-> これは Phase 0 の動く最小版。ゲーム内容は「Collector Playground」— シアンの自機を動かして金色の結晶 9 個を全部集める 3D プロトタイプ。
+![AIEngine Studio](docs/studio.png)
+
+> 現在のデモシーンは「Collector Playground」— シアンの自機を動かして金色の結晶 9 個を全部集める 3D プロトタイプ。
 
 ---
 
-## 今できること（Phase 0 完了分）
+## 今できること
 
 | 機能 | 内容 |
 |---|---|
-| ネイティブ 3D 描画 | Win32 ウィンドウ + Direct3D 12（D3D12 直接、追加ライブラリなし）。透視カメラ、深度バッファ、メッシュ描画、グリッド床、フォグ、リムライト、スペキュラ |
-| メッシュ | `sphere` / `cube` / `plane` / `diamond` を手続き生成（Phase 1 で glTF 読み込みに拡張予定） |
-| シーン | `scenes/collector.json`（テキスト JSON）。カメラ、プレイヤー、ライティング、エンティティ、コンポーネントを定義 |
-| シミュレーション | 60Hz 固定ステップ・決定論的。プレイヤー移動（加減速・境界クランプ）、ジャンプ、偽物理の球バウンサー |
-| エンティティ/コンポーネント | `transform`, `color/emissive`, `grid`, `body`（動く球）, `collectible`, `motion`（回転・上下） |
-| ゲームルール（デモ） | 9 個の結晶を集めるとクリア。`R` でリセット |
-| 手動プレイ | `AIEngine.exe` 起動 → ウィンドウ表示。WASD/矢印: 移動、Space: ジャンプ、R: リセット、Esc: 終了 |
-| 可視オートプレイ | `AIEngine.exe watch` — AI ボットが実際にプレイする様子をウィンドウで表示 |
-| ヘッドレス自動テスト | `AIEngine.exe sim` — ウィンドウも GPU も使わず高速に自動プレイし、合否とレポートを出力 |
-| 自動テストプレイのボット | `greedy`（最寄り結晶へ向かう）/ `idle`（何もしない・異常系確認用）/ `wander`（決定論的ランダム移動） |
-| スクリーンショット | `watch --shots <dir>` で PNG を自動保存（Windows Imaging Component 使用）。AI が画像を読んで見た目を確認できる |
-| 状態ログ | `--log <file>` で JSONL の時系列状態ログ（プレイヤー位置・速度・入力・最寄り結晶・収集数） |
-| プレイテストレポート | `--report <file>` で合否チェック付き JSON（収集数、境界、接地、NaN、スタック、軌跡ハッシュ） |
-| 決定論性の検証 | 同一シーン・同一ボットなら `stateHash` が一致。`tools\playtest.bat` で自動検証 |
+| **ネイティブ 3D 描画** | Win32 ウィンドウ + Direct3D 12（追加の描画ライブラリなし）。透視カメラ、深度バッファ、メッシュ描画、グリッド床、フォグ、リムライト、スペキュラ |
+| **メッシュ** | `sphere` / `cube` / `plane` / `diamond` を手続き生成（次スプリントで glTF 読み込みに拡張予定） |
+| **シーン** | `scenes/collector.json`（テキスト JSON）。カメラ、プレイヤー、ライティング、エンティティ、コンポーネントを定義 |
+| **シミュレーション** | 60Hz 固定ステップ・決定論的。プレイヤー移動（加減速・境界クランプ）、ジャンプ、偽物理の球バウンサー |
+| **コンポーネント** | `transform`, `color/emissive`, `grid`, `body`（動く球）, `collectible`, `motion`（回転・上下） |
+| **ゲームルール（デモ）** | 9 個の結晶を集めるとクリア。`R` でリセット |
+| **手動プレイ** | `AIEngine.exe` 起動 → ウィンドウ表示。WASD/矢印: 移動、Space: ジャンプ、R: リセット、Esc: 終了 |
+| **可視オートプレイ** | `AIEngine.exe watch` — AI ボットが実際にプレイする様子をウィンドウで表示 |
+| **ヘッドレス自動テスト** | `AIEngine.exe sim` — ウィンドウも GPU も使わず高速に自動プレイし、合否とレポートを出力 |
+| **ボット** | `greedy`（最寄り結晶へ）/ `idle`（何もしない・異常系確認用）/ `wander`（決定論的ランダム移動） |
+| **スクリーンショット** | `watch --shots <dir>` で PNG 自動保存（WIC 使用）。AI が画像を読んで見た目を確認できる |
+| **状態ログ / レポート** | JSONL の時系列ログ、合否チェック付き JSON レポート、軌跡ハッシュによる決定論検証 |
+| **AIEngine Studio（GUI）** | ヒエラルキー / ビューポート / インスペクター / コンテンツ / プレイテスト / コンソール / AIメモ。再生・一時停止・1コマ送り、編集→JSON 保存、外部変更のライブリロード、ヘッドレス自動プレイ実行（下記） |
 
-### まだ無いもの（Phase 1 以降）
+### まだ無いもの（Sprint 1 以降で追加予定）
 - 物理エンジン（Jolt 予定）・当たり判定の一般化（今は球と床のみ）
-- glTF/GLB モデル読み込み、テクスチャ、スキンメッシュアニメーション
-- 影・PBR ライティング・ポストプロセス・アンチエイリアス
-- テキスト/HUD/UI・フォント・サウンド・BGM
-- ゲームパッド、キーコンフィグ、セーブ、設定画面、ローカライズ
-- MCP サーバー（AI から直接エンジンを操作）、ホットリロード
-- Steamworks 連携、配布用パッケージング、インストーラ
+- glTF/GLB モデル読み込み、テクスチャ、スキンメッシュアニメーション、影、PBR、ポストプロセス、スカイボックス、パーティクル
+- テキスト/HUD/UI・サウンド・ゲームパッド・セーブ・設定・ローカライズ
+- Studio：ギズモ操作、マテリアル/アセットサムネイル、コライダー表示、リプレイのコマ送り、音/UI 調整、MCP サーバー、変更レビュー画面
+- Steamworks 連携、配布用パッケージング、CI
 
 ---
 
 ## 必要な環境
 
-- Windows 10/11（Direct3D 12 対応 GPU。WARP でも動作可）
+- Windows 10/11（Direct3D 12 対応 GPU）
 - Visual Studio 18 Community（MSVC v14.52、CMake、Ninja 同梱）— この PC は確認済み
-- 追加の外部ライブラリ・パッケージマネージャは不要（Windows SDK のみ）
+- 外部ライブラリは **Dear ImGui（MIT、必要ファイルのみ vendoring：`third_party/imgui/`）** のみ。それ以外は Windows SDK のみでビルド可能
 
 ## ビルド
 
 ```bat
-cd AIEngine
+cd C:\Users\01264021\Projects\AIEngine
 tools\build.bat
 ```
 
-成功すると `build\bin\AIEngine.exe` ができる。`shaders/` と `scenes/` は自動で exe の隣にコピーされる。
+成功すると以下ができる：
+- `build\bin\AIEngine.exe` … ランタイム（play / watch / sim）
+- `build\bin\AIEngineStudio.exe` … エディタ GUI（Win32 GUI サブシステム、コンソールウィンドウなし）
 
-シェーダ（`shaders/basic.hlsl`）は **起動時に D3DCompile でコンパイル** されるので、シェーダだけの変更なら再ビルド不要（`build\bin\shaders` へコピーすれば反映）。
+`shaders/` と `scenes/` は自動で exe の隣にコピーされる。シェーダ（`shaders/basic.hlsl`）は**起動時に D3DCompile でコンパイル**されるので、シェーダだけの変更なら再ビルド不要。
 
-## 遊ぶ・見る
+## 実行
+
+### ランタイム（`AIEngine.exe`）
 
 ```bat
 :: 1) 手動プレイ（ウィンドウが開く）
@@ -74,8 +77,6 @@ build\bin\AIEngine.exe watch --bot greedy --shots shots\demo --shot-every 90 --r
 build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log reports\sim_greedy.jsonl
 ```
 
-### 全コマンド
-
 | コマンド | 説明 |
 |---|---|
 | `AIEngine.exe [play] [--scene <file>]` | 手動プレイ。WASD/矢印: 移動、Space: ジャンプ、R: リセット、Esc: 終了 |
@@ -85,9 +86,65 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 
 - `--bot <greedy|idle|wander>`（既定: `greedy`）
 - `--frames <n>`（既定: 3600 = 60 秒）。クリア後 45 フレーム経過でも終了
-- `--shots <dir>`（watch のみ）。`frame_00001.png` 形式の定期保存、クリア時、最終フレームは `final.png`
-- `--shot-every <n>`（既定: 60、0 で定期保存オフ）
 - `--scene <file>`（既定: exe 隣の `scenes/collector.json`。相対パスは exe のフォルダ → カレントの順に解決）
+
+### エディタ GUI（`AIEngineStudio.exe`）
+
+```bat
+tools\studio.bat
+:: または
+build\bin\AIEngineStudio.exe [--scene <file>]
+```
+
+`tools\studio.bat` はリポジトリルートに移動してから起動するので、`scenes/` `shaders/` `shots/` `reports/` がリポジトリ内のものを直接使う。exe を直接起動した場合はカレント → exe 隣の順に解決する。
+
+#### レイアウト（UE / Unity のエディタを参考）
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│ ファイル  編集  ヘルプ                                  AIEngine Studio v0.1 │
+├─────────────────────────────────────────────────────────────────────┤
+│ シーン名   [▶ 再生/■ 停止] [|| 一時停止] [>| 1コマ進む] [リセット] 操作: 手動▾ │ [保存]
+├───────────────┬─────────────────────────────────┬───────────────────┤
+│ ヒエラルキー     │ ビューポート                        │ インスペクター        │
+│ ・検索          │ ・エディタカメラ / ゲームカメラ切替       │ ・選択中エンティティの  │
+│ ・追加/複製/削除  │ ・右ドラッグ回転 / 中ドラッグ平行移動 /     │   全コンポーネント調整  │
+│ ・色スウォッチ     │   ホイールズーム / ダブルクリック注視     │ ・シーン設定          │
+│ ・[P][C][D] 印   │ ・停止中=エディタカメラ、再生中=ゲームカメラ │   (カメラ/プレイヤー/  │
+│               │                                 │   レンダー)          │
+├───────────────┴─────────────────────────────────┴───────────────────┤
+│ [コンテンツ] [プレイテスト] [コンソール] [AIメモ]                          │
+│  コンテンツ : scenes / shaders / shots / reports の一覧・プレビュー       │
+│  プレイテスト : ボット選択 → ヘッドレス実行 → 合否チェック・収集イベント表   │
+│  コンソール : 操作ログ・エラー（色分け）                                 │
+│  AIメモ   : 気づいた点を書いて保存 → ai_notes.json に追記（AI が読む）     │
+├─────────────────────────────────────────────────────────────────────┤
+│ ● 停止中  フレーム 0 (0.00s)  収集 0/9  選択: player   AIEngine Studio 0.1 │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+#### Studio の操作
+
+| 場所 | 操作 | 内容 |
+|---|---|---|
+| ツールバー | **▶ 再生 / ■ 停止** | シミュレーション開始・停止（停止でシーン初期状態に戻る） |
+| ツールバー | **|| 一時停止 / ▶ 再開** | 再生の一時停止・再開 |
+| ツールバー | **>| 1コマ進む** | 一時停止中に 1 フレームだけ進める（Unity の Step） |
+| ツールバー | **操作** | `手動`（ビューポート上で WASD / 矢印 / Space）または `ボット: greedy / idle / wander` |
+| ツールバー | **保存 (Ctrl+S)** | インスペクターでの編集をシーン JSON に書き戻す（`*` が未保存マーク） |
+| ビューポート（停止中） | 右ドラッグ / 中ドラッグ / ホイール / ダブルクリック | 回転 / 平行移動 / ズーム / 選択中のエンティティに注視 |
+| ヒエラルキー | クリック / ダブルクリック / ＋追加・複製・削除 | 選択 / カメラ注視 / エンティティ操作（`player` は削除不可） |
+| インスペクター | 各ウィジェット | メッシュ・位置・スケール・色・発光・グリッド床・物理（動く球）・コレクティブル・モーション・シーン設定を即時反映 |
+| コンテンツ | カテゴリ選択 → ファイル選択 | テキスト系はプレビュー表示、シーンは「このシーンを開く」で切替 |
+| プレイテスト | ボット・最大フレーム → 自動プレイを実行 | 現在のシーン内容でヘッドレス実行し、合否・チェック・収集イベントを表示。`reports/studio_playtest.json` に保存 |
+| コンソール | 色付きログ | 起動・保存・ライブリロード・テスト結果・エラー |
+| AIメモ | テキスト入力 → メモを保存 | `ai_notes.json` に追記（シーン・エンティティ・時刻つき）。AI への修正依頼に使う |
+
+#### AI と人間の共編集（ホットリロード）
+
+- Studio は 20 フレームごとにシーン JSON の更新時刻を確認し、**未保存の編集が無ければ自動で再読込**する。AI や他メンバーが JSON を書き換えると Studio に即反映され、コンソールに「外部変更を検知してシーンを再読込しました」と出る
+- Studio 側に未保存の変更（`*`）がある間は外部変更を保留する（保存すると解消）。外部ファイルが壊れている場合はエラーをログに出し、次の変更まで再試行しない
+- 保存は**同じスキーマ・同じキー順・6 桁有効数字**の読みやすい JSON で書き出す（元のシーンと diff が取りやすい）
 
 ### 自動テスト
 
@@ -111,25 +168,39 @@ tools\playtest.bat
   "result": "passed", "passed": true,
   "frames": 628, "simSeconds": 10.466, "cleared": true, "clearedFrame": 583, "clearedTime": 9.716,
   "collectibles": { "collected": 9, "total": 9 },
-  "events": [ { "orb": "orb_01", "frame": 85, "time": 1.416 } ],
-  "distanceTraveled": 65.9,
+  "events": [ { "orb": "orb_01", "frame": 38, "time": 0.6333 } ],
+  "distanceTraveled": 65.91,
   "metrics": {
     "maxAbsX": 10.5, "maxAbsZ": 10.158, "minPlayerY": 0.5, "maxPlayerY": 0.5,
     "longestSlowStreakSeconds": 0.0, "finalPlayerPos": [ ... ], "stateHash": "f3dd4c07d56f5920"
   },
   "thresholds": { "stuckAfterSeconds": 2.5, "boundsEpsilon": 0.02, "groundEpsilon": 0.02 },
   "checks": [
-    { "name": "all_collectibles_collected", "passed": true, "detail": "9/9 collected, cleared=true" },
-    { "name": "player_in_bounds", "passed": true, "detail": "..." },
-    { "name": "player_above_ground", "passed": true, "detail": "..." },
-    { "name": "no_nan_or_inf", "passed": true, "detail": "..." },
-    { "name": "not_stuck", "passed": true, "detail": "..." }
+    { "name": "all_collectibles_collected", "passed": true, "detail": "9/9 collected, cleared=true" }
   ]
 }
 ```
 
 `--log` の JSONL（1 行 1 JSON）の主なキー:
 `frame`, `time`, `player [x,y,z]`, `vel [vx,vy,vz]`, `collected`, `total`, `cleared`, `nearestOrb`, `nearestDist`, `speed`, `input [x,z]`
+
+### AI への依頼メモ（`ai_notes.json`）
+
+Studio の「AIメモ」タブで保存すると、リポジトリルートの `ai_notes.json` に以下の形式で追記される。AI はこれを読んで修正内容を判断する。
+
+```json
+{
+  "notes": [
+    {
+      "id": "note_1797469800",
+      "created": "2026-12-17 21:10:00",
+      "scene": "scenes/collector.json",
+      "entity": "player",
+      "text": "自機の色をもう少し明るくして"
+    }
+  ]
+}
+```
 
 ---
 
@@ -139,45 +210,56 @@ tools\playtest.bat
 AIEngine/
 ├─ CMakeLists.txt
 ├─ README.md / AGENTS.md / llms.txt     ← 人間用・AI 用ドキュメント
+├─ docs/studio.png                       ← Studio のスクリーンショット
 ├─ shaders/basic.hlsl                    ← HLSL（起動時コンパイル）
 ├─ scenes/collector.json                 ← デモシーン（テキスト JSON）
-├─ tools/build.bat                       ← ビルド
+├─ third_party/imgui/                    ← Dear ImGui（MIT、docking ブランチ 59cd7ca、必要ファイルのみ）
+├─ tools/build.bat                       ← ビルド（ランタイム + Studio）
+├─ tools/studio.bat                      ← Studio をリポジトリルートから起動
 ├─ tools/playtest.bat                    ← 自動テスト
+├─ tools/watch_demo.bat                  ← 可視オートプレイをワンクリック実行
 ├─ src/
-│  ├─ main.cpp                           ← CLI・play/watch/sim の各ループ・レポート出力
+│  ├─ main.cpp                           ← ランタイム CLI・play/watch/sim ループ
+│  ├─ studio.cpp                         ← AIEngine Studio（ImGui + D3D12 の GUI）
 │  ├─ game.h/.cpp                        ← 決定論的シミュレーション（Game::step）。描画に非依存
-│  ├─ bot.h/.cpp                         ← ボット（Bot）と計測・チェック（Playtest）
-│  ├─ scene.h/.cpp                       ← scene JSON の読み込み・検証
-│  ├─ json.h/.cpp                        ← 最小 JSON パーサ/シリアライザ
-│  ├─ renderer.h/.cpp                    ← Direct3D 12 レンダラ（オフスクリーン描画→読み戻し対応）
+│  ├─ bot.h/.cpp                         ← ボット（Bot）、計測・チェック（Playtest）、ヘッドレス実行ヘルパ
+│  ├─ scene.h/.cpp                       ← scene JSON の読み込み・検証・書き出し（saveScene）
+│  ├─ json.h/.cpp                        ← 最小 JSON パーサ/シリアライザ（キー順保持）
+│  ├─ scene_gpu.h/.cpp                   ← D3D12 シーン描画パス（ランタイムと Studio で共有）
+│  ├─ renderer.h/.cpp                    ← ランタイム用レンダラ（スワップチェーン・Present・PNG 読み戻し）
 │  ├─ platform_win32.h/.cpp              ← Win32 ウィンドウ・キーボード入力
 │  ├─ png.h/.cpp                         ← WIC による PNG 保存
 │  └─ vecmath.h                          ← ベクトル演算
-├─ build/bin/AIEngine.exe                ← ビルド成果物（git 対象外）
+├─ build/bin/AIEngine.exe                ← ランタイム（git 対象外）
+├─ build/bin/AIEngineStudio.exe          ← Studio（git 対象外）
 ├─ reports/                              ← レポート/ログ（git 対象外）
 └─ shots/                                ← スクリーンショット（git 対象外）
 ```
 
-## 設計のキモ（AI ファースト）
+## 設計のキモ（AI ファースト + 人間は GUI で最終調整）
 
-1. **テキストが正** — シーン・レポート・ログは JSON。差分レビューも AI の読み書きも簡単
-2. **同じコードで人間もボットもプレイ** — ボットは `InputState`（移動ベクトル + ジャンプ）を返すだけ。人間の入力と完全に同じ経路を通る
-3. **ヘッドレスの決定論的テスト** — `Game::step(InputState, 1/60)` は GPU もウィンドウも触らない。60 秒のテストが一瞬で終わり、`stateHash` で再現性を機械検証できる
-4. **AI が自分の目で見る仕組み** — `watch --shots` がレンダリング結果を PNG に読み戻す。AI は画像を開いて「暗い」「カメラが変」「物が埋まっている」を直せる
-5. **ネイティブ D3D12 を薄く** — オフスクリーン RT に描いてバックバッファへコピー。スクショは同じオフスクリーン RT の読み戻しで、表示とテストの絵が一致する
-6. **GUI エディタなし** — 編集は JSON と C++ のみ。ウィンドウはプレイ画面とオートプレイ表示のためだけに存在する
+1. **テキストが正本** — シーン・レポート・ログ・AI メモは JSON。差分レビューも AI の読み書きも簡単。Studio は独自のバイナリ形式を持たず、同じ JSON を読み書きするだけ
+2. **同じコードで人間もボットもプレイ** — ボットは `InputState` を返すだけ。Studio の手動操作も同じ経路
+3. **ヘッドレスの決定論的テスト** — `Game::step(InputState, 1/60)` は GPU もウィンドウも触らない。Studio のプレイテストタブも同じヘッドレス実行ヘルパを使う
+4. **AI が自分の目で見る仕組み** — `watch --shots` がレンダリング結果を PNG に読み戻す。Studio 自身の画面も Win32 の `PrintWindow` で取得して AI が確認できる
+5. **描画パスの共有** — `SceneGpu` がオフスクリーン RT に描画し、ランタイムはスワップチェーンへコピー、Studio は SRV としてビューポートに表示。表示とスクショの絵が一致する
+6. **二つの窓** — AI は CLI / JSON、人間は Studio。互いの変更はライブリロードで溶け合う
 
 ## 3 人チーム + AI での進め方
 
 - 各自の AI にはまず **`AGENTS.md`** と **`llms.txt`** を読ませる（このリポジトリの前提・規約・API を書いてある）
-- 変更前後で必ず `tools\build.bat` と `tools\playtest.bat` を実行。`watch --shots` で画像も確認
-- 担当を分けやすい領域: ゲームロジック/シーン設計（`game.cpp`, `scenes/`）、描画・シェーダ（`renderer.cpp`, `shaders/`）、テスト・ボット・ツール（`bot.cpp`, `main.cpp`, `tools/`）
+- 変更前後で必ず `tools\build.bat` と `tools\playtest.bat` を実行。Studio の見た目を変えたら、PrintWindow でスクショを取って確認する
+- 人間は Studio で最終調整し、気づいた点は「AIメモ」に残す → AI が `ai_notes.json` を読んで修正
+- 担当を分けやすい領域: ゲームロジック/シーン設計（`game.cpp`, `scenes/`）、描画・シェーダ（`scene_gpu.cpp`, `shaders/`）、Studio UI（`studio.cpp`）、テスト・ボット・ツール（`bot.cpp`, `main.cpp`, `tools/`）
 - 外部ライブラリ追加・シーン仕様・CLI の変更は `llms.txt` と README を更新して共有する
 
 ## ロードマップ
 
-| Phase | 内容 |
-|---|---|
-| **0（完了）** | ネイティブ D3D12 描画、テキストシーン、決定論的 60Hz、可視/ヘッドレス実行、ボット自動テスト、スクショ読み戻し、JSON レポート |
-| 1 | Jolt Physics 導入、glTF/GLB モデル読み込み、テクスチャ、シャドウマップ、PBR 風ライティング、スキンメッシュアニメーション、HUD テキスト、サウンド、カメラ強化、MCP サーバー、ホットリロード |
-| 2 | ゲーム向け基盤: 状態機械/イベント、セーブ、設定・キーコンフィグ、UI キット、steam 向けパッケージング、Steamworks 差し込み、クラッシュログ、CI |
+| スプリント | 内容 | 状態 |
+|---|---|---|
+| **Phase 0** | ネイティブ D3D12 描画、テキストシーン、決定論的 60Hz、可視/ヘッドレス実行、ボット自動テスト、スクショ読み戻し、JSON レポート | 完了 |
+| **Sprint 0** | 共通コアライブラリ化（`aie_core`）、`SceneGpu` 分離、**AIEngine Studio**（ヒエラルキー / ビューポート / インスペクター / 再生・停止・一時停止・1コマ送り / コンテンツ / プレイテストハブ / コンソール / AIメモ）、シーン書き出し、ライブリロード | 完了 |
+| **Sprint 1** | 描画・アセット全部：glTF/GLB（スケルトン・モーフ）、テクスチャ（WIC）、PBR＋IBL、シャドウマップ、トーンマップ/MSAA/SSAO/ブルーム、スカイボックス、パーティクル、透過、可変解像度・リサイズ・フルスクリーン・HDR、インスタンシング・カリング・LOD、Blender 自動変換。Studio：アセットブラウザ強化（サムネイル・インポート）、マテリアル/ライティング調整、ギズモ | 次 |
+| **Sprint 2** | 物理・ゲームプレイ全部：Jolt Physics、キャラクターコントローラ、レイキャスト・衝突イベント、カメラリグ、ゲームパッド・アクションマップ、状態機械・トリガー・タイマー・スポーン、シーン遷移、入力スクリプト録画/再生。Studio：コライダー可視化・編集、リプレイのコマ送り | 予定 |
+| **Sprint 3** | UI・音・セーブ全部：フォント/HUD（日本語）、UI キット、WAV/OGG・3D サウンド・BGM クロスフェード・ミキサー、ローカライズ、セーブ、設定、キーコンフィグ。Studio：音調整、UI プレビュー | 予定 |
+| **Sprint 4** | 公開・AI ループ全部：MCP サーバー、ホットリロード完全版、デバッグオーバーレイ、動画/GIF 記録、シーン検証コマンド、CI、配布用パッケージング、クラッシュログ、Steamworks 差し込み口、AI レビュー＋画像比較。Studio：変更レビュー、承認待ちキュー | 予定 |

@@ -262,3 +262,22 @@ std::string Playtest::summary(const Game& game) const {
                 frames, frames * (double)kFixedDt, distance, (unsigned long long)stateHash);
   return std::string(buf);
 }
+
+HeadlessResult runHeadlessPlaytest(const SceneDef& sceneDef, const std::string& botName, int maxFrames,
+                                   const std::string& scenePath, const std::string& mode) {
+  if (maxFrames < 1) maxFrames = 1;
+  HeadlessResult res;
+  res.game.load(sceneDef);
+  Bot bot;
+  bot.init(botName, res.game.scene.seed);
+  res.pt.begin(res.game, botName);
+  while (true) {
+    InputState in = bot.decide(res.game);
+    if (res.game.cleared) in = InputState{};
+    res.game.step(in, kFixedDt);
+    res.pt.afterStep(res.game, kFixedDt);
+    if ((res.game.cleared && res.game.framesSinceClear >= 45) || res.game.frame >= maxFrames) break;
+  }
+  res.report = res.pt.toJson(res.game, scenePath, mode);
+  return res;
+}

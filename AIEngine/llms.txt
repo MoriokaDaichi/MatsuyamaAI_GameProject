@@ -1,14 +1,18 @@
 # AIEngine — llms.txt (machine-oriented quick reference)
-# Native Windows 3D game engine built for AI-driven development (C++20, Direct3D 12, text-only data, no GUI editor).
+# Native Windows 3D game engine built for AI-driven development (C++20, Direct3D 12, text-only data).
+# Sprint 0: runtime CLI (AIEngine.exe) + native editor GUI (AIEngineStudio.exe, Dear ImGui) over the same JSON scenes.
 # Read AGENTS.md for the rules and invariants. This file is the API/CLI/format reference.
 
 ## Build & test
-- Build:  tools\build.bat   -> build\bin\AIEngine.exe (shaders/ and scenes/ copied next to exe)
-- Test:   tools\playtest.bat  (expects: greedy PASS, deterministic stateHash, idle FAIL)
-- Toolchain: VS 18 Community MSVC 14.52 + CMake + Ninja + Windows SDK 10.0.26100 (all already installed)
-- Shaders are compiled at startup with D3DCompile from build\bin\shaders\basic.hlsl (copy edited shader there, no rebuild needed).
+- Build:  tools\build.bat        -> build\bin\AIEngine.exe + build\bin\AIEngineStudio.exe (shaders/ and scenes/ copied next to exes)
+- Test:   tools\playtest.bat     (expects: greedy PASS, deterministic stateHash, idle FAIL)
+- Studio: tools\studio.bat       (cd to repo root, start build\bin\AIEngineStudio.exe with no args)
+- Toolchain: VS 18 Community MSVC 14.52 + CMake + Ninja + Windows SDK 10.0.26100 (already installed)
+- Third-party: vendored Dear ImGui (MIT) in third_party/imgui (docking branch commit 59cd7ca, "1.93.2 WIP"; only files needed for Win32+DX12 are kept). Do NOT add other dependencies without agreement.
+- Shaders are compiled at startup with D3DCompile from shaders/basic.hlsl (edit + rebuild, or copy to build\bin\shaders\basic.hlsl, no C++ rebuild needed).
+- CMake targets: aie_core (STATIC: json, scene, game, bot, platform_win32, png, scene_gpu, renderer), imgui (STATIC), AIEngine (console exe, src/main.cpp), AIEngineStudio (GUI subsystem exe, src/studio.cpp, /ENTRY:mainCRTStartup).
 
-## CLI (AIEngine.exe)
+## Runtime CLI (AIEngine.exe)
 General:  AIEngine.exe [command] [options]
   command: play (default) | watch | sim | --help
   --scene <file>        scene JSON. Default: scenes\collector.json resolved next to exe, then cwd.
@@ -24,7 +28,35 @@ watch:  visible window with bot playing; writes shots/report/log; ends on clear+
 sim:    headless, no window/GPU, deterministic; same options as watch except --shots is rejected.
 Exit codes: 0 = playtest passed (or play OK), 1 = playtest failed / runtime error, 2 = CLI usage error.
 
-## Playtest report JSON (--report)
+## Studio (AIEngineStudio.exe) — GUI editor, UE/Unity-inspired layout
+Usage: AIEngineStudio.exe [--scene <file>]   (prefer launching via tools\studio.bat from repo root so cwd = project root)
+Asset resolution: cwd first (repo root during development), then exe dir. g_rootDir = project root for shots/reports/ai_notes.json.
+Layout (fixed panels, dark theme, DPI scaled via UI(v)=v*dpiScale):
+  main menu bar: ファイル (保存 Ctrl+S / 再読込 / 終了), 編集 (選択解除 / 削除), ヘルプ (操作説明)
+  toolbar: Play/Stop, Pause/Resume, Step 1 frame (when paused), Reset, 操作 combo (手動 / ボット: greedy / idle / wander), 保存 button, dirty '*'
+  left:  ヒエラルキー (search filter, +追加 / 複製 / 削除, colored swatch, [P] player / [C] collectible / [D] dynamic / --- grid floor, mesh type label; double-click = focus editor camera on entity)
+  center: ビューポート (16:9 SceneGpu 1280x720 view: editor orbit camera when stopped; game camera while playing/paused; overlays: camera label + res, mode badge, bottom hint strip)
+          stopped: right-drag orbit, middle-drag pan, wheel zoom, double-click selected entity to focus
+          playing: game camera (follows player). manual control: WASD/Arrows + Space when !io.WantCaptureKeyboard
+  right: インスペクター (selected entity: mesh combo, transform pos/scale DragFloat3, base color, emissive (HDR), grid checkbox, body physics fields, collectible checkbox+radius, motion bobAmp/bobFreq/spin; runtime read-only state while playing; then シーン設定: scene name, arenaHalf, seed, camera, player, render)
+          Any edit -> applySceneEdit() = game.load(sceneDef) (+ bot re-init if playing) -> dirty = true (not saved until Save/Ctrl+S)
+  bottom tabs:
+    コンテンツ: categories scenes/shaders/shots/reports (recursive depth<=2), file table with sizes, text preview (40 lines) for .json/.jsonl/.hlsl/.md/.txt; scene files have "このシーンを開く" button (discards unsaved edits)
+    プレイテスト: bot combo (greedy/idle/wander), max frames (default 3600), [▶ 自動プレイを実行] -> runHeadlessPlaytest(sceneDef, bot, frames, relScenePath, "sim"), saves reports/studio_playtest.json, shows PASS/FAIL, collected/frames/seconds/distance/stateHash, checks list, collect events table
+    コンソール: ring buffer (600 lines) with [INFO]/[ OK ]/[WARN]/[ERR ] colors, clear button, auto-scroll
+    AIメモ: multiline note + optional attach to selected entity -> appends to ai_notes.json at project root {"notes":[{id,created,scene,entity,text}]} ; list shows saved notes newest first
+  bottom: status bar (mode, frame/time, collected/total, [クリア], selected id, app/version)
+Hot reload: every 20 frames compares mtime(scenePath) with st.sceneMtime; if changed and !dirty -> openSceneFile(keepView=true) + log "外部変更を検知してシーンを再読込"; if dirty -> defer; if parse fails -> log error and update mtime (retry on next change)
+Save: saveScene(sceneDef, scenePath) -> same JSON schema, insertion key order, floats rounded to 6 significant digits; refreshes mtime, clears dirty.
+Editor camera state: camYaw (0.72), camPitch (0.62), camDist (max(14, arenaHalf*1.9)), camPivot (0,1,0); FOV 45.
+Window: WS_OVERLAPPEDWINDOW, client size min(UI(1600), workW-UI(90)) x min(UI(900), workH-UI(100)), centered; min 980x640; title "AIEngine Studio - <sceneName>" + " *" when dirty.
+DPI: ImGui_ImplWin32_EnableDpiAwareness; dpiScale = ImGui_ImplWin32_GetDpiScaleForMonitor(primary); style.ScaleAllSizes(dpiScale); style.FontSizeBase = 15*dpiScale.
+Fonts: candidates C:\Windows\Fonts\YuGothM.ttc, meiryo.ttc, msgothic.ttc, BIZ-UDGothicR.ttc, NotoSansJP-VF.ttf, segoeui.ttf -> AddFontFromFileTTF(path, 0.0f) (dynamic glyphs, no glyph ranges needed in ImGui 1.92+); fallback AddFontDefault().
+Driving the GUI from automation (for AI self-checks): PrintWindow(hwnd, hdc, 2 /*PW_RENDERFULLCONTENT*/) captures the window incl. title bar even when occluded. Screen coord = windowRect origin + image pixel (image is 2018x1172 at 125% DPI for a 2000x1125 client). Synthetic clicks need the target window topmost (SetWindowPos HWND_TOPMOST) if another window covers it; clicking activates it for SendKeys (Ctrl+S = "^s").
+Frame order in studio.cpp main loop: pump msgs -> skip if iconic/device removed -> ImGui NewFrame (DX12+Win32) -> drawStudioUI -> step sim (playMode==1 once per frame; playMode==2 && stepOnce once) -> ImGui::Render -> waitIdle -> alloc/cmd Reset -> SceneGpu::record(cam, game.scene.render, drawItems) -> backbuffer RENDER_TARGET -> Clear -> OMSetRenderTargets -> SetDescriptorHeaps(srvHeap) -> ImGui_ImplDX12_RenderDrawData -> backbuffer PRESENT -> Close -> Execute -> Signal fence -> Present(1, 0).
+Dx12Host: device, queue, swap (R8G8B8A8_UNORM, 2 buffers, FLIP_DISCARD), rtvHeap, srvHeap (64 shader-visible; SrvHeapAllocator free list), alloc, cmd, fence+event; waitIdle before reusing alloc/cmd/backbuffers. ImGui_ImplDX12_InitInfo: Device, CommandQueue, NumFramesInFlight=2, RTVFormat=R8G8B8A8_UNORM, DSVFormat=UNKNOWN, SrvDescriptorHeap, SrvDescriptorAllocFn/FreeFn -> g_dxPtr->srvAlloc. One SRV descriptor reserved permanently for the SceneGpu offscreen color target; viewport texture ID = (ImTextureID)vpSrvGpu.ptr; ImGui::Image(ImTextureRef(id), size).
+
+## Playtest report JSON (--report and reports/studio_playtest.json)
 scene, sceneName, mode, bot, seed, result ("passed"|"failed"), passed (bool),
 frames, simSeconds, cleared (bool), clearedFrame (-1 if never), clearedTime,
 collectibles {collected, total},
@@ -35,11 +67,14 @@ thresholds {stuckAfterSeconds: 2.5, boundsEpsilon: 0.02, groundEpsilon: 0.02},
 checks [ {name, passed, detail} ... ],
 screenshots [paths...]  (watch only)
 Checks: all_collectibles_collected, player_in_bounds, player_above_ground, no_nan_or_inf, not_stuck.
-stateHash is a rolling FNV-1a over every step of (player pos, vel, yaw, collected, frame). Equal across identical runs.
-Player HUD text is not rendered yet (Phase 0 has no text rendering).
+stateHash is a rolling FNV-1a over every step of (player pos, vel, yaw, collected, frame). Equal across identical runs (sim, watch and Studio hub all match).
 
 ## State log JSONL (--log), one line per sample
 {frame, time, player [x,y,z], vel [vx,vy,vz], collected, total, cleared, nearestOrb (id or ""), nearestDist (-1 if none), speed, input [x,z]}
+
+## AI notes JSON (ai_notes.json at project root, written by Studio AIメモ tab)
+{"notes":[{"id":"note_<unix>","created":"YYYY-MM-DD HH:MM:SS","scene":"scenes/collector.json","entity":"<selected id or empty>","text":"..."}]}
+AI agents: read this file for human requests/observations and act on them.
 
 ## Scene JSON schema (all keys optional unless marked)
 name (string), arenaHalf (number >= 2, default 13), seed (int, default 1)
@@ -51,36 +86,39 @@ entities (array, required): each object:
   mesh (required): "sphere" | "cube" | "plane" | "diamond" (unit primitives centered at origin; plane is 1x1 in XZ, y=0)
   transform { pos [x,y,z] (player spawn = entity pos, y should equal player.radius), scale [sx,sy,sz] }
   color [r,g,b], emissive [r,g,b], grid (bool: floor grid shader)
-  body { dynamic (true), radius, restitution (0.6), gravity (-20), velocity [x,y,z] }  -- dynamic sphere vs floor
-  collectible { radius (1.1) }                                                   -- pickup when XZ distance to player <= radius
-  motion { bobAmp (0), bobFreq (0), spin (0, rad/s around Y) }                   -- decorative
+  body { radius, velocity [x,y,z], restitution (0.6), gravity (-20), dynamic (true) }  -- dynamic sphere vs floor
+  collectible { radius (1.1) }                                                    -- pickup when XZ distance to player <= radius
+  motion { bobAmp (0), bobFreq (0), spin (0, rad/s around Y) }                    -- decorative
+Saved scenes: keys in this order id, mesh, transform(pos,scale), color, emissive, [grid], [body(radius,velocity,restitution,gravity)], [collectible(radius)], [motion(bobAmp,bobFreq,spin)]; floats "%.6g" via saveScene(); UTF-8 (BOM tolerated on read).
 Game rules (demo "Collector Playground"): collect every collectible; 9 orbs; player clamped to |x|,|z| <= arenaHalf - player.radius.
 Coordinates: +X right on screen, -Z away from camera, +Z toward camera. Y up. Camera follows player from (+Z, +Y).
 Scene file: scenes/collector.json
 
 ## Source layout (src/)
-main.cpp        CLI parsing, play/watch/sim loops, log writer, report finalize, asset resolution
+main.cpp        Runtime CLI parsing, play/watch/sim loops, log writer, report finalize, asset resolution
+studio.cpp      AIEngine Studio GUI (single translation unit): log, Dx12Host, SrvHeapAllocator, StudioState, panels (hierarchy/viewport/inspector/content/playtest/console/notes), drawStudioUI, main
 game.h/.cpp     Game::load/reset/step(InputState, dt), Game::buildDrawList, nearestOrbIndex/Dist, events. NO GPU/Win32 deps.
-bot.h/.cpp      Bot (greedy/idle/wander, returns InputState only) + Playtest metrics/checks/JSON (toJson, summary)
-scene.h/.cpp    SceneDef/EntityDef structs + loadScene(path) with validating JSON parse
-json.h/.cpp     Json DOM: parse/parseFile, makeObject/makeArray/makeString/makeNumber/makeBool, set/push, at/has, number/f/i/boolean/string, dump(indent) (indent<0 compact)
-renderer.h/.cpp Renderer D3D12: init(hwnd,w,h,shaderPath), render(cam, renderCfg, DrawItems, shotPathOrNull), shutdown
+bot.h/.cpp      Bot (greedy/idle/wander, returns InputState only) + Playtest metrics/checks/JSON (toJson, summary) + HeadlessResult runHeadlessPlaytest(sceneDef, botName, maxFrames, scenePath, mode="sim")
+scene.h/.cpp    SceneDef/EntityDef structs + loadScene(path) + saveScene(scene, path) + meshToString(kind) + allMeshKinds(count)
+json.h/.cpp     Json DOM (insertion-ordered objects, vector<pair<string,Json>>): parse/parseFile (skips UTF-8 BOM), makeObject/makeArray/makeString/makeNumber/makeBool, set/push, has/at, number/f/i/boolean/string, dump(indent) (indent<0 compact, numbers "%.9g")
+scene_gpu.h/.cpp SceneGpu: init(device,w,h,shaderPath, const D3D12_CPU_DESCRIPTOR_HANDLE* srvCpu), record(cmd, cam, renderCfg, items) [RT->...->PIXEL_SHADER_RESOURCE], colorResource(), width(), height(), shutdown()
+renderer.h/.cpp Runtime Renderer on top of SceneGpu: device/queue/swapchain(B8G8R8A8_UNORM, 2 buffers, FLIP_DISCARD)/readback; render(cam, rc, items, shotPathOrNull); Present(1,0)
 platform_win32  Window (create/pump/keyDown/hwnd/width/height), exeDirWide
 png.h/.cpp      writePngBgra(path, pixels, w, h, rowPitch, err) via WIC
 vecmath.h       Vec3 {x,y,z}, vlen, vlenXZ, clampf
 
 ## Key engine facts
 - Simulation: fixed dt = 1/60 (kFixedDt), 60 Hz. Game::step order: player accel/clamp/jump/yaw -> dynamic spheres -> collectibles bob/collect -> clear check -> camera.
-- Human input and bots both produce InputState {x: -1..1 (+X/right), z: -1..1 (+Z/toward camera), jump}. Bot decide() must not mutate the Game.
-- Renderer: offscreen RT (B8G8R8A8_UNORM) -> CopyTextureRegion to swapchain backbuffer; shots copy offscreen RT -> readback buffer. Root constants: b0 frame (32 dwords: viewProj, camPos, sunDir+fogDensity, ambient, fogColor), b1 model (16), b2 color+gridFlag (4), b3 emissive (4). HLSL row-major matrices: mul(rowVector, M).
+- Human input (runtime & Studio) and bots both produce InputState {x: -1..1 (+X/right), z: -1..1 (+Z/toward camera), jump}. Bot decide() must not mutate the Game.
+- SceneGpu: offscreen RT (B8G8R8A8_UNORM, 1280x720) + depth D24_UNORM_S8_UINT; root constants: b0 frame (32 dwords: viewProj, camPos, sunDir+fogDensity, ambient, fogColor), b1 model (16), b2 color+gridFlag (4), b3 emissive (4). HLSL row-major matrices: mul(rowVector, M).
 - Facing yaw = atan2(vel.x, vel.z) (model +Z is forward); XMMatrixRotationY(yaw).
 - Do not add files named like standard headers under src/ (e.g. math.h, windows.h): the include path hides system headers.
-- Existing reports/logs/screenshots go to reports/ and shots/ (gitignored). Build output: build/bin/.
+- Existing reports/logs/screenshots go to reports/ and shots/ (gitignored). Build output: build/bin/. docs/studio.png is the committed Studio screenshot.
 
 ## Adding things (recipes)
-- New scene: copy scenes/collector.json, keep an entity with "id": "player", add/remove entities, run `sim --scene <file> --report ...`.
-- New bot: add mode name in Bot::init + Bot::decide (input only, deterministic), update valid-name check and docs.
-- New component: add fields in EntityDef (scene.h) + parse in scene.cpp + runtime fields in Entity/Game + behavior in Game::step + optional render fields in DrawItem/buildDrawList.
-- New mesh: add enum value in MeshKind (scene.h), name in meshFromString, builder in renderer.cpp createMeshes (slot = enum value), raise bounds checks if slot count changes.
+- New scene: copy scenes/collector.json, keep an entity with "id": "player", add/remove entities, run `sim --scene <file> --report ...` or open it in Studio.
+- New bot: add mode name in Bot::init + Bot::decide (input only, deterministic), update valid-name check, Studio's controlLabels/kBotLabels and docs.
+- New component: add fields in EntityDef (scene.h) + parse in scene.cpp + save in saveScene() + runtime fields in Entity/Game + behavior in Game::step + optional render fields in DrawItem/buildDrawList + inspector widgets in studio.cpp (drawInspector).
+- New mesh: add enum value in MeshKind (scene.h), name in meshFromString/meshToString, builder in scene_gpu.cpp createMeshes (slot = enum value), raise bounds checks if slot count changes, label in studio.cpp.
 - New check/metric: extend Playtest in bot.h/.cpp (afterStep, passed, toJson, summary) and update README + this file.
-- New CLI option: Options + parseArgs + usage text in main.cpp, then README + this file.
+- New CLI option or Studio panel: keep README, AGENTS.md and this file in sync. For Studio layout, use drawStudioUI() and fixed rects computed from io.DisplaySize; scale constants with UI().

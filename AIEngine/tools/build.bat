@@ -10,6 +10,7 @@ call "%VS%" >nul
 if errorlevel 1 exit /b 1
 cmake -S "%ROOT%" -B "%ROOT%\build" -G Ninja -DCMAKE_BUILD_TYPE=Release >nul
 if errorlevel 1 exit /b 1
-cmake --build "%ROOT%\build" --target AIEngine
+cmake --build "%ROOT%\build"
 if errorlevel 1 exit /b 1
 echo [build] OK: %ROOT%\build\bin\AIEngine.exe
+if exist "%ROOT%\build\bin\AIEngineStudio.exe" echo [build] OK: %ROOT%\build\bin\AIEngineStudio.exe

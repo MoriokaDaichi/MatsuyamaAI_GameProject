@@ -1,6 +1,6 @@
 #pragma once
-#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Minimal text-only JSON DOM used for scenes, configs, reports and logs.
@@ -14,7 +14,8 @@ public:
   double numberValue = 0.0;
   std::string stringValue;
   std::vector<Json> arrayValue;
-  std::map<std::string, Json> objectValue;
+  // Ordered key/value pairs so saved scenes, reports and logs keep a stable, human-friendly key order.
+  std::vector<std::pair<std::string, Json>> objectValue;
 
   static Json parse(const std::string& text, const std::string& sourceName = "");
   static Json parseFile(const std::string& path);

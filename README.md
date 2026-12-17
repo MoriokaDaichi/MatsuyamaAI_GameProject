@@ -16,7 +16,7 @@ TODO: タイトル・ジャンル・コンセプトを書く
 
 ## 使用エンジン
 
-チームで開発している独自エンジン **AIEngine**（C++20 / Direct3D 12 / Windows ネイティブ、AI が開発・テストプレイしやすい構成）を使う。現在は Phase 0（簡易版）。
+チームで開発している独自エンジン **AIEngine**（C++20 / Direct3D 12 / Windows ネイティブ、AI が開発・テストプレイしやすい構成）を使う。現在は Phase 0（ランタイム）＋ Sprint 0（ネイティブ GUI エディタ **AIEngine Studio** 搭載）まで完了。
 
 - 配置場所: [`AIEngine/`](AIEngine/)
 - 詳しい説明: [`AIEngine/README.md`](AIEngine/README.md)
@@ -28,8 +28,9 @@ TODO: タイトル・ジャンル・コンセプトを書く
 
 ```bat
 cd AIEngine
-tools\build.bat        :: ビルド → build\bin\AIEngine.exe
+tools\build.bat        :: ビルド → build\bin\AIEngine.exe と AIEngineStudio.exe
 tools\playtest.bat     :: 自動テスト（ボットのクリア・決定論性・異常系）
+tools\studio.bat       :: GUI エディタ AIEngine Studio を起動
 build\bin\AIEngine.exe :: 手動プレイ（WASD 移動 / Space ジャンプ / R リセット / Esc 終了）
 ```
 
@@ -40,7 +41,9 @@ AIEngine/              エンジン本体（CMake プロジェクト）
 ├─ src/                C++ ソース
 ├─ shaders/            HLSL シェーダ（起動時にコンパイル）
 ├─ scenes/             シーン定義（JSON）
-├─ tools/              ビルド・テスト用バッチ
+├─ tools/              ビルド・テスト・Studio 起動用バッチ
+├─ third_party/imgui/  Dear ImGui（MIT・vendoring）
+├─ docs/studio.png     Studio のスクリーンショット
 ├─ README.md           エンジンの説明
 ├─ AGENTS.md           AI 向けの作業規約
 └─ llms.txt            AI 向けの API / CLI リファレンス

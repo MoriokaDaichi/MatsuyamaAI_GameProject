@@ -1,7 +1,11 @@
-#include "scene.h"
+﻿#include "scene.h"
 
 #include "json.h"
 
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 
 MeshKind meshFromString(const std::string& s) {
@@ -10,6 +14,111 @@ MeshKind meshFromString(const std::string& s) {
   if (s == "plane") return MeshKind::Plane;
   if (s == "diamond") return MeshKind::Diamond;
   throw std::runtime_error("scene: unknown mesh '" + s + "' (expected sphere, cube, plane or diamond)");
+}
+
+const char* meshToString(MeshKind kind) {
+  switch (kind) {
+    case MeshKind::Sphere: return "sphere";
+    case MeshKind::Cube: return "cube";
+    case MeshKind::Plane: return "plane";
+    case MeshKind::Diamond: return "diamond";
+  }
+  return "cube";
+}
+
+const MeshKind* allMeshKinds(int& count) {
+  static const MeshKind kinds[4] = {MeshKind::Sphere, MeshKind::Cube, MeshKind::Plane, MeshKind::Diamond};
+  count = 4;
+  return kinds;
+}
+
+void saveScene(const SceneDef& s, const std::string& path) {
+  // Round float values to 6 significant digits so saved scenes stay clean and diff-friendly
+  // (e.g. 0.95 instead of 0.949999988).
+  auto num = [](float v) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.6g", (double)v);
+    return Json::makeNumber(std::strtod(buf, nullptr));
+  };
+  auto vec3Json = [&num](const Vec3& v) {
+    Json a = Json::makeArray();
+    a.push(num(v.x));
+    a.push(num(v.y));
+    a.push(num(v.z));
+    return a;
+  };
+
+  Json r = Json::makeObject();
+  r.set("name", Json::makeString(s.name));
+  r.set("arenaHalf", num(s.arenaHalf));
+  r.set("seed", Json::makeNumber(s.seed));
+
+  Json c = Json::makeObject();
+  c.set("distance", num(s.camera.distance));
+  c.set("height", num(s.camera.height));
+  c.set("lookY", num(s.camera.lookY));
+  c.set("lookZ", num(s.camera.lookZ));
+  c.set("fovDeg", num(s.camera.fovDeg));
+  r.set("camera", c);
+
+  Json p = Json::makeObject();
+  p.set("radius", num(s.player.radius));
+  p.set("moveSpeed", num(s.player.moveSpeed));
+  p.set("accel", num(s.player.accel));
+  p.set("decel", num(s.player.decel));
+  p.set("jumpSpeed", num(s.player.jumpSpeed));
+  p.set("gravity", num(s.player.gravity));
+  r.set("player", p);
+
+  Json rd = Json::makeObject();
+  rd.set("clearColor", vec3Json(s.render.clearColor));
+  rd.set("fogColor", vec3Json(s.render.fogColor));
+  rd.set("ambient", vec3Json(s.render.ambient));
+  rd.set("sunDir", vec3Json(s.render.sunDir));
+  rd.set("fogDensity", num(s.render.fogDensity));
+  r.set("render", rd);
+
+  Json ents = Json::makeArray();
+  for (const EntityDef& e : s.entities) {
+    Json ej = Json::makeObject();
+    ej.set("id", Json::makeString(e.id));
+    ej.set("mesh", Json::makeString(meshToString(e.mesh)));
+    Json t = Json::makeObject();
+    t.set("pos", vec3Json(e.pos));
+    t.set("scale", vec3Json(e.scale));
+    ej.set("transform", t);
+    ej.set("color", vec3Json(e.color));
+    ej.set("emissive", vec3Json(e.emissive));
+    if (e.grid) ej.set("grid", Json::makeBool(true));
+    if (e.dynamic) {
+      Json b = Json::makeObject();
+      b.set("radius", num(e.radius));
+      b.set("velocity", vec3Json(e.velocity));
+      b.set("restitution", num(e.restitution));
+      b.set("gravity", num(e.gravity));
+      ej.set("body", b);
+    }
+    if (e.collectible) {
+      Json cc = Json::makeObject();
+      cc.set("radius", num(e.collectRadius));
+      ej.set("collectible", cc);
+    }
+    if (e.bobAmp != 0.0f || e.bobFreq != 0.0f || e.spinSpeed != 0.0f) {
+      Json m = Json::makeObject();
+      m.set("bobAmp", num(e.bobAmp));
+      m.set("bobFreq", num(e.bobFreq));
+      m.set("spin", num(e.spinSpeed));
+      ej.set("motion", m);
+    }
+    ents.push(ej);
+  }
+  r.set("entities", ents);
+
+  std::ofstream f(std::filesystem::path(path), std::ios::binary | std::ios::trunc);
+  if (!f) throw std::runtime_error("cannot write scene file: " + path);
+  f << r.dump(2) << "\n";
+  f.flush();
+  if (!f) throw std::runtime_error("failed while writing scene file: " + path);
 }
 
 namespace {

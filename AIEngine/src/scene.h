@@ -68,3 +68,11 @@ struct SceneDef {
 
 // Loads and validates a text scene file. Throws std::runtime_error with a readable message.
 SceneDef loadScene(const std::string& path);
+
+// Writes a scene back to the same text JSON format (used by the Studio inspector and AI tools).
+void saveScene(const SceneDef& scene, const std::string& path);
+
+// Human-readable mesh name ("sphere", "cube", "plane", "diamond").
+const char* meshToString(MeshKind kind);
+// Ordered list of all mesh kinds (for editor combo boxes).
+const MeshKind* allMeshKinds(int& count);
