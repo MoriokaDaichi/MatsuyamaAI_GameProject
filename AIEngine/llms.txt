@@ -6,8 +6,8 @@
 ## Build & test
 - Build:  tools\build.bat        -> build\bin\AIEngine.exe + build\bin\AIEngineStudio.exe (shaders/ and scenes/ copied next to exes)
 - Test:   tools\playtest.bat     (expects: greedy PASS, deterministic stateHash, idle FAIL)
-- Studio: tools\studio.bat       (cd to repo root, start build\bin\AIEngineStudio.exe with no args)
-- Toolchain: VS 18 Community MSVC 14.52 + CMake + Ninja + Windows SDK 10.0.26100 (already installed)
+- Studio: tools\studio.bat       (cd to AIEngine/, start build\bin\AIEngineStudio.exe with no args)
+- Toolchain: Visual Studio (any edition/version with MSVC + CMake + Ninja) + Windows SDK. tools\build.bat auto-detects vcvars64.bat via vswhere (falls back to PATH tools from a Developer Command Prompt). No machine-specific absolute paths in scripts or docs.
 - Third-party: vendored Dear ImGui (MIT) in third_party/imgui (docking branch commit 59cd7ca, "1.93.2 WIP"; only files needed for Win32+DX12 are kept). Do NOT add other dependencies without agreement.
 - Shaders are compiled at startup with D3DCompile from shaders/basic.hlsl (edit + rebuild, or copy to build\bin\shaders\basic.hlsl, no C++ rebuild needed).
 - CMake targets: aie_core (STATIC: json, scene, game, bot, platform_win32, png, scene_gpu, renderer), imgui (STATIC), AIEngine (console exe, src/main.cpp), AIEngineStudio (GUI subsystem exe, src/studio.cpp, /ENTRY:mainCRTStartup).
@@ -29,8 +29,8 @@ sim:    headless, no window/GPU, deterministic; same options as watch except --s
 Exit codes: 0 = playtest passed (or play OK), 1 = playtest failed / runtime error, 2 = CLI usage error.
 
 ## Studio (AIEngineStudio.exe) — GUI editor, UE/Unity-inspired layout
-Usage: AIEngineStudio.exe [--scene <file>]   (prefer launching via tools\studio.bat from repo root so cwd = project root)
-Asset resolution: cwd first (repo root during development), then exe dir. g_rootDir = project root for shots/reports/ai_notes.json.
+Usage: AIEngineStudio.exe [--scene <file>]   (prefer launching via tools\studio.bat so cwd = the AIEngine/ project root)
+Asset resolution: cwd first (the AIEngine/ project root containing scenes/collector.json during development), then exe dir. g_rootDir = that project root for shots/reports/ai_notes.json (so ai_notes.json lives at AIEngine/ai_notes.json when launched via tools\studio.bat; gitignored).
 Layout (fixed panels, dark theme, DPI scaled via UI(v)=v*dpiScale):
   main menu bar: ファイル (保存 Ctrl+S / 再読込 / 終了), 編集 (選択解除 / 削除), ヘルプ (操作説明)
   toolbar: Play/Stop, Pause/Resume, Step 1 frame (when paused), Reset, 操作 combo (手動 / ボット: greedy / idle / wander), 保存 button, dirty '*'
@@ -72,7 +72,7 @@ stateHash is a rolling FNV-1a over every step of (player pos, vel, yaw, collecte
 ## State log JSONL (--log), one line per sample
 {frame, time, player [x,y,z], vel [vx,vy,vz], collected, total, cleared, nearestOrb (id or ""), nearestDist (-1 if none), speed, input [x,z]}
 
-## AI notes JSON (ai_notes.json at project root, written by Studio AIメモ tab)
+## AI notes JSON (ai_notes.json at the AIEngine/ project root, written by Studio AIメモ tab; gitignored)
 {"notes":[{"id":"note_<unix>","created":"YYYY-MM-DD HH:MM:SS","scene":"scenes/collector.json","entity":"<selected id or empty>","text":"..."}]}
 AI agents: read this file for human requests/observations and act on them.
 

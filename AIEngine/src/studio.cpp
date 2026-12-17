@@ -53,7 +53,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg
 
 static float g_uiScale = 1.0f;
 static float UI(float v) { return v * g_uiScale; }
-static std::string g_rootDir;  // project root (cwd when launched from repo root, else exe dir)
+static std::string g_rootDir;  // project root (cwd when it contains scenes/collector.json, else exe dir)
 static std::string g_exeDirUtf8;
 
 static std::string toUtf8(const std::wstring& w) {

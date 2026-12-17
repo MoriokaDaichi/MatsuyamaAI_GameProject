@@ -43,13 +43,14 @@
 ## 必要な環境
 
 - Windows 10/11（Direct3D 12 対応 GPU）
-- Visual Studio 18 Community（MSVC v14.52、CMake、Ninja 同梱）— この PC は確認済み
+- Visual Studio（C++ ワークロード、CMake・Ninja 同梱。Community / Professional / Enterprise / BuildTools のいずれでも可）— `tools\build.bat` が `vswhere` で自動検出する
 - 外部ライブラリは **Dear ImGui（MIT、必要ファイルのみ vendoring：`third_party/imgui/`）** のみ。それ以外は Windows SDK のみでビルド可能
 
 ## ビルド
 
 ```bat
-cd C:\Users\01264021\Projects\AIEngine
+:: リポジトリを置いたフォルダの AIEngine へ移動（場所は各自の環境に合わせる）
+cd /d <リポジトリの場所>\AIEngine
 tools\build.bat
 ```
 
@@ -96,7 +97,7 @@ tools\studio.bat
 build\bin\AIEngineStudio.exe [--scene <file>]
 ```
 
-`tools\studio.bat` はリポジトリルートに移動してから起動するので、`scenes/` `shaders/` `shots/` `reports/` がリポジトリ内のものを直接使う。exe を直接起動した場合はカレント → exe 隣の順に解決する。
+`tools\studio.bat` は `AIEngine/` に移動してから起動するので、`scenes/` `shaders/` `shots/` `reports/` が `AIEngine/` 内のものを直接使う。exe を直接起動した場合はカレント → exe 隣の順に解決する。
 
 #### レイアウト（UE / Unity のエディタを参考）
 
@@ -186,7 +187,7 @@ tools\playtest.bat
 
 ### AI への依頼メモ（`ai_notes.json`）
 
-Studio の「AIメモ」タブで保存すると、リポジトリルートの `ai_notes.json` に以下の形式で追記される。AI はこれを読んで修正内容を判断する。
+Studio の「AIメモ」タブで保存すると、プロジェクトルート（`scenes/collector.json` があるフォルダ。`tools\studio.bat` から起動した場合は `AIEngine/ai_notes.json`）に以下の形式で追記される。AI はこれを読んで修正内容を判断する。`ai_notes.json` はローカルメモなのでコミットしない（`.gitignore` 済み）。
 
 ```json
 {
@@ -215,7 +216,7 @@ AIEngine/
 ├─ scenes/collector.json                 ← デモシーン（テキスト JSON）
 ├─ third_party/imgui/                    ← Dear ImGui（MIT、docking ブランチ 59cd7ca、必要ファイルのみ）
 ├─ tools/build.bat                       ← ビルド（ランタイム + Studio）
-├─ tools/studio.bat                      ← Studio をリポジトリルートから起動
+├─ tools/studio.bat                      ← Studio を AIEngine/ から起動
 ├─ tools/playtest.bat                    ← 自動テスト
 ├─ tools/watch_demo.bat                  ← 可視オートプレイをワンクリック実行
 ├─ src/
