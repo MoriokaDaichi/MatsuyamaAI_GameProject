@@ -38,6 +38,7 @@ add_library(aie_core STATIC
   src/json.cpp
   src/scene.cpp
   src/game.cpp
+  src/input.cpp
   src/bot.cpp
   src/platform_win32.cpp
   src/png.cpp

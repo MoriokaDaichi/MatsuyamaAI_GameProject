@@ -12,6 +12,7 @@
 
 #include "bot.h"
 #include "game.h"
+#include "input.h"
 #include "json.h"
 #include "platform_win32.h"
 #include "renderer.h"
@@ -30,6 +31,8 @@ struct Options {
   std::string report;
   std::string log;
   int logEvery = 30;
+  std::string input;        // replay a recorded input script instead of a bot policy
+  std::string recordInput;  // save every applied InputState frame to a JSON input script
 };
 
 static const char* usageText() {
@@ -39,7 +42,8 @@ static const char* usageText() {
       "USAGE\n"
       "  AIEngine.exe [play] [--scene <file>]\n"
       "      Opens a window for manual play.\n"
-      "      WASD / Arrow keys: move   Space: jump   R: reset   Esc: quit\n"
+      "      WASD / Arrow keys: move   Space: jump   Q / E: turn camera (thirdPerson / firstPerson)\n"
+      "      R: reset   Esc: quit   Gamepad: left stick move, right stick camera, A jump, Start reset\n"
       "\n"
       "  AIEngine.exe watch [options]\n"
       "      Opens a window and lets an AI bot play visibly. Exits when the run is over.\n"
@@ -50,6 +54,8 @@ static const char* usageText() {
       "      --report <file>              write JSON playtest report\n"
       "      --log <file>                 write JSONL state log\n"
       "      --log-every <n>              log interval in frames (default: 30)\n"
+      "      --input <file>               replay a recorded input script instead of a bot policy\n"
+      "      --record-input <file>        save every applied input frame as a JSON input script\n"
       "\n"
       "  AIEngine.exe sim [options]\n"
       "      Headless deterministic playtest (no window, no GPU). Same options as watch,\n"
@@ -128,6 +134,10 @@ static Options parseArgs(int argc, char** argv, std::string& err, bool& hasErr) 
       } else if (a == "--log-every") {
         if (!parseIntArg(need("--log-every"), o.logEvery) || o.logEvery < 1)
           throw std::runtime_error("--log-every must be a positive integer");
+      } else if (a == "--input") {
+        o.input = need("--input");
+      } else if (a == "--record-input") {
+        o.recordInput = need("--record-input");
       } else {
         throw std::runtime_error("unknown option '" + a + "'");
       }
@@ -243,6 +253,7 @@ static int runPlay(const SceneDef& def) {
   std::vector<DrawItem> items;
   items.reserve(64);
   bool prevR = false;
+  bool prevStart = false;
   auto kd = [&](int vk) { return win.keyDown(vk); };
   while (win.pump()) {
     if (kd(VK_ESCAPE)) break;
@@ -250,12 +261,16 @@ static int runPlay(const SceneDef& def) {
     in.x = ((kd('D') || kd(VK_RIGHT)) ? 1.0f : 0.0f) - ((kd('A') || kd(VK_LEFT)) ? 1.0f : 0.0f);
     in.z = ((kd('S') || kd(VK_DOWN)) ? 1.0f : 0.0f) - ((kd('W') || kd(VK_UP)) ? 1.0f : 0.0f);
     in.jump = kd(VK_SPACE);
-    const bool r = kd('R');
-    if (r && !prevR) {
+    in.lookX = (kd('E') ? 1.0f : 0.0f) - (kd('Q') ? 1.0f : 0.0f);
+    const GamepadState pad = pollGamepad();
+    mergeGamepad(in, pad);
+    const bool r = kd('R') || pad.start;
+    if ((r && !prevR) || (pad.start && !prevStart)) {
       game.reset();
       std::cout << "[play] reset\n";
     }
     prevR = r;
+    prevStart = pad.start;
     game.step(in, kFixedDt);
     game.buildDrawList(items);
     rend.render(game.camera, def.render, items, nullptr);
@@ -271,10 +286,15 @@ static int runPlay(const SceneDef& def) {
 static int runWatch(const Options& opt, const SceneDef& def, const std::string& scenePath) {
   Game game;
   game.load(def);
+  const bool useScript = !opt.input.empty();
+  InputScript script;
+  if (useScript) script = loadInputScript(opt.input);
+  const bool record = !opt.recordInput.empty();
+  std::vector<InputState> recorded;
   Bot bot;
   bot.init(opt.bot, game.scene.seed);
   Playtest pt;
-  pt.begin(game, opt.bot);
+  pt.begin(game, useScript ? std::string("replay") : opt.bot);
 
   const int maxFrames = opt.frames > 0 ? opt.frames : 3600;
   const bool shotsEnabled = !opt.shots.empty();
@@ -303,8 +323,14 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
     if (!win.pump()) { aborted = true; break; }
     if (win.keyDown(VK_ESCAPE)) { aborted = true; break; }
 
-    InputState in = bot.decide(game);
-    if (game.cleared) in = InputState{};
+    InputState in;
+    if (useScript) {
+      in = script.at(game.frame);  // game.frame is 0-based before step -> recording frame index game.frame
+    } else {
+      in = bot.decide(game);
+      if (game.cleared) in = InputState{};
+    }
+    if (record) recorded.push_back(in);
     game.step(in, kFixedDt);
     pt.afterStep(game, kFixedDt);
     if (logFile.is_open() &&
@@ -334,6 +360,10 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
   rend.shutdown();
   win.destroy();
   if (aborted) std::cout << "[watch] closed before finishing at frame " << game.frame << "\n";
+  if (record) {
+    saveInputScript(opt.recordInput, def.name, recorded);
+    std::cout << "[record] " << opt.recordInput << " (" << recorded.size() << " frames)\n";
+  }
   const bool ok = finishPlaytest(opt, game, pt, scenePath, shots);
   if (aborted) return 1;
   return ok ? 0 : 1;
@@ -344,10 +374,15 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
 static int runSim(const Options& opt, const SceneDef& def, const std::string& scenePath) {
   Game game;
   game.load(def);
+  const bool useScript = !opt.input.empty();
+  InputScript script;
+  if (useScript) script = loadInputScript(opt.input);
+  const bool record = !opt.recordInput.empty();
+  std::vector<InputState> recorded;
   Bot bot;
   bot.init(opt.bot, game.scene.seed);
   Playtest pt;
-  pt.begin(game, opt.bot);
+  pt.begin(game, useScript ? std::string("replay") : opt.bot);
 
   const int maxFrames = opt.frames > 0 ? opt.frames : 3600;
   std::ofstream logFile;
@@ -359,8 +394,14 @@ static int runSim(const Options& opt, const SceneDef& def, const std::string& sc
   std::cout << "[sim] scene=\"" << game.scene.name << "\" bot=" << bot.name() << " maxFrames=" << maxFrames
             << " (headless, deterministic 60Hz)\n";
   while (true) {
-    InputState in = bot.decide(game);
-    if (game.cleared) in = InputState{};
+    InputState in;
+    if (useScript) {
+      in = script.at(game.frame);  // game.frame is 0-based before step -> recording frame index game.frame
+    } else {
+      in = bot.decide(game);
+      if (game.cleared) in = InputState{};
+    }
+    if (record) recorded.push_back(in);
     game.step(in, kFixedDt);
     pt.afterStep(game, kFixedDt);
     if (logFile.is_open() &&
@@ -368,6 +409,10 @@ static int runSim(const Options& opt, const SceneDef& def, const std::string& sc
       appendLog(logFile, game, in);
     }
     if ((game.cleared && game.framesSinceClear >= 45) || game.frame >= maxFrames) break;
+  }
+  if (record) {
+    saveInputScript(opt.recordInput, def.name, recorded);
+    std::cout << "[record] " << opt.recordInput << " (" << recorded.size() << " frames)\n";
   }
   finishPlaytest(opt, game, pt, scenePath, {});
   return pt.passed(game) ? 0 : 1;

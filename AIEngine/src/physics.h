@@ -1,10 +1,22 @@
 #pragma once
 #include "vecmath.h"
+#include <cstdint>
 #include <memory>
 #include <vector>
 
+// Contact begin/end events reported by Jolt's ContactListener (only rigid bodies; CharacterVirtual is
+// kinematic and does not generate contact events - use sphere triggers for player interactions).
+// userA/userB are the userData values passed when the bodies were created (kWorldUserData for world geometry).
+struct PhysicsContactEvent {
+  uint32_t userA = 0;
+  uint32_t userB = 0;
+  bool began = false;
+};
+
+inline constexpr uint32_t kWorldUserData = 0xFFFFFFFFu;
+
 // Jolt Physics wrapper (Sprint 2): static boxes, dynamic spheres/boxes, a kinematic character
-// (JPH::CharacterVirtual) and ray casts. Single-threaded job system for deterministic simulation.
+// (JPH::CharacterVirtual), ray casts and contact events. Single-threaded job system for deterministic simulation.
 class PhysicsWorld {
 public:
   PhysicsWorld();
@@ -20,13 +32,19 @@ public:
   bool initialized() const;
 
   // Static / dynamic rigid bodies. Returned handles index internal body storage (-1 on failure).
-  int addStaticBox(const Vec3& center, const Vec3& halfExtents);
-  int addDynamicSphere(const Vec3& pos, float radius, const Vec3& velocity, float restitution, float friction = 0.6f);
+  // userData is carried through to PhysicsContactEvent (default: kWorldUserData).
+  int addStaticBox(const Vec3& center, const Vec3& halfExtents, uint32_t userData = kWorldUserData);
+  int addDynamicSphere(const Vec3& pos, float radius, const Vec3& velocity, float restitution, float friction = 0.6f,
+                       uint32_t userData = kWorldUserData);
   int addDynamicBox(const Vec3& pos, const Vec3& halfExtents, const Vec3& velocity, float restitution,
-                    float friction = 0.6f);
+                    float friction = 0.6f, uint32_t userData = kWorldUserData);
 
-  // Advances rigid body simulation by dt (fixed step).
+  // Advances rigid body simulation by dt (fixed step). Contact events collected during the step can be
+  // drained with takeContactEvents().
   void step(float dt);
+
+  // Returns (and clears) the contact events recorded since the last call.
+  std::vector<PhysicsContactEvent> takeContactEvents();
 
   Vec3 bodyPosition(int handle) const;
   Vec3 bodyLinearVelocity(int handle) const;
@@ -39,7 +57,9 @@ public:
   bool characterSupported(int character) const;
 
   // Ray cast (direction is normalized internally). Returns true when something is hit within maxDist.
-  bool raycast(const Vec3& origin, const Vec3& direction, float maxDist, Vec3* outHitPoint = nullptr) const;
+  // staticOnly restricts the test to static geometry (floor, walls, solid colliders) - used for camera collision.
+  bool raycast(const Vec3& origin, const Vec3& direction, float maxDist, Vec3* outHitPoint = nullptr,
+               bool staticOnly = false) const;
 
 private:
   struct Impl;

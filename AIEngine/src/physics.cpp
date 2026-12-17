@@ -10,6 +10,7 @@
 #include <Jolt/Physics/Body/BodyInterface.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/ObjectLayer.h>
@@ -64,6 +65,33 @@ public:
   bool ShouldCollide(JPH::ObjectLayer inLayer) const override { return inLayer == kLayerNonMoving; }
 };
 
+// Collects contact begin/end events for rigid bodies. Safe to push without locking because the world runs
+// on a single-threaded job system (all callbacks happen on the thread that calls PhysicsWorld::step).
+class ContactCollector final : public JPH::ContactListener {
+public:
+  const JPH::PhysicsSystem* system = nullptr;
+  std::vector<PhysicsContactEvent> events;
+
+  void OnContactAdded(const JPH::Body& inBody1, const JPH::Body& inBody2, const JPH::ContactManifold&,
+                      JPH::ContactSettings&) override {
+    events.push_back(PhysicsContactEvent{static_cast<uint32_t>(inBody1.GetUserData()),
+                                         static_cast<uint32_t>(inBody2.GetUserData()), true});
+  }
+
+  void OnContactRemoved(const JPH::SubShapeIDPair& inPair) override {
+    uint32_t u1 = kWorldUserData;
+    uint32_t u2 = kWorldUserData;
+    if (system) {
+      const JPH::BodyLockInterfaceNoLock& lock = system->GetBodyLockInterfaceNoLock();
+      const JPH::Body* b1 = lock.TryGetBody(inPair.GetBody1ID());
+      const JPH::Body* b2 = lock.TryGetBody(inPair.GetBody2ID());
+      if (b1) u1 = static_cast<uint32_t>(b1->GetUserData());
+      if (b2) u2 = static_cast<uint32_t>(b2->GetUserData());
+    }
+    events.push_back(PhysicsContactEvent{u1, u2, false});
+  }
+};
+
 JPH::Vec3 toJolt(const Vec3& v) { return JPH::Vec3(v.x, v.y, v.z); }
 
 Vec3 fromJoltVec(const JPH::Vec3& v) { return Vec3(v.GetX(), v.GetY(), v.GetZ()); }
@@ -79,6 +107,7 @@ struct PhysicsWorld::Impl {
   ObjectVsBpFilter objectVsBp;
   ObjectPairFilter objectPair;
   JPH::PhysicsSystem physics;
+  ContactCollector contactCollector;
   std::vector<JPH::BodyID> bodies;
   std::vector<JPH::Ref<JPH::CharacterVirtual>> characters;
   StaticOnlyObjectFilter staticOnlyFilter;
@@ -109,6 +138,8 @@ void PhysicsWorld::init(float arenaHalf, float worldGravityY) {
   auto impl = std::make_unique<Impl>();
   impl->physics.Init(kMaxBodies, 0, kMaxBodyPairs, kMaxContactConstraints, impl->bpLayers, impl->objectVsBp,
                      impl->objectPair);
+  impl->contactCollector.system = &impl->physics;
+  impl->physics.SetContactListener(&impl->contactCollector);
   impl->physics.SetGravity(JPH::Vec3(0.0f, worldGravityY, 0.0f));
   impl_ = std::move(impl);
 
@@ -122,18 +153,20 @@ void PhysicsWorld::init(float arenaHalf, float worldGravityY) {
   addStaticBox(Vec3(0.0f, kWallHeight, -wallCenter), Vec3(wallSpan, kWallHeight, kWallThickness));
 }
 
-int PhysicsWorld::addStaticBox(const Vec3& center, const Vec3& halfExtents) {
+int PhysicsWorld::addStaticBox(const Vec3& center, const Vec3& halfExtents, uint32_t userData) {
   if (!impl_) return -1;
   JPH::RefConst<JPH::Shape> shape = new JPH::BoxShape(toJolt(halfExtents));
   JPH::BodyCreationSettings settings(shape, JPH::RVec3(center.x, center.y, center.z), JPH::Quat::sIdentity(),
                                      JPH::EMotionType::Static, kLayerNonMoving);
+  settings.mUserData = userData;
   JPH::BodyInterface& bi = impl_->bodyInterface();
   const JPH::BodyID id = bi.CreateAndAddBody(settings, JPH::EActivation::DontActivate);
   impl_->bodies.push_back(id);
   return static_cast<int>(impl_->bodies.size() - 1);
 }
 
-int PhysicsWorld::addDynamicSphere(const Vec3& pos, float radius, const Vec3& velocity, float restitution, float friction) {
+int PhysicsWorld::addDynamicSphere(const Vec3& pos, float radius, const Vec3& velocity, float restitution, float friction,
+                                     uint32_t userData) {
   if (!impl_) return -1;
   JPH::RefConst<JPH::Shape> shape = new JPH::SphereShape(radius);
   JPH::BodyCreationSettings settings(shape, JPH::RVec3(pos.x, pos.y, pos.z), JPH::Quat::sIdentity(),
@@ -143,6 +176,7 @@ int PhysicsWorld::addDynamicSphere(const Vec3& pos, float radius, const Vec3& ve
   settings.mLinearVelocity = toJolt(velocity);
   settings.mLinearDamping = 0.12f;
   settings.mAngularDamping = 0.25f;
+  settings.mUserData = userData;
   JPH::BodyInterface& bi = impl_->bodyInterface();
   const JPH::BodyID id = bi.CreateAndAddBody(settings, JPH::EActivation::Activate);
   impl_->bodies.push_back(id);
@@ -150,7 +184,7 @@ int PhysicsWorld::addDynamicSphere(const Vec3& pos, float radius, const Vec3& ve
 }
 
 int PhysicsWorld::addDynamicBox(const Vec3& pos, const Vec3& halfExtents, const Vec3& velocity, float restitution,
-                                float friction) {
+                                float friction, uint32_t userData) {
   if (!impl_) return -1;
   JPH::RefConst<JPH::Shape> shape = new JPH::BoxShape(toJolt(halfExtents));
   JPH::BodyCreationSettings settings(shape, JPH::RVec3(pos.x, pos.y, pos.z), JPH::Quat::sIdentity(),
@@ -160,6 +194,7 @@ int PhysicsWorld::addDynamicBox(const Vec3& pos, const Vec3& halfExtents, const 
   settings.mLinearVelocity = toJolt(velocity);
   settings.mLinearDamping = 0.12f;
   settings.mAngularDamping = 0.25f;
+  settings.mUserData = userData;
   JPH::BodyInterface& bi = impl_->bodyInterface();
   const JPH::BodyID id = bi.CreateAndAddBody(settings, JPH::EActivation::Activate);
   impl_->bodies.push_back(id);
@@ -169,6 +204,13 @@ int PhysicsWorld::addDynamicBox(const Vec3& pos, const Vec3& halfExtents, const 
 void PhysicsWorld::step(float dt) {
   if (!impl_) return;
   impl_->physics.Update(dt, 1, &impl_->tempAllocator, &impl_->jobSystem);
+}
+
+std::vector<PhysicsContactEvent> PhysicsWorld::takeContactEvents() {
+  if (!impl_) return {};
+  std::vector<PhysicsContactEvent> out;
+  out.swap(impl_->contactCollector.events);
+  return out;
 }
 
 Vec3 PhysicsWorld::bodyPosition(int handle) const {
@@ -223,7 +265,8 @@ bool PhysicsWorld::characterSupported(int character) const {
   return impl_->characters[static_cast<size_t>(character)]->IsSupported();
 }
 
-bool PhysicsWorld::raycast(const Vec3& origin, const Vec3& direction, float maxDist, Vec3* outHitPoint) const {
+bool PhysicsWorld::raycast(const Vec3& origin, const Vec3& direction, float maxDist, Vec3* outHitPoint,
+                             bool staticOnly) const {
   if (!impl_) return false;
   const float len = vlen(direction);
   if (len < 1e-6f || maxDist <= 0.0f) return false;
@@ -231,7 +274,13 @@ bool PhysicsWorld::raycast(const Vec3& origin, const Vec3& direction, float maxD
   const JPH::RRayCast ray(JPH::RVec3(origin.x, origin.y, origin.z), JPH::Vec3(n.x * maxDist, n.y * maxDist, n.z * maxDist));
   const JPH::RayCastSettings settings;
   JPH::ClosestHitCollisionCollector<JPH::CastRayCollector> collector;
-  impl_->physics.GetNarrowPhaseQuery().CastRay(ray, settings, collector);
+  if (staticOnly) {
+    const JPH::BroadPhaseLayerFilter bpFilter;
+    const StaticOnlyObjectFilter objectFilter;
+    impl_->physics.GetNarrowPhaseQuery().CastRay(ray, settings, collector, bpFilter, objectFilter);
+  } else {
+    impl_->physics.GetNarrowPhaseQuery().CastRay(ray, settings, collector);
+  }
   if (!collector.HadHit()) return false;
   if (outHitPoint) {
     const float dist = collector.mHit.mFraction * maxDist;

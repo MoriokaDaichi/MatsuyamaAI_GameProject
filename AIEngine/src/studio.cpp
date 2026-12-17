@@ -38,6 +38,7 @@
 
 #include "bot.h"
 #include "game.h"
+#include "input.h"
 #include "json.h"
 #include "platform_win32.h"
 #include "scene.h"
@@ -429,6 +430,18 @@ struct StudioState {
   }
   Bot bot;
 
+  // ---- Sprint 2: input recording / replay, gamepad, collider overlay
+  bool recording = false;
+  std::vector<InputState> recordFrames;  // inputs captured while recording
+  bool hasReplay = false;
+  std::vector<InputState> replayFrames;  // recorded or loaded input script
+  int replayFrame = 0;                   // next frame index to apply / current scrub position
+  bool useReplayInput = false;           // drive the simulation from replayFrames instead of manual/bot
+  bool showColliders = true;             // viewport wireframe overlay for Jolt colliders / triggers
+  InputState lastInput;
+  GamepadState pad;
+  bool prevPadStart = false;
+
   // ---- editor camera (orbit)
   float camYaw = 0.72f;
   float camPitch = 0.62f;
@@ -535,6 +548,12 @@ static bool openSceneFile(StudioState& st, const std::string& path, bool keepVie
     st.sceneMtime = fileMtime(path);
     st.playMode = 0;
     st.stepOnce = false;
+    st.recording = false;
+    st.recordFrames.clear();
+    st.hasReplay = false;
+    st.replayFrames.clear();
+    st.replayFrame = 0;
+    st.useReplayInput = false;
     st.ptHasReport = false;
     st.ptReport = Json();
     st.ptSummary.clear();
@@ -599,12 +618,29 @@ static const ImGuiWindowFlags kPanelFlags =
     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus;
 
+static void applyReplayToFrame(StudioState& st, int targetFrame) {
+  targetFrame = std::clamp(targetFrame, 0, (int)st.replayFrames.size());
+  st.game.load(st.sceneDef);
+  for (int i = 0; i < targetFrame; ++i) {
+    const InputState in = st.replayFrames[i];
+    st.lastInput = in;
+    st.game.step(in, kFixedDt);
+  }
+  st.replayFrame = targetFrame;
+  st.recording = false;
+  st.stepOnce = false;
+  st.playMode = 2;  // pause on the scrubbed frame (game camera)
+}
+
 static void togglePlayStop(StudioState& st) {
   if (st.playMode == 0) {
     st.game.load(st.sceneDef);
     st.playMode = 1;
     st.stepOnce = false;
-    if (st.controlIdx != 0) {
+    if (st.useReplayInput && st.hasReplay) {
+      st.replayFrame = 0;
+      logf(LogLevel::Info, "再生開始 (操作: リプレイ %d フレーム)", (int)st.replayFrames.size());
+    } else if (st.controlIdx != 0) {
       try {
         st.bot.init(st.controlName(), st.game.scene.seed);
         logf(LogLevel::Info, "再生開始 (操作: ボット %s)", st.controlName());
@@ -613,7 +649,7 @@ static void togglePlayStop(StudioState& st) {
         logf(LogLevel::Error, "ボット初期化に失敗: %s", e.what());
       }
     } else {
-      studioLog(LogLevel::Info, "再生開始 (操作: 手動 — ビューポート上で WASD / 矢印キー / Space)");
+      studioLog(LogLevel::Info, "再生開始 (操作: 手動 — ビューポート上で WASD / 矢印キー / Space / Q・E)");
     }
   } else {
     st.playMode = 0;
@@ -625,7 +661,9 @@ static void togglePlayStop(StudioState& st) {
 
 static void resetPlayback(StudioState& st) {
   st.game.load(st.sceneDef);
-  if (st.playMode == 1 && st.controlIdx != 0) {
+  st.replayFrame = 0;
+  if (st.recording) st.recordFrames.clear();
+  if (st.playMode == 1 && st.controlIdx != 0 && !(st.useReplayInput && st.hasReplay)) {
     try {
       st.bot.init(st.controlName(), st.game.scene.seed);
     } catch (...) {
@@ -705,7 +743,14 @@ static void drawToolbar(StudioState& st, float y, float width, float height) {
   // Pause / Resume
   ImGui::BeginDisabled(st.playMode == 0);
   if (ImGui::Button(st.playMode == 2 ? "▶ 再開" : "|| 一時停止", ImVec2(UI(102), 0))) {
-    st.playMode = (st.playMode == 2) ? 1 : 2;
+    if (st.playMode == 2) {
+      if (st.useReplayInput && st.hasReplay && st.replayFrame >= (int)st.replayFrames.size()) {
+        applyReplayToFrame(st, 0);  // replay finished: restart from the first frame
+      }
+      st.playMode = 1;
+    } else {
+      st.playMode = 2;
+    }
     studioLog(LogLevel::Info, st.playMode == 2 ? "一時停止" : "再開");
   }
   ImGui::EndDisabled();
@@ -763,6 +808,14 @@ static void drawStatusBar(StudioState& st, float y, float width, float height) {
   ImGui::TextColored(modeCol, "● %s", modeTxt);
   ImGui::SameLine(0, UI(18));
   ImGui::Text("フレーム %d  (%.2fs)", st.game.frame, st.game.time);
+  if (st.recording) {
+    ImGui::SameLine(0, UI(12));
+    ImGui::TextColored(kColBad, "● 録画中 (%d)", (int)st.recordFrames.size());
+  }
+  if (st.useReplayInput && st.hasReplay) {
+    ImGui::SameLine(0, UI(12));
+    ImGui::TextColored(kColAccent, "リプレイ %d / %d", st.replayFrame, (int)st.replayFrames.size());
+  }
   ImGui::SameLine(0, UI(18));
   ImGui::Text("収集 %d / %d", st.game.collected, st.game.totalOrbs);
   if (st.game.cleared) {
@@ -883,6 +936,84 @@ static void drawHierarchy(StudioState& st, const ImVec2& pos, const ImVec2& size
 // UI: Viewport (center)
 // ============================================================================
 
+// Projects collider / trigger / player wireframes with the active camera (same RH look-at + perspective as SceneGpu)
+// and draws them over the viewport image with ImGui's draw list. No GPU pipeline changes needed.
+static void drawColliderOverlay(StudioState& st, ImDrawList* dl, const CameraState& cam, const ImVec2& origin, float w,
+                                float h, float aspect) {
+  using namespace DirectX;
+  const XMMATRIX view = XMMatrixLookAtRH(XMVectorSet(cam.eye.x, cam.eye.y, cam.eye.z, 1.0f),
+                                         XMVectorSet(cam.target.x, cam.target.y, cam.target.z, 1.0f),
+                                         XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f));
+  const XMMATRIX proj = XMMatrixPerspectiveFovRH(XMConvertToRadians(cam.fovDeg), aspect, 0.1f, 250.0f);
+  const float thickness = std::max(1.0f, 1.4f * g_uiScale);
+  auto seg = [&](const Vec3& pa, const Vec3& pb, ImU32 col) {
+    const XMFLOAT3 fa{pa.x, pa.y, pa.z};
+    const XMFLOAT3 fb{pb.x, pb.y, pb.z};
+    XMFLOAT3 a{};
+    XMFLOAT3 b{};
+    XMStoreFloat3(&a, XMVector3TransformCoord(XMLoadFloat3(&fa), view));
+    XMStoreFloat3(&b, XMVector3TransformCoord(XMLoadFloat3(&fb), view));
+    const float kNear = -0.15f;
+    if (a.z > kNear && b.z > kNear) return;
+    if (a.z > kNear) {
+      const float t = (kNear - a.z) / (b.z - a.z);
+      a.x += (b.x - a.x) * t;
+      a.y += (b.y - a.y) * t;
+      a.z = kNear;
+    } else if (b.z > kNear) {
+      const float t = (kNear - b.z) / (a.z - b.z);
+      b.x += (a.x - b.x) * t;
+      b.y += (a.y - b.y) * t;
+      b.z = kNear;
+    }
+    auto toScreen = [&](const XMFLOAT3& v) {
+      XMFLOAT3 n{};
+      XMStoreFloat3(&n, XMVector3TransformCoord(XMLoadFloat3(&v), proj));
+      return ImVec2(origin.x + (n.x * 0.5f + 0.5f) * w, origin.y + (1.0f - (n.y * 0.5f + 0.5f)) * h);
+    };
+    dl->AddLine(toScreen(a), toScreen(b), col, thickness);
+  };
+  auto wireBox = [&](const Vec3& c, const Vec3& he, ImU32 col) {
+    Vec3 p[8];
+    for (int i = 0; i < 8; ++i) {
+      p[i] = Vec3(c.x + ((i & 1) ? he.x : -he.x), c.y + ((i & 2) ? he.y : -he.y), c.z + ((i & 4) ? he.z : -he.z));
+    }
+    static const int edges[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3},
+                                     {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+    for (const auto& e : edges) seg(p[e[0]], p[e[1]], col);
+  };
+  auto wireSphere = [&](const Vec3& c, float r, ImU32 col) {
+    constexpr int kSegs = 24;
+    constexpr float kTau = 6.2831853f;
+    for (int axis = 0; axis < 3; ++axis) {
+      Vec3 prev{};
+      for (int i = 0; i <= kSegs; ++i) {
+        const float t = kTau * static_cast<float>(i) / static_cast<float>(kSegs);
+        const float u = std::cos(t) * r;
+        const float v = std::sin(t) * r;
+        const Vec3 cur = axis == 0 ? Vec3(c.x, c.y + u, c.z + v)
+                        : axis == 1 ? Vec3(c.x + u, c.y, c.z + v)
+                                    : Vec3(c.x + u, c.y + v, c.z);
+        if (i > 0) seg(prev, cur, col);
+        prev = cur;
+      }
+    }
+  };
+  const ImU32 colSolid = IM_COL32(255, 196, 70, 230);    // static box (solid)
+  const ImU32 colDynamic = IM_COL32(80, 220, 255, 230);  // dynamic sphere rigid body
+  const ImU32 colTrigger = IM_COL32(235, 110, 255, 235); // trigger sphere
+  const ImU32 colPlayer = IM_COL32(110, 250, 150, 235);  // player character sphere
+  for (int i = 0; i < (int)st.game.entities.size(); ++i) {
+    const Entity& e = st.game.entities[i];
+    if (e.def.solid)
+      wireBox(e.pos, Vec3(e.def.scale.x * 0.5f, e.def.scale.y * 0.5f, e.def.scale.z * 0.5f), colSolid);
+    if (e.def.dynamic) wireSphere(e.pos, e.def.radius, colDynamic);
+    if (e.def.trigger) wireSphere(e.pos, e.def.triggerRadius, colTrigger);
+    if (i == st.game.playerIndex && !(st.playMode != 0 && st.game.scene.camera.mode == "firstPerson"))
+      wireSphere(e.pos, st.game.scene.player.radius, colPlayer);
+  }
+}
+
 static void drawViewport(StudioState& st, SceneGpu& sceneGpu, const ImVec2& pos, const ImVec2& size) {
   ImGui::SetNextWindowPos(pos);
   ImGui::SetNextWindowSize(size);
@@ -964,6 +1095,13 @@ static void drawViewport(StudioState& st, SceneGpu& sceneGpu, const ImVec2& pos,
     dl->AddRect(p0, p1, IM_COL32(255, 255, 255, 22), UI(3));
     dl->AddText(ImVec2(p0.x + UI(4), p0.y + UI(3)), IM_COL32(225, 232, 242, 255), ov);
   }
+  if (st.showColliders) {
+    const char* legend = "コライダー: 黄=固体箱  水=動的球  紫=トリガー  緑=プレイヤー";
+    const ImVec2 lts = ImGui::CalcTextSize(legend);
+    const ImVec2 lp0(imgScreen.x + pad, imgScreen.y + pad + UI(30));
+    dl->AddRectFilled(lp0, ImVec2(lp0.x + lts.x + UI(10), lp0.y + lts.y + UI(6)), IM_COL32(10, 12, 16, 165), UI(3));
+    dl->AddText(ImVec2(lp0.x + UI(5), lp0.y + UI(3)), IM_COL32(215, 222, 235, 255), legend);
+  }
   {
     const char* modeTxt = st.playMode == 0 ? "停止中" : (st.playMode == 1 ? "再生中" : "一時停止中");
     const ImU32 modeCol = st.playMode == 0 ? IM_COL32(200, 205, 215, 255)
@@ -991,6 +1129,18 @@ static void drawViewport(StudioState& st, SceneGpu& sceneGpu, const ImVec2& pos,
     const ImVec2 p0(imgScreen.x, imgScreen.y + h - ts.y - UI(14));
     dl->AddRectFilled(p0, ImVec2(imgScreen.x + w, imgScreen.y + h), IM_COL32(8, 10, 14, 170));
     dl->AddText(ImVec2(imgScreen.x + UI(10), p0.y + UI(6)), IM_COL32(215, 222, 235, 255), hint);
+  }
+  if (st.showColliders) {
+    CameraState cam;
+    if (st.playMode != 0) {
+      cam = st.game.camera;
+    } else {
+      cam.eye = vadd(st.camPivot, Vec3(std::cos(st.camPitch) * std::sin(st.camYaw), std::sin(st.camPitch),
+                                       std::cos(st.camPitch) * std::cos(st.camYaw)) * st.camDist);
+      cam.target = st.camPivot;
+      cam.fovDeg = 45.0f;
+    }
+    drawColliderOverlay(st, dl, cam, imgScreen, w, h, aspect);
   }
   ImGui::End();
 }
@@ -1085,12 +1235,15 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
         if (dyn && e.radius <= 0.0f) e.radius = 0.5f;
         changed = true;
       }
+      changed |= ImGui::Checkbox("固体コライダー (solid・立方体を箱として衝突)", &e.solid);
       if (e.dynamic) {
         changed |= ImGui::DragFloat("半径", &e.radius, 0.01f, 0.05f, 20.0f, "%.2f");
         changed |= ImGui::SliderFloat("反発係数", &e.restitution, 0.0f, 1.0f, "%.2f");
         changed |= ImGui::DragFloat("重力", &e.gravity, 0.1f, -60.0f, 0.0f, "%.2f");
         changed |= dragFloat3("初速", e.velocity, 0.05f, -50.0f, 50.0f);
       }
+      changed |= ImGui::Checkbox("トリガー体積 (trigger・プレイヤー進入で enter/exit イベント)", &e.trigger);
+      if (e.trigger) changed |= ImGui::DragFloat("トリガー半径", &e.triggerRadius, 0.05f, 0.1f, 30.0f, "%.2f");
     }
     if (ImGui::CollapsingHeader("コレクティブル (collectible)", ImGuiTreeNodeFlags_DefaultOpen)) {
       changed |= ImGui::Checkbox("集められる結晶にする", &e.collectible);
@@ -1125,12 +1278,36 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
   changed |= ImGui::DragFloat("アリーナ半径", &st.sceneDef.arenaHalf, 0.1f, 2.0f, 200.0f, "%.2f");
   changed |= ImGui::InputInt("シード", &st.sceneDef.seed);
 
-  if (ImGui::CollapsingHeader("カメラ設定")) {
-    changed |= ImGui::DragFloat("距離", &st.sceneDef.camera.distance, 0.1f, 1.0f, 80.0f, "%.2f");
-    changed |= ImGui::DragFloat("高さ", &st.sceneDef.camera.height, 0.1f, 0.5f, 80.0f, "%.2f");
-    changed |= ImGui::DragFloat("注視点 Y", &st.sceneDef.camera.lookY, 0.02f, -10.0f, 10.0f, "%.2f");
-    changed |= ImGui::DragFloat("注視点 Z", &st.sceneDef.camera.lookZ, 0.02f, -20.0f, 20.0f, "%.2f");
-    changed |= ImGui::SliderFloat("視野角 (FOV)", &st.sceneDef.camera.fovDeg, 20.0f, 110.0f, "%.1f");
+  if (ImGui::CollapsingHeader("カメラ設定", ImGuiTreeNodeFlags_DefaultOpen)) {
+    static const char* kCamModes[4] = {"follow (固定追従)", "thirdPerson (三人称)", "firstPerson (一人称)",
+                                       "orbit (周回)"};
+    static const char* kCamKeys[4] = {"follow", "thirdPerson", "firstPerson", "orbit"};
+    int camMode = 0;
+    for (int i = 0; i < 4; ++i) {
+      if (st.sceneDef.camera.mode == kCamKeys[i]) camMode = i;
+    }
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::Combo("##camMode", &camMode, kCamModes, 4)) {
+      st.sceneDef.camera.mode = kCamKeys[camMode];
+      changed = true;
+    }
+    ImGui::TextDisabled("カメラリグ (モード)");
+    CameraCfg& cam = st.sceneDef.camera;
+    changed |= ImGui::DragFloat("距離", &cam.distance, 0.1f, 1.0f, 80.0f, "%.2f");
+    changed |= ImGui::DragFloat("高さ", &cam.height, 0.1f, 0.5f, 80.0f, "%.2f");
+    changed |= ImGui::DragFloat("注視点 Y", &cam.lookY, 0.02f, -10.0f, 10.0f, "%.2f");
+    changed |= ImGui::DragFloat("注視点 Z", &cam.lookZ, 0.02f, -20.0f, 20.0f, "%.2f");
+    changed |= ImGui::SliderFloat("視野角 (FOV)", &cam.fovDeg, 20.0f, 110.0f, "%.1f");
+    if (cam.mode == "thirdPerson" || cam.mode == "firstPerson") {
+      changed |= ImGui::DragFloat("カメラ角度 (yaw)", &cam.yawDeg, 0.5f, -720.0f, 720.0f, "%.1f");
+      changed |= ImGui::DragFloat("カメラ仰角 (pitch)", &cam.pitchDeg, 0.5f, -60.0f, 80.0f, "%.1f");
+    }
+    if (cam.mode == "firstPerson") changed |= ImGui::DragFloat("目の高さ", &cam.eyeHeight, 0.02f, 0.1f, 3.0f, "%.2f");
+    if (cam.mode == "thirdPerson") changed |= ImGui::Checkbox("壁補正 (Jolt レイキャスト)", &cam.wallAvoid);
+    if (cam.mode == "orbit") changed |= ImGui::DragFloat("周回速度 (deg/s)", &cam.orbitSpeedDeg, 0.2f, -90.0f, 90.0f, "%.1f");
+    if (cam.mode == "thirdPerson" || cam.mode == "firstPerson") {
+      ImGui::TextDisabled("Q / E または右スティックでカメラ回転 (再生中)");
+    }
   }
   if (ImGui::CollapsingHeader("プレイヤー設定")) {
     changed |= ImGui::DragFloat("半径", &st.sceneDef.player.radius, 0.01f, 0.1f, 5.0f, "%.2f");
@@ -1544,6 +1721,9 @@ static void drawPlaytestTab(StudioState& st) {
                 rep.at("collectibles").at("total").i(0), rep.at("frames").i(0), rep.at("simSeconds").number(0.0));
     ImGui::Text("走行距離: %.1f    軌跡ハッシュ: %s", rep.at("distanceTraveled").number(0.0),
                 rep.at("metrics").at("stateHash").string("-").c_str());
+    const int nTrig = rep.has("triggerEvents") && rep.at("triggerEvents").isArray() ? (int)rep.at("triggerEvents").size() : 0;
+    const int nCont = rep.has("contactEvents") && rep.at("contactEvents").isArray() ? (int)rep.at("contactEvents").size() : 0;
+    ImGui::Text("トリガーイベント: %d 件    接触イベント: %d 件", nTrig, nCont);
     ImGui::TextDisabled("レポート: %s", st.ptReportPath.c_str());
   }
   ImGui::EndChild();
@@ -1588,6 +1768,160 @@ static void drawPlaytestTab(StudioState& st) {
       }
     }
     ImGui::EndChild();
+  }
+  ImGui::EndChild();
+}
+
+// ============================================================================
+// Bottom panel: Replay (input recording, playback, frame scrubbing, collider overlay)
+// ============================================================================
+
+static void drawReplayTab(StudioState& st) {
+  const std::string replayRel = "replays/studio_replay.json";
+  const std::string replayAbs = pathInRoot(replayRel);
+
+  ImGui::BeginChild("##rp_left", ImVec2(UI(470), 0), ImGuiChildFlags_Borders);
+  ImGui::TextColored(kColMuted, "入力の録画・リプレイ（決定論的・JSON スクリプト）");
+  if (!st.recording) {
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.62f, 0.20f, 0.20f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.74f, 0.25f, 0.25f, 1.0f));
+    if (ImGui::Button("● 録画開始", ImVec2(UI(140), UI(28)))) {
+      st.recordFrames.clear();
+      st.recording = true;
+      st.useReplayInput = false;
+      st.game.load(st.sceneDef);
+      st.playMode = 1;
+      st.stepOnce = false;
+      if (st.controlIdx != 0) {
+        try {
+          st.bot.init(st.controlName(), st.game.scene.seed);
+        } catch (...) {
+        }
+      }
+      studioLog(LogLevel::Info, "入力の録画を開始しました（手動またはボットで再生中）");
+    }
+    ImGui::PopStyleColor(2);
+  } else {
+    ImGui::PushStyleColor(ImGuiCol_Button, kColStop);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kColStopHover);
+    if (ImGui::Button("■ 録画停止して保存", ImVec2(UI(190), UI(28)))) {
+      st.recording = false;
+      st.replayFrames = st.recordFrames;
+      st.hasReplay = !st.replayFrames.empty();
+      st.replayFrame = (int)st.replayFrames.size();
+      if (st.hasReplay) {
+        try {
+          saveInputScript(replayAbs, st.sceneDef.name, st.replayFrames);
+          logf(LogLevel::Success, "入力スクリプトを保存しました: %s (%d フレーム)", replayRel.c_str(),
+               (int)st.replayFrames.size());
+          st.contentDirty = true;
+        } catch (const std::exception& e) {
+          logf(LogLevel::Error, "入力スクリプトの保存に失敗: %s", e.what());
+        }
+      }
+    }
+    ImGui::PopStyleColor(2);
+  }
+  ImGui::SameLine();
+  if (st.recording) ImGui::TextColored(kColBad, "● 録画中: %d フレーム", (int)st.recordFrames.size());
+  else ImGui::TextDisabled("保存先: %s", replayRel.c_str());
+
+  if (ImGui::Button("読込", ImVec2(UI(90), 0))) {
+    try {
+      InputScript sc = loadInputScript(replayAbs);
+      st.replayFrames = sc.frames;
+      st.hasReplay = !st.replayFrames.empty();
+      st.replayFrame = 0;
+      st.recording = false;
+      logf(LogLevel::Success, "入力スクリプトを読み込みました: %s (%d フレーム)", replayRel.c_str(),
+           (int)st.replayFrames.size());
+    } catch (const std::exception& e) {
+      logf(LogLevel::Error, "入力スクリプトを読み込めません: %s", e.what());
+    }
+  }
+  ImGui::SameLine();
+  ImGui::BeginDisabled(!st.hasReplay);
+  if (ImGui::Button("上書き保存", ImVec2(UI(110), 0))) {
+    try {
+      saveInputScript(replayAbs, st.sceneDef.name, st.replayFrames);
+      logf(LogLevel::Success, "入力スクリプトを保存しました: %s", replayRel.c_str());
+    } catch (const std::exception& e) {
+      logf(LogLevel::Error, "入力スクリプトの保存に失敗: %s", e.what());
+    }
+  }
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  bool replayToggle = st.useReplayInput;
+  if (ImGui::Checkbox("再生にリプレイ入力を使う", &replayToggle)) {
+    if (replayToggle && !st.hasReplay) {
+      studioLog(LogLevel::Warning, "リプレイがありません（録画するか読込してください）");
+    } else {
+      st.useReplayInput = replayToggle;
+      st.recording = false;
+      st.game.load(st.sceneDef);
+      st.replayFrame = 0;
+      st.playMode = 0;
+      st.stepOnce = false;
+      if (st.useReplayInput)
+        logf(LogLevel::Info, "リプレイ入力を有効にしました (%d フレーム) — 再生で再生します", (int)st.replayFrames.size());
+    }
+  }
+  ImGui::Separator();
+
+  // Timeline scrubber: drags re-simulate from frame 0 to the target frame with the recorded inputs.
+  ImGui::BeginDisabled(!st.hasReplay);
+  int frameSel = st.replayFrame;
+  ImGui::SetNextItemWidth(UI(-1));
+  ImGui::SliderInt("##replayFrame", &frameSel, 0, st.hasReplay ? (int)st.replayFrames.size() : 0);
+  if (ImGui::IsItemActive() && frameSel != st.replayFrame) applyReplayToFrame(st, frameSel);
+  ImGui::BeginDisabled(st.replayFrame <= 0);
+  if (ImGui::Button("|< 先頭", ImVec2(UI(74), 0))) applyReplayToFrame(st, 0);
+  ImGui::SameLine();
+  if (ImGui::Button("< 戻る", ImVec2(UI(70), 0))) applyReplayToFrame(st, st.replayFrame - 1);
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  ImGui::BeginDisabled(st.replayFrame >= (int)st.replayFrames.size());
+  if (ImGui::Button("進む >", ImVec2(UI(70), 0))) applyReplayToFrame(st, st.replayFrame + 1);
+  ImGui::SameLine();
+  if (ImGui::Button("最後 >|", ImVec2(UI(74), 0))) applyReplayToFrame(st, (int)st.replayFrames.size());
+  ImGui::EndDisabled();
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  ImGui::Text("フレーム %d / %d", st.replayFrame, (int)st.replayFrames.size());
+  ImGui::Separator();
+  ImGui::Checkbox("コライダーを表示 (ワイヤーフレーム)", &st.showColliders);
+  ImGui::SameLine();
+  ImGui::TextColored(kColMuted, "黄=固体箱  水=動的球  紫=トリガー  緑=プレイヤー");
+  ImGui::EndChild();
+
+  ImGui::SameLine();
+  ImGui::BeginChild("##rp_right", ImVec2(0, 0), ImGuiChildFlags_Borders);
+  ImGui::TextColored(kColMuted, "使い方");
+  ImGui::TextWrapped(
+      "1. 「録画開始」で再生が始まります（手動操作またはボット）。\n"
+      "2. 「録画停止して保存」で入力を replays/studio_replay.json に保存します。\n"
+      "3. 「再生にリプレイ入力を使う」を ON にして「再生」を押すと、同じ入力が同じ軌跡で再現されます。\n"
+      "4. スライダーや < > ボタンで任意のフレームまでシミュレーションを進めて確認できます（全フレームを再計算して一時停止）。");
+  ImGui::Separator();
+  ImGui::Text("最終入力: x=%.2f z=%.2f jump=%s lookX=%.2f lookY=%.2f", st.lastInput.x, st.lastInput.z,
+              st.lastInput.jump ? "true" : "false", st.lastInput.lookX, st.lastInput.lookY);
+  ImGui::Text("カメラ: %s (yaw %.0f / pitch %.0f 度)  接地: %s", st.sceneDef.camera.mode.c_str(),
+              st.game.cameraYaw() * 57.29578f, st.game.cameraPitch() * 57.29578f, st.game.playerGrounded ? "true" : "false");
+  ImGui::Text("ゲームパッド: %s", st.pad.connected ? "接続済み (左スティック移動 / 右スティックカメラ / A ジャンプ / Start リセット)"
+                                                 : "未接続");
+  ImGui::SeparatorText("実行時イベント");
+  ImGui::Text("トリガー: %d 件  接触: %d 件  収集: %d 件", (int)st.game.triggerEvents.size(),
+              (int)st.game.contactEvents.size(), (int)st.game.events.size());
+  int shownT = 0;
+  for (int i = (int)st.game.triggerEvents.size() - 1; i >= 0 && shownT < 5; --i, ++shownT) {
+    const TriggerEvent& ev = st.game.triggerEvents[i];
+    ImGui::TextDisabled("  [%d] trigger %s: %s", ev.frame, ev.entityId.c_str(), ev.phase.c_str());
+  }
+  int shownC = 0;
+  for (int i = (int)st.game.contactEvents.size() - 1; i >= 0 && shownC < 5; --i, ++shownC) {
+    const ContactEvent& ev = st.game.contactEvents[i];
+    ImGui::TextDisabled("  [%d] contact %s <-> %s: %s", ev.frame, ev.entityAId.c_str(), ev.entityBId.c_str(),
+                        ev.phase.c_str());
   }
   ImGui::EndChild();
 }
@@ -1695,6 +2029,10 @@ static void drawBottomPanel(StudioState& st, Dx12Host& dx, const ImVec2& pos, co
       drawPlaytestTab(st);
       ImGui::EndTabItem();
     }
+    if (ImGui::BeginTabItem("リプレイ")) {
+      drawReplayTab(st);
+      ImGui::EndTabItem();
+    }
     if (ImGui::BeginTabItem("コンソール")) {
       drawConsoleTab(st);
       ImGui::EndTabItem();
@@ -1751,9 +2089,13 @@ static void drawHelpModal(StudioState& st) {
 // Simulation stepping (human input or bot)
 // ============================================================================
 
-static void stepSimulation(StudioState& st, bool manualAllowed) {
+static void stepSimulation(StudioState& st, bool manualAllowed, bool recordFrame) {
   InputState in;
-  if (st.controlIdx == 0) {
+  if (st.useReplayInput && st.hasReplay) {
+    // Drive the simulation from the recorded script (bit-identical replay).
+    in = st.replayFrame < (int)st.replayFrames.size() ? st.replayFrames[st.replayFrame] : InputState{};
+    st.replayFrame++;
+  } else if (st.controlIdx == 0) {
     if (manualAllowed) {
       ImGuiIO& io = ImGui::GetIO();
       // Do not use io.WantCaptureKeyboard here: with keyboard navigation it is true whenever any ImGui
@@ -1765,6 +2107,8 @@ static void stepSimulation(StudioState& st, bool manualAllowed) {
         in.x = ((kd(ImGuiKey_D) || kd(ImGuiKey_RightArrow)) ? 1.0f : 0.0f) - ((kd(ImGuiKey_A) || kd(ImGuiKey_LeftArrow)) ? 1.0f : 0.0f);
         in.z = ((kd(ImGuiKey_S) || kd(ImGuiKey_DownArrow)) ? 1.0f : 0.0f) - ((kd(ImGuiKey_W) || kd(ImGuiKey_UpArrow)) ? 1.0f : 0.0f);
         in.jump = kd(ImGuiKey_Space);
+        in.lookX = (kd(ImGuiKey_E) ? 1.0f : 0.0f) - (kd(ImGuiKey_Q) ? 1.0f : 0.0f);
+        mergeGamepad(in, st.pad);
       }
     }
   } else {
@@ -1775,7 +2119,9 @@ static void stepSimulation(StudioState& st, bool manualAllowed) {
       }
     }
   }
+  st.lastInput = in;
   st.game.step(in, kFixedDt);
+  if (recordFrame && st.recording) st.recordFrames.push_back(in);
 }
 
 // ============================================================================
@@ -2094,6 +2440,12 @@ int main(int argc, char** argv) {
     // texture previews or release cached textures synchronously.
     dx.waitIdle();
     for (const std::string& assetMsg : sceneGpu.takeAssetMessages()) studioLog(LogLevel::Warning, assetMsg);
+    st.pad = pollGamepad();
+    if (st.pad.start && !st.prevPadStart && st.playMode != 0 && !st.recording &&
+        !(st.useReplayInput && st.hasReplay)) {
+      resetPlayback(st);  // gamepad Start = reset
+    }
+    st.prevPadStart = st.pad.start;
     ImGui_ImplDX12_NewFrame();
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
@@ -2102,10 +2454,15 @@ int main(int argc, char** argv) {
 
     // Advance the simulation after UI actions are processed.
     if (st.playMode == 1) {
-      stepSimulation(st, true);
+      stepSimulation(st, true, true);
+      if (st.useReplayInput && st.hasReplay && st.replayFrame >= (int)st.replayFrames.size()) {
+        st.playMode = 2;
+        st.stepOnce = false;
+        studioLog(LogLevel::Info, "リプレイを最後まで再生しました（一時停止）");
+      }
     } else if (st.playMode == 2 && st.stepOnce) {
       st.stepOnce = false;
-      stepSimulation(st, false);
+      stepSimulation(st, false, false);
     }
 
     ImGui::Render();

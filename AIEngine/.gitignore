@@ -1,6 +1,7 @@
 build/
 reports/
 shots/
+replays/
 out/
 *.pdb
 *.ilk

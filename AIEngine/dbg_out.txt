@@ -1,7 +1,0 @@
-[sim] scene="Collector Playground" bot=greedy maxFrames=3 (headless, deterministic 60Hz)
-[playtest] bot=greedy scene="Collector Playground" result=FAIL orbs=0/9 frames=3 (0.05s) distance=0.1 hash=24feff4c5b12e7a2
-  [check] FAIL  all_collectibles_collected: 0/9 collected, cleared=false
-  [check] PASS  player_in_bounds: max|x|=10.500 max|z|=9.500 limit=12.520
-  [check] PASS  player_above_ground: minY=0.500 required>=0.480
-  [check] PASS  no_nan_or_inf: all values finite
-  [check] PASS  not_stuck: longest slow streak 0.00s (limit 2.50s)
