@@ -20,7 +20,7 @@ TODO: タイトル・ジャンル・コンセプトを書く
 
 - 配置場所: [`AIEngine/`](AIEngine/)
 - 詳しい説明: [`AIEngine/README.md`](AIEngine/README.md)
-- AI に作業させるときは、まず [`AIEngine/AGENTS.md`](AIEngine/AGENTS.md) と [`AIEngine/llms.txt`](AIEngine/llms.txt) を読ませる
+- AI に作業させるときは、まず [`AGENTS.md`](AGENTS.md)、[`AIEngine/AGENTS.md`](AIEngine/AGENTS.md)、[`AIEngine/llms.txt`](AIEngine/llms.txt)、[`CODING_RULE.md`](CODING_RULE.md) を読ませる
 
 ### ビルドとテスト
 
@@ -45,6 +45,8 @@ AIEngine/              エンジン本体（CMake プロジェクト）
 ├─ AGENTS.md           AI 向けの作業規約
 └─ llms.txt            AI 向けの API / CLI リファレンス
 AGENTS.md              このリポジトリで AI に作業させるときの入口
+CODING_RULE.md         コーディング規約（命名・const・チームと AI の進め方）
+.editorconfig          文字コード（UTF-8・BOMなし）と改行（CRLF）を統一
 ```
 
 ゲーム固有のコード・アセットの置き場所（`Game/` を分けるか、`AIEngine/` 内に置くか）は、ゲーム内容が決まったら決める。
@@ -52,6 +54,7 @@ AGENTS.md              このリポジトリで AI に作業させるときの�
 ## 開発の進め方
 
 - `main` は常にビルドできる状態を保つ
+- コードを書くときは [`CODING_RULE.md`](CODING_RULE.md) に従う
 - 作業は `feature/<内容>` ブランチを切って、Pull Request でマージする
 - コミットメッセージは「何を・なぜ変えたか」が分かるように書く
 - ビルド成果物や大きな元アセット（FBX・動画など）はコミットしない（`.gitignore` 参照）

@@ -1,0 +1,16 @@
+# CODING_RULE.md の R-01（UTF-8・BOM なし）と R-02（CRLF）を強制する
+root = true
+
+[*]
+charset = utf-8
+end_of_line = crlf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.{bat,cmd}]
+end_of_line = crlf
+
+[*.md]
+trim_trailing_whitespace = false
