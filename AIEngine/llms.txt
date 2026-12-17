@@ -1,0 +1,86 @@
+# AIEngine — llms.txt (machine-oriented quick reference)
+# Native Windows 3D game engine built for AI-driven development (C++20, Direct3D 12, text-only data, no GUI editor).
+# Read AGENTS.md for the rules and invariants. This file is the API/CLI/format reference.
+
+## Build & test
+- Build:  tools\build.bat   -> build\bin\AIEngine.exe (shaders/ and scenes/ copied next to exe)
+- Test:   tools\playtest.bat  (expects: greedy PASS, deterministic stateHash, idle FAIL)
+- Toolchain: VS 18 Community MSVC 14.52 + CMake + Ninja + Windows SDK 10.0.26100 (all already installed)
+- Shaders are compiled at startup with D3DCompile from build\bin\shaders\basic.hlsl (copy edited shader there, no rebuild needed).
+
+## CLI (AIEngine.exe)
+General:  AIEngine.exe [command] [options]
+  command: play (default) | watch | sim | --help
+  --scene <file>        scene JSON. Default: scenes\collector.json resolved next to exe, then cwd.
+  --bot <name>          greedy | idle | wander (default: greedy). Not used by play.
+  --frames <n>          frame limit (default 3600 = 60s at 60Hz). Runs also stop 45 frames after clear.
+  --report <file>       write JSON playtest report
+  --log <file>          write JSONL state log
+  --log-every <n>       log interval in frames (default: 30)
+  --shots <dir>         watch only: save PNG screenshots (frame_00001.png ..., clear frame, final.png)
+  --shot-every <n>      periodic screenshot interval in frames for watch (default: 60; 0 = only key frames)
+play:   manual window. WASD/Arrows move, Space jump, R reset, Esc quit. No bot.
+watch:  visible window with bot playing; writes shots/report/log; ends on clear+45 or frame limit.
+sim:    headless, no window/GPU, deterministic; same options as watch except --shots is rejected.
+Exit codes: 0 = playtest passed (or play OK), 1 = playtest failed / runtime error, 2 = CLI usage error.
+
+## Playtest report JSON (--report)
+scene, sceneName, mode, bot, seed, result ("passed"|"failed"), passed (bool),
+frames, simSeconds, cleared (bool), clearedFrame (-1 if never), clearedTime,
+collectibles {collected, total},
+events [ {orb, frame, time} ... ],
+distanceTraveled,
+metrics {maxAbsX, maxAbsZ, minPlayerY, maxPlayerY, longestSlowStreakSeconds, finalPlayerPos [x,y,z], stateHash (16 hex chars)},
+thresholds {stuckAfterSeconds: 2.5, boundsEpsilon: 0.02, groundEpsilon: 0.02},
+checks [ {name, passed, detail} ... ],
+screenshots [paths...]  (watch only)
+Checks: all_collectibles_collected, player_in_bounds, player_above_ground, no_nan_or_inf, not_stuck.
+stateHash is a rolling FNV-1a over every step of (player pos, vel, yaw, collected, frame). Equal across identical runs.
+Player HUD text is not rendered yet (Phase 0 has no text rendering).
+
+## State log JSONL (--log), one line per sample
+{frame, time, player [x,y,z], vel [vx,vy,vz], collected, total, cleared, nearestOrb (id or ""), nearestDist (-1 if none), speed, input [x,z]}
+
+## Scene JSON schema (all keys optional unless marked)
+name (string), arenaHalf (number >= 2, default 13), seed (int, default 1)
+camera { distance (14.5), height (10.0), lookY (0.6), lookZ (-0.6), fovDeg (50) }
+player { radius (0.5), moveSpeed (7), accel (42), decel (34), jumpSpeed (6), gravity (-18) }
+render { clearColor [r,g,b], fogColor [r,g,b], ambient [r,g,b], sunDir [x,y,z] (direction TO the sun), fogDensity (0.012) }
+entities (array, required): each object:
+  id (string, unique; REQUIRED id "player" for the player-controlled entity)
+  mesh (required): "sphere" | "cube" | "plane" | "diamond" (unit primitives centered at origin; plane is 1x1 in XZ, y=0)
+  transform { pos [x,y,z] (player spawn = entity pos, y should equal player.radius), scale [sx,sy,sz] }
+  color [r,g,b], emissive [r,g,b], grid (bool: floor grid shader)
+  body { dynamic (true), radius, restitution (0.6), gravity (-20), velocity [x,y,z] }  -- dynamic sphere vs floor
+  collectible { radius (1.1) }                                                   -- pickup when XZ distance to player <= radius
+  motion { bobAmp (0), bobFreq (0), spin (0, rad/s around Y) }                   -- decorative
+Game rules (demo "Collector Playground"): collect every collectible; 9 orbs; player clamped to |x|,|z| <= arenaHalf - player.radius.
+Coordinates: +X right on screen, -Z away from camera, +Z toward camera. Y up. Camera follows player from (+Z, +Y).
+Scene file: scenes/collector.json
+
+## Source layout (src/)
+main.cpp        CLI parsing, play/watch/sim loops, log writer, report finalize, asset resolution
+game.h/.cpp     Game::load/reset/step(InputState, dt), Game::buildDrawList, nearestOrbIndex/Dist, events. NO GPU/Win32 deps.
+bot.h/.cpp      Bot (greedy/idle/wander, returns InputState only) + Playtest metrics/checks/JSON (toJson, summary)
+scene.h/.cpp    SceneDef/EntityDef structs + loadScene(path) with validating JSON parse
+json.h/.cpp     Json DOM: parse/parseFile, makeObject/makeArray/makeString/makeNumber/makeBool, set/push, at/has, number/f/i/boolean/string, dump(indent) (indent<0 compact)
+renderer.h/.cpp Renderer D3D12: init(hwnd,w,h,shaderPath), render(cam, renderCfg, DrawItems, shotPathOrNull), shutdown
+platform_win32  Window (create/pump/keyDown/hwnd/width/height), exeDirWide
+png.h/.cpp      writePngBgra(path, pixels, w, h, rowPitch, err) via WIC
+vecmath.h       Vec3 {x,y,z}, vlen, vlenXZ, clampf
+
+## Key engine facts
+- Simulation: fixed dt = 1/60 (kFixedDt), 60 Hz. Game::step order: player accel/clamp/jump/yaw -> dynamic spheres -> collectibles bob/collect -> clear check -> camera.
+- Human input and bots both produce InputState {x: -1..1 (+X/right), z: -1..1 (+Z/toward camera), jump}. Bot decide() must not mutate the Game.
+- Renderer: offscreen RT (B8G8R8A8_UNORM) -> CopyTextureRegion to swapchain backbuffer; shots copy offscreen RT -> readback buffer. Root constants: b0 frame (32 dwords: viewProj, camPos, sunDir+fogDensity, ambient, fogColor), b1 model (16), b2 color+gridFlag (4), b3 emissive (4). HLSL row-major matrices: mul(rowVector, M).
+- Facing yaw = atan2(vel.x, vel.z) (model +Z is forward); XMMatrixRotationY(yaw).
+- Do not add files named like standard headers under src/ (e.g. math.h, windows.h): the include path hides system headers.
+- Existing reports/logs/screenshots go to reports/ and shots/ (gitignored). Build output: build/bin/.
+
+## Adding things (recipes)
+- New scene: copy scenes/collector.json, keep an entity with "id": "player", add/remove entities, run `sim --scene <file> --report ...`.
+- New bot: add mode name in Bot::init + Bot::decide (input only, deterministic), update valid-name check and docs.
+- New component: add fields in EntityDef (scene.h) + parse in scene.cpp + runtime fields in Entity/Game + behavior in Game::step + optional render fields in DrawItem/buildDrawList.
+- New mesh: add enum value in MeshKind (scene.h), name in meshFromString, builder in renderer.cpp createMeshes (slot = enum value), raise bounds checks if slot count changes.
+- New check/metric: extend Playtest in bot.h/.cpp (afterStep, passed, toJson, summary) and update README + this file.
+- New CLI option: Options + parseArgs + usage text in main.cpp, then README + this file.

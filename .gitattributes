@@ -1,0 +1,15 @@
+# 改行コードを統一する（リポジトリ内は LF、Windows で取り出すと CRLF）
+* text=auto
+
+# バッチファイルは CRLF でないと誤動作することがあるので固定
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# バイナリ
+*.png binary
+*.jpg binary
+*.zip binary
+*.glb binary
+*.fbx binary
+*.wav binary
+*.ogg binary

@@ -1,0 +1,12 @@
+build/
+reports/
+shots/
+out/
+*.pdb
+*.ilk
+*.obj
+*.log
+.vs/
+.vscode/
+.cache/
+compile_commands.json

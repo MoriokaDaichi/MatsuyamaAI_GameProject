@@ -7,7 +7,7 @@
 | 名前 | GitHub | 担当 |
 | --- | --- | --- |
 | 森岡 大地 | [@MoriokaDaichi](https://github.com/MoriokaDaichi) | TODO |
-| TODO | TODO | TODO |
+| Reo Tachibana | [@Reo-spec](https://github.com/Reo-spec) | TODO |
 | TODO | TODO | TODO |
 
 ## ゲーム概要
@@ -16,18 +16,38 @@ TODO: タイトル・ジャンル・コンセプトを書く
 
 ## 使用エンジン
 
-チームメイトが開発中の独自エンジン（AIと開発しやすい構成）を使用予定。
+チームで開発している独自エンジン **AIEngine**（C++20 / Direct3D 12 / Windows ネイティブ、AI が開発・テストプレイしやすい構成）を使う。現在は Phase 0（簡易版）。
 
-- エンジンのリポジトリ / 配置場所: TODO
+- 配置場所: [`AIEngine/`](AIEngine/)
+- 詳しい説明: [`AIEngine/README.md`](AIEngine/README.md)
+- AI に作業させるときは、まず [`AIEngine/AGENTS.md`](AIEngine/AGENTS.md) と [`AIEngine/llms.txt`](AIEngine/llms.txt) を読ませる
+
+### ビルドとテスト
+
+必要なもの: Windows 10/11、Visual Studio 18 Community（C++ ワークロード。CMake・Ninja 同梱）
+
+```bat
+cd AIEngine
+tools\build.bat        :: ビルド → build\bin\AIEngine.exe
+tools\playtest.bat     :: 自動テスト（ボットのクリア・決定論性・異常系）
+build\bin\AIEngine.exe :: 手動プレイ（WASD 移動 / Space ジャンプ / R リセット / Esc 終了）
+```
 
 ## ディレクトリ構成
 
-エンジン構成が決まったら更新する。
+```
+AIEngine/              エンジン本体（CMake プロジェクト）
+├─ src/                C++ ソース
+├─ shaders/            HLSL シェーダ（起動時にコンパイル）
+├─ scenes/             シーン定義（JSON）
+├─ tools/              ビルド・テスト用バッチ
+├─ README.md           エンジンの説明
+├─ AGENTS.md           AI 向けの作業規約
+└─ llms.txt            AI 向けの API / CLI リファレンス
+AGENTS.md              このリポジトリで AI に作業させるときの入口
+```
 
-```
-Game/    ゲーム本体のコード・アセット
-Docs/    設計書・メモ
-```
+ゲーム固有のコード・アセットの置き場所（`Game/` を分けるか、`AIEngine/` 内に置くか）は、ゲーム内容が決まったら決める。
 
 ## 開発の進め方
 
