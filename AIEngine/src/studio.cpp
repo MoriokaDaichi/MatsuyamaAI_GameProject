@@ -16,6 +16,7 @@
 #include <wrl/client.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
+#include <wincodec.h>
 
 #include "imgui.h"
 #include "imgui_impl_win32.h"
@@ -396,6 +397,18 @@ struct FileEntry {
   uint64_t size = 0;
 };
 
+// GPU texture loaded from a PNG file for the Studio content preview (cached per path + mtime).
+struct CachedTexture {
+  std::string path;
+  uint64_t mtime = 0;
+  int width = 0;
+  int height = 0;
+  ImTextureID texId = 0;
+  D3D12_CPU_DESCRIPTOR_HANDLE srvCpu{};
+  D3D12_GPU_DESCRIPTOR_HANDLE srvGpu{};
+  Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+};
+
 struct StudioState {
   // ---- scene / simulation
   std::string scenePath;   // absolute path of the open scene
@@ -435,6 +448,7 @@ struct StudioState {
   std::vector<FileEntry> contentFiles;
   std::string previewText;
   uint64_t previewMtime = 0;
+  std::vector<CachedTexture> textures;  // PNG previews (see loadTextureCached)
 
   // ---- playtest hub
   int ptBotIdx = 0;
@@ -1123,6 +1137,187 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
 }
 
 // ============================================================================
+// PNG image textures for the content preview (WIC decode -> D3D12 texture -> ImGui texture ID)
+// ============================================================================
+
+static bool hasExtensionNoCase(const std::string& name, const std::string& ext) {
+  if (name.size() < ext.size()) return false;
+  const size_t off = name.size() - ext.size();
+  for (size_t i = 0; i < ext.size(); ++i) {
+    const unsigned char a = static_cast<unsigned char>(name[off + i]);
+    const unsigned char b = static_cast<unsigned char>(ext[i]);
+    if (std::tolower(a) != std::tolower(b)) return false;
+  }
+  return true;
+}
+
+static void freeAllTextures(StudioState& st, Dx12Host& dx) {
+  for (CachedTexture& t : st.textures) {
+    if (t.srvCpu.ptr != 0) dx.srvAlloc.free(t.srvCpu, t.srvGpu);
+    t.resource.Reset();
+  }
+  st.textures.clear();
+}
+
+static bool decodeImageToBgra(const std::string& path, std::vector<uint8_t>& outPixels, int& outW, int& outH,
+                              std::string& err) {
+  ComPtr<IWICImagingFactory> factory;
+  HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory.GetAddressOf()));
+  if (FAILED(hr)) { err = "WIC factory"; return false; }
+  ComPtr<IWICBitmapDecoder> decoder;
+  hr = factory->CreateDecoderFromFilename(toWide(path).c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad,
+                                          decoder.GetAddressOf());
+  if (FAILED(hr)) { err = "image open"; return false; }
+  ComPtr<IWICBitmapFrameDecode> frame;
+  hr = decoder->GetFrame(0, frame.GetAddressOf());
+  if (FAILED(hr)) { err = "image frame"; return false; }
+  UINT w = 0, h = 0;
+  frame->GetSize(&w, &h);
+  if (w == 0 || h == 0 || w > 4096 || h > 4096) { err = "unsupported image size"; return false; }
+  ComPtr<IWICFormatConverter> conv;
+  hr = factory->CreateFormatConverter(conv.GetAddressOf());
+  if (FAILED(hr)) { err = "WIC converter"; return false; }
+  hr = conv->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0,
+                        WICBitmapPaletteTypeCustom);
+  if (FAILED(hr)) { err = "WIC convert"; return false; }
+  const UINT stride = w * 4u;
+  outPixels.resize(static_cast<size_t>(stride) * static_cast<size_t>(h));
+  hr = conv->CopyPixels(nullptr, stride, static_cast<UINT>(outPixels.size()), outPixels.data());
+  if (FAILED(hr)) { err = "WIC copy pixels"; return false; }
+  outW = static_cast<int>(w);
+  outH = static_cast<int>(h);
+  return true;
+}
+
+// Loads a PNG as a BGRA8 texture and returns its ImGui texture ID (0 on failure).
+// Safe to call while building the UI: the GPU is idle at the start of each Studio frame and this function
+// performs its upload synchronously on the shared command list before the frame is recorded.
+static ImTextureID loadTextureCached(StudioState& st, Dx12Host& dx, const std::string& path, int& outW, int& outH) {
+  const uint64_t m = fileMtime(path);
+  for (const CachedTexture& t : st.textures) {
+    if (t.path == path && t.mtime == m) {
+      outW = t.width;
+      outH = t.height;
+      return t.texId;
+    }
+  }
+  if (st.textures.size() >= 16) freeAllTextures(st, dx);
+
+  std::vector<uint8_t> pixels;
+  int w = 0, h = 0;
+  std::string err;
+  if (!decodeImageToBgra(path, pixels, w, h, err)) {
+    logf(LogLevel::Warning, "画像を読み込めません (%s): %s", err.c_str(), relToRoot(path).c_str());
+    return 0;
+  }
+
+  dx.waitIdle();
+  const UINT rowPitch = (static_cast<UINT>(w) * 4u + 255u) & ~255u;
+  const UINT64 uploadSize = static_cast<UINT64>(rowPitch) * static_cast<UINT64>(h);
+
+  D3D12_HEAP_PROPERTIES uploadProps{};
+  uploadProps.Type = D3D12_HEAP_TYPE_UPLOAD;
+  D3D12_RESOURCE_DESC bufDesc{};
+  bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+  bufDesc.Width = uploadSize;
+  bufDesc.Height = 1;
+  bufDesc.DepthOrArraySize = 1;
+  bufDesc.MipLevels = 1;
+  bufDesc.Format = DXGI_FORMAT_UNKNOWN;
+  bufDesc.SampleDesc.Count = 1;
+  bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+  ComPtr<ID3D12Resource> upload;
+  if (FAILED(dx.device->CreateCommittedResource(&uploadProps, D3D12_HEAP_FLAG_NONE, &bufDesc,
+                                                 D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                                                 IID_PPV_ARGS(upload.GetAddressOf())))) {
+    logf(LogLevel::Warning, "画像アップロードバッファの作成に失敗: %s", relToRoot(path).c_str());
+    return 0;
+  }
+  uint8_t* dst = nullptr;
+  D3D12_RANGE noRead{0, 0};
+  if (FAILED(upload->Map(0, &noRead, reinterpret_cast<void**>(&dst)))) return 0;
+  for (int y = 0; y < h; ++y) {
+    std::memcpy(dst + static_cast<size_t>(y) * rowPitch, pixels.data() + static_cast<size_t>(y) * w * 4,
+                static_cast<size_t>(w) * 4);
+  }
+  upload->Unmap(0, nullptr);
+
+  D3D12_HEAP_PROPERTIES defaultProps{};
+  defaultProps.Type = D3D12_HEAP_TYPE_DEFAULT;
+  D3D12_RESOURCE_DESC texDesc{};
+  texDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+  texDesc.Width = static_cast<UINT64>(w);
+  texDesc.Height = static_cast<UINT>(h);
+  texDesc.DepthOrArraySize = 1;
+  texDesc.MipLevels = 1;
+  texDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  texDesc.SampleDesc.Count = 1;
+  texDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+  ComPtr<ID3D12Resource> tex;
+  if (FAILED(dx.device->CreateCommittedResource(&defaultProps, D3D12_HEAP_FLAG_NONE, &texDesc,
+                                                 D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                 IID_PPV_ARGS(tex.GetAddressOf())))) {
+    logf(LogLevel::Warning, "テクスチャ作成に失敗: %s", relToRoot(path).c_str());
+    return 0;
+  }
+
+  if (FAILED(dx.alloc->Reset()) || FAILED(dx.cmd->Reset(dx.alloc.Get(), nullptr))) return 0;
+  D3D12_TEXTURE_COPY_LOCATION srcLoc{};
+  srcLoc.pResource = upload.Get();
+  srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+  srcLoc.PlacedFootprint.Offset = 0;
+  srcLoc.PlacedFootprint.Footprint.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  srcLoc.PlacedFootprint.Footprint.Width = static_cast<UINT>(w);
+  srcLoc.PlacedFootprint.Footprint.Height = static_cast<UINT>(h);
+  srcLoc.PlacedFootprint.Footprint.Depth = 1;
+  srcLoc.PlacedFootprint.Footprint.RowPitch = rowPitch;
+  D3D12_TEXTURE_COPY_LOCATION dstLoc{};
+  dstLoc.pResource = tex.Get();
+  dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+  dstLoc.SubresourceIndex = 0;
+  dx.cmd->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
+  D3D12_RESOURCE_BARRIER barrier{};
+  barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+  barrier.Transition.pResource = tex.Get();
+  barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+  barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+  barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+  dx.cmd->ResourceBarrier(1, &barrier);
+  if (FAILED(dx.cmd->Close())) return 0;
+  ID3D12CommandList* lists[] = {dx.cmd.Get()};
+  dx.queue->ExecuteCommandLists(1, lists);
+  const UINT64 sig = ++dx.fenceValue;
+  if (FAILED(dx.queue->Signal(dx.fence.Get(), sig))) return 0;
+  dx.lastSignaled = sig;
+  dx.waitValue(sig);
+
+  D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
+  D3D12_GPU_DESCRIPTOR_HANDLE gpu{};
+  dx.srvAlloc.alloc(&cpu, &gpu);
+  if (cpu.ptr == 0) return 0;
+  D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+  srv.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+  srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+  srv.Texture2D.MipLevels = 1;
+  dx.device->CreateShaderResourceView(tex.Get(), &srv, cpu);
+
+  CachedTexture ct;
+  ct.path = path;
+  ct.mtime = m;
+  ct.width = w;
+  ct.height = h;
+  ct.srvCpu = cpu;
+  ct.srvGpu = gpu;
+  ct.texId = static_cast<ImTextureID>(gpu.ptr);
+  ct.resource = tex;
+  st.textures.push_back(ct);
+  outW = w;
+  outH = h;
+  return ct.texId;
+}
+
+// ============================================================================
 // Bottom panel: Content browser
 // ============================================================================
 
@@ -1169,7 +1364,7 @@ static std::string readPreview(const std::string& path, size_t maxLines) {
   return out;
 }
 
-static void drawContentTab(StudioState& st) {
+static void drawContentTab(StudioState& st, Dx12Host& dx) {
   static const char* kCats[4] = {"シーン", "シェーダー", "スクリーンショット", "レポート"};
   static const char* kDirs[4] = {"scenes", "shaders", "shots", "reports"};
 
@@ -1190,8 +1385,9 @@ static void drawContentTab(StudioState& st) {
 
   ImGui::SameLine();
   ImGui::BeginChild("##content_right", ImVec2(UI(430), 0), ImGuiChildFlags_Borders);
-  if (st.contentDirty || st.contentSel < 0) {
-    if (st.contentDirty) refreshContentFiles(st);
+  if (st.contentDirty) {
+    freeAllTextures(st, dx);
+    refreshContentFiles(st);
   }
   if (st.contentFiles.empty()) {
     ImGui::TextDisabled("ファイルがありません");
@@ -1210,7 +1406,9 @@ static void drawContentTab(StudioState& st) {
           const std::string& name = st.contentFiles[i].rel;
           const bool isText = std::any_of(std::begin(textExts), std::end(textExts),
                                           [&](const char* ext) { return name.size() >= strlen(ext) && name.substr(name.size() - strlen(ext)) == ext; });
-          if (isText && name.rfind(".jsonl") == std::string::npos) {
+          if (hasExtensionNoCase(name, ".png")) {
+            st.previewText.clear();
+          } else if (isText && name.rfind(".jsonl") == std::string::npos) {
             st.previewText = readPreview(st.contentFiles[i].full, 40);
           } else {
             st.previewText = "(" + humanSize(st.contentFiles[i].size) + " のファイルです — プレビュー非対応)";
@@ -1241,9 +1439,29 @@ static void drawContentTab(StudioState& st) {
       ImGui::TextDisabled("(未保存の変更は破棄されます)");
     }
     ImGui::Separator();
-    ImGui::BeginChild("##preview_text", ImVec2(0, 0), ImGuiChildFlags_None);
-    ImGui::TextUnformatted(st.previewText.c_str());
-    ImGui::EndChild();
+    const bool isPng = hasExtensionNoCase(st.contentFiles[st.contentSel].rel, ".png");
+    if (isPng) {
+      // Image preview (PNG): decoded with WIC and uploaded as a D3D12 texture on first use.
+      int iw = 0, ih = 0;
+      const ImTextureID tid = loadTextureCached(st, dx, st.contentFiles[st.contentSel].full, iw, ih);
+      if (tid != 0 && iw > 0 && ih > 0) {
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        float scale = std::min(avail.x / static_cast<float>(iw), (avail.y - UI(22)) / static_cast<float>(ih));
+        scale = std::max(scale, 0.05f);
+        scale = std::min(scale, 1.0f);
+        const ImVec2 drawSize(static_cast<float>(iw) * scale, static_cast<float>(ih) * scale);
+        ImGui::TextDisabled("%d x %d  (%.0f%%)  %s", iw, ih, scale * 100.0f, st.contentFiles[st.contentSel].rel.c_str());
+        const ImVec2 cur = ImGui::GetCursorPos();
+        ImGui::SetCursorPos(ImVec2(cur.x + std::max(0.0f, (avail.x - drawSize.x) * 0.5f), cur.y));
+        ImGui::Image(ImTextureRef(tid), drawSize);
+      } else {
+        ImGui::TextDisabled("画像をプレビューできませんでした");
+      }
+    } else {
+      ImGui::BeginChild("##preview_text", ImVec2(0, 0), ImGuiChildFlags_None);
+      ImGui::TextUnformatted(st.previewText.c_str());
+      ImGui::EndChild();
+    }
   } else {
     ImGui::TextDisabled("ファイルを選択するとプレビューを表示します");
   }
@@ -1440,7 +1658,7 @@ static void drawNotesTab(StudioState& st) {
 // Bottom panel container
 // ============================================================================
 
-static void drawBottomPanel(StudioState& st, const ImVec2& pos, const ImVec2& size) {
+static void drawBottomPanel(StudioState& st, Dx12Host& dx, const ImVec2& pos, const ImVec2& size) {
   ImGui::SetNextWindowPos(pos);
   ImGui::SetNextWindowSize(size);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(UI(4), UI(2)));
@@ -1450,7 +1668,7 @@ static void drawBottomPanel(StudioState& st, const ImVec2& pos, const ImVec2& si
   ImGui::PopStyleVar();
   if (ImGui::BeginTabBar("##bottomTabs", ImGuiTabBarFlags_None)) {
     if (ImGui::BeginTabItem("コンテンツ")) {
-      drawContentTab(st);
+      drawContentTab(st, dx);
       ImGui::EndTabItem();
     }
     if (ImGui::BeginTabItem("プレイテスト")) {
@@ -1563,7 +1781,7 @@ static void updateWindowTitle(StudioState& st, HWND hwnd) {
   }
 }
 
-static void drawStudioUI(StudioState& st, SceneGpu& sceneGpu, HWND hwnd) {
+static void drawStudioUI(StudioState& st, Dx12Host& dx, SceneGpu& sceneGpu, HWND hwnd) {
   ImGuiIO& io = ImGui::GetIO();
   const float W = io.DisplaySize.x;
   const float H = io.DisplaySize.y;
@@ -1591,7 +1809,7 @@ static void drawStudioUI(StudioState& st, SceneGpu& sceneGpu, HWND hwnd) {
   drawHierarchy(st, ImVec2(0, topY), ImVec2(leftW, bodyH));
   drawViewport(st, sceneGpu, ImVec2(centerX, topY), ImVec2(centerW, bodyH));
   drawInspector(st, ImVec2(W - rightW, topY), ImVec2(rightW, bodyH));
-  drawBottomPanel(st, ImVec2(0, bottomY), ImVec2(W, bottomH));
+  drawBottomPanel(st, dx, ImVec2(0, bottomY), ImVec2(W, bottomH));
   drawStatusBar(st, H - statusH, W, statusH);
   drawHelpModal(st);
 
@@ -1646,12 +1864,18 @@ int main(int argc, char** argv) {
       clampf(ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY)), 1.0f, 2.0f);
   g_uiScale = dpiScale;
 
+  // Fit the initial window inside the primary monitor's work area (DPI-aware physical pixels) so the
+  // title bar and bottom panels are always visible on 1152p laptops as well as larger displays.
   RECT work{0, 0, 1920, 1080};
-  SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+  {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi)) work = mi.rcWork;
+  }
   const int workW = work.right - work.left;
   const int workH = work.bottom - work.top;
-  int clientW = std::min((int)UI(1600.0f), workW - (int)UI(90.0f));
-  int clientH = std::min((int)UI(900.0f), workH - (int)UI(100.0f));
+  int clientW = std::min(static_cast<int>(UI(1600.0f)), workW - static_cast<int>(UI(70.0f)));
+  int clientH = std::min(static_cast<int>(UI(900.0f)), workH - static_cast<int>(UI(110.0f)));
   clientW = std::max(clientW, 980);
   clientH = std::max(clientH, 640);
 
@@ -1841,11 +2065,14 @@ int main(int argc, char** argv) {
       break;
     }
 
+    // Make sure the previous frame has finished on the GPU before building the UI: UI code may upload
+    // texture previews or release cached textures synchronously.
+    dx.waitIdle();
     ImGui_ImplDX12_NewFrame();
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
 
-    drawStudioUI(st, sceneGpu, hwnd);
+    drawStudioUI(st, dx, sceneGpu, hwnd);
 
     // Advance the simulation after UI actions are processed.
     if (st.playMode == 1) {

@@ -202,6 +202,7 @@ void SceneGpu::shutdown() {
     m.count = 0;
   }
   pso_.Reset();
+  skyPso_.Reset();
   rootSig_.Reset();
   depth_.Reset();
   offscreen_.Reset();
@@ -358,6 +359,19 @@ void SceneGpu::init(ID3D12Device* device, int width, int height, const std::stri
     pd.SampleDesc.Count = 1;
     pd.NodeMask = 0;
     check(device_->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(pso_.GetAddressOf())), "SceneGpu CreateGraphicsPipelineState");
+
+    // Sky pass: fullscreen triangle generated from SV_VertexID, depth test/write disabled, no vertex input.
+    ComPtr<ID3DBlob> skyVs = compileShader(src, shaderPath, "SkyVSMain", "vs_5_0");
+    ComPtr<ID3DBlob> skyPs = compileShader(src, shaderPath, "SkyPSMain", "ps_5_0");
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC sd = pd;
+    sd.VS = {skyVs->GetBufferPointer(), skyVs->GetBufferSize()};
+    sd.PS = {skyPs->GetBufferPointer(), skyPs->GetBufferSize()};
+    sd.InputLayout = {nullptr, 0};
+    sd.DepthStencilState.DepthEnable = FALSE;
+    sd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    sd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    check(device_->CreateGraphicsPipelineState(&sd, IID_PPV_ARGS(skyPso_.GetAddressOf())),
+          "SceneGpu CreateGraphicsPipelineState (sky)");
   }
 
   createMeshes();
@@ -388,7 +402,6 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   cmd->RSSetViewports(1, &vp);
   cmd->RSSetScissorRects(1, &sc);
   cmd->SetGraphicsRootSignature(rootSig_.Get());
-  cmd->SetPipelineState(pso_.Get());
   cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
   const XMMATRIX view = XMMatrixLookAtRH(XMVectorSet(cam.eye.x, cam.eye.y, cam.eye.z, 1.0f),
@@ -422,6 +435,17 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   fc[31] = 1.0f;
   cmd->SetGraphicsRoot32BitConstants(0, 32, fc, 0);
 
+  // Sky pass first (depth disabled). The inverse view-projection reuses the model-matrix root slot (b1).
+  {
+    const XMMATRIX invVp = XMMatrixInverse(nullptr, vpM);
+    XMFLOAT4X4 invVpF;
+    XMStoreFloat4x4(&invVpF, invVp);
+    cmd->SetPipelineState(skyPso_.Get());
+    cmd->SetGraphicsRoot32BitConstants(1, 16, &invVpF.m[0][0], 0);
+    cmd->DrawInstanced(3, 1, 0, 0);
+  }
+
+  cmd->SetPipelineState(pso_.Get());
   for (const DrawItem& it : items) {
     if ((int)it.mesh < 0 || (int)it.mesh >= 4) continue;
     const XMMATRIX model = XMMatrixScaling(it.scale.x, it.scale.y, it.scale.z) * XMMatrixRotationY(it.yaw) *

@@ -52,6 +52,9 @@ tools\studio.bat                    :: Studio をリポジトリルートから�
 - **JSON**: オブジェクトは挿入順を保持する `std::vector<std::pair<std::string, Json>>`（旧 `std::map` ではない）。数値は `%.9g`。`json.cpp` のパーサは UTF-8 BOM を許容する（PowerShell 等が付けるため）。
 - **プレイテストハブ**: `runHeadlessPlaytest()` を呼び、`reports/studio_playtest.json` に保存する。`sim` と同じ計算・同じ `stateHash` になる。
 
+- **レンダリング（Sprint 1〜）**: `basic.hlsl` はリニアライティング → フィルミックトーンマップ → ガンマの順。素材色・ambient・fog は sRGB としてリニア化し、ライト（ambient/sun）もリニア前提のため `kExposure = 1.0`。`emissive` は sRGB 風の表示色を `saturate` してリニア化 × `kEmissiveGain (1.15)`、床グリッドは床シェーダー内で加算。空パス `SkyVSMain/SkyPSMain` は深度無効のフルスクリーン三角形で、`gModel`（b1）に `inverse(view * proj)` を入れて本描画前に 1 回だけ `DrawInstanced(3)`。空の地平線色は `fogColor` から導出し、地平線でフォグ色と一致する。
+- **Studio の PNG プレビュー**: `loadTextureCached()` が WIC で BGRA にデコード → アップロードバッファ経由で D3D12 テクスチャ化 → `dx.srvAlloc` から SRV を 1 個予約して `ImTextureID` として返す。GPU が空いている必要があるので、Studio のフレーム冒頭で `dx.waitIdle()` を呼んでから UI を構築する（この waitIdle を消さないこと）。コンテンツ再読込時は `freeAllTextures()` で SRV を返却する。キャッシュは 16 枚を超えると全解放。
+- **Studio のウィンドウサイズ**: プライマリモニタの作業領域（`GetMonitorInfoW` の物理ピクセル）に収まるようクライアントサイズをクランプする。2018x1172 のウィンドウが 2560x1440（125% 表示）の画面に収まる前提でレイアウトを確認している。
 ## 実装の流れ（推奨）
 1. 変更内容をコンポーネント/データ/CLI/Studio のどこに置くか決める（ゲーム固有のルールは `game.cpp` と `scenes/*.json` に閉じ込める）。
 2. 実装 → `tools\build.bat` → `sim` で合格と `stateHash` 確認 → `watch --shots` または Studio の PrintWindow キャプチャで画像確認。

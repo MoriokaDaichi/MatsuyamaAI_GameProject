@@ -41,7 +41,7 @@ Layout (fixed panels, dark theme, DPI scaled via UI(v)=v*dpiScale):
   right: インスペクター (selected entity: mesh combo, transform pos/scale DragFloat3, base color, emissive (HDR), grid checkbox, body physics fields, collectible checkbox+radius, motion bobAmp/bobFreq/spin; runtime read-only state while playing; then シーン設定: scene name, arenaHalf, seed, camera, player, render)
           Any edit -> applySceneEdit() = game.load(sceneDef) (+ bot re-init if playing) -> dirty = true (not saved until Save/Ctrl+S)
   bottom tabs:
-    コンテンツ: categories scenes/shaders/shots/reports (recursive depth<=2), file table with sizes, text preview (40 lines) for .json/.jsonl/.hlsl/.md/.txt; scene files have "このシーンを開く" button (discards unsaved edits)
+    コンテンツ: categories scenes/shaders/shots/reports (recursive depth<=2), file table with sizes, text preview (40 lines) for .json/.jsonl/.hlsl/.md/.txt, PNG image preview (WIC decode -> D3D12 texture via loadTextureCached, cached up to 16, scaled to fit); scene files have "このシーンを開く" button (discards unsaved edits)
     プレイテスト: bot combo (greedy/idle/wander), max frames (default 3600), [▶ 自動プレイを実行] -> runHeadlessPlaytest(sceneDef, bot, frames, relScenePath, "sim"), saves reports/studio_playtest.json, shows PASS/FAIL, collected/frames/seconds/distance/stateHash, checks list, collect events table
     コンソール: ring buffer (600 lines) with [INFO]/[ OK ]/[WARN]/[ERR ] colors, clear button, auto-scroll
     AIメモ: multiline note + optional attach to selected entity -> appends to ai_notes.json at project root {"notes":[{id,created,scene,entity,text}]} ; list shows saved notes newest first
@@ -111,6 +111,8 @@ vecmath.h       Vec3 {x,y,z}, vlen, vlenXZ, clampf
 - Simulation: fixed dt = 1/60 (kFixedDt), 60 Hz. Game::step order: player accel/clamp/jump/yaw -> dynamic spheres -> collectibles bob/collect -> clear check -> camera.
 - Human input (runtime & Studio) and bots both produce InputState {x: -1..1 (+X/right), z: -1..1 (+Z/toward camera), jump}. Bot decide() must not mutate the Game.
 - SceneGpu: offscreen RT (B8G8R8A8_UNORM, 1280x720) + depth D24_UNORM_S8_UINT; root constants: b0 frame (32 dwords: viewProj, camPos, sunDir+fogDensity, ambient, fogColor), b1 model (16), b2 color+gridFlag (4), b3 emissive (4). HLSL row-major matrices: mul(rowVector, M).
+- Shader (basic.hlsl): linear lighting -> filmic toneMap -> gamma (kExposure=1.0; material/ambient/fog colors are sRGB-linearized, emissive = toLinear(saturate(rgb))*kEmissiveGain). Sky pass SkyVSMain/SkyPSMain (depth disabled, fullscreen 3-vertex triangle) runs first and receives inverse(viewProj) in b1/gModel; horizon = linearized fogColor, zenith gradient + hashed stars + sun glow.
+- Studio frame order: dx.waitIdle() BEFORE ImGui NewFrame (UI code may upload/free preview textures synchronously) -> UI build -> sim step -> ImGui::Render -> waitIdle -> cmd Reset -> SceneGpu::record -> ImGui render to backbuffer -> Present. Window is clamped to the primary monitor work area.
 - Facing yaw = atan2(vel.x, vel.z) (model +Z is forward); XMMatrixRotationY(yaw).
 - Do not add files named like standard headers under src/ (e.g. math.h, windows.h): the include path hides system headers.
 - Existing reports/logs/screenshots go to reports/ and shots/ (gitignored). Build output: build/bin/. docs/studio.png is the committed Studio screenshot.

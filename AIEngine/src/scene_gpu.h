@@ -51,6 +51,7 @@ private:
   Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> dsvHeap_;
   Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSig_;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_;
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> skyPso_;
   MeshGPU meshes_[4];
   D3D12_RESOURCE_STATES state_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   bool initialized_ = false;
