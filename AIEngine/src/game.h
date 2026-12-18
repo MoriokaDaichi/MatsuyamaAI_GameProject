@@ -1,4 +1,5 @@
 #pragma once
+#include "json.h"
 #include "physics.h"
 #include "scene.h"
 
@@ -115,6 +116,10 @@ struct Game {
   float cameraYaw() const { return camYawRad_; }
   float cameraPitch() const { return camPitchRad_; }
   HudContext hudContext() const;
+
+  // Save / restore the full deterministic simulation state (player, collected orbs, trigger state, dynamic bodies).
+  Json saveStateJson() const;
+  bool loadStateJson(const Json& j, std::string* errOut = nullptr);
   int nearestOrbIndex() const;   // -1 if none active
   float nearestOrbDist() const;  // horizontal distance, 1e9 when none active
 

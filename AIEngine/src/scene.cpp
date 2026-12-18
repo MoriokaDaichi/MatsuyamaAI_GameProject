@@ -60,6 +60,11 @@ void saveScene(const SceneDef& s, const std::string& path) {
   r.set("name", Json::makeString(s.name));
   r.set("arenaHalf", num(s.arenaHalf));
   r.set("seed", Json::makeNumber(s.seed));
+  if (s.titleScreen) {
+    Json fj = Json::makeObject();
+    fj.set("titleScreen", Json::makeBool(true));
+    r.set("flow", fj);
+  }
 
   Json c = Json::makeObject();
   c.set("mode", Json::makeString(s.camera.mode));
@@ -267,6 +272,11 @@ SceneDef loadScene(const std::string& path) {
   s.arenaHalf = readNum(root, "arenaHalf", s.arenaHalf);
   if (s.arenaHalf < 2.0f) throw std::runtime_error("scene: 'arenaHalf' must be >= 2");
   s.seed = (int)readNum(root, "seed", (float)s.seed);
+  if (root.has("flow")) {
+    const Json& fl = root.at("flow");
+    if (!fl.isObject()) throw std::runtime_error("scene: 'flow' must be an object");
+    if (fl.has("titleScreen")) s.titleScreen = fl.at("titleScreen").boolean(false);
+  }
 
   if (root.has("camera")) {
       const Json& c = root.at("camera");

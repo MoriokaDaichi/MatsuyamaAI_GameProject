@@ -255,6 +255,159 @@ void Game::step(const InputState& inRaw, float dt) {
   updateCamera(in, dt);
 }
 
+Json Game::saveStateJson() const {
+  auto vec3Json = [](const Vec3& v) {
+    Json a = Json::makeArray();
+    a.push(Json::makeNumber(v.x));
+    a.push(Json::makeNumber(v.y));
+    a.push(Json::makeNumber(v.z));
+    return a;
+  };
+  Json j = Json::makeObject();
+  j.set("version", Json::makeNumber(1));
+  j.set("frame", Json::makeNumber(frame));
+  j.set("time", Json::makeNumber(time));
+  j.set("cleared", Json::makeBool(cleared));
+  j.set("framesSinceClear", Json::makeNumber(framesSinceClear));
+  j.set("collectedCount", Json::makeNumber(collected));
+
+  const Entity& p = entities[playerIndex];
+  Json pj = Json::makeObject();
+  pj.set("pos", vec3Json(p.pos));
+  pj.set("vel", vec3Json(playerVel));
+  pj.set("yaw", Json::makeNumber(playerYaw));
+  pj.set("grounded", Json::makeBool(playerGrounded));
+  pj.set("camYaw", Json::makeNumber(camYawRad_));
+  pj.set("camPitch", Json::makeNumber(camPitchRad_));
+  j.set("player", pj);
+
+  Json orbs = Json::makeArray();
+  Json trigs = Json::makeArray();
+  Json bodies = Json::makeArray();
+  for (int i = 0; i < (int)entities.size(); ++i) {
+    if (i == playerIndex) continue;
+    const Entity& e = entities[i];
+    if (e.def.collectible && !e.active) orbs.push(Json::makeString(e.def.id));
+    if (e.def.trigger && e.triggerInside) trigs.push(Json::makeString(e.def.id));
+    if (e.def.dynamic) {
+      Json b = Json::makeObject();
+      b.set("id", Json::makeString(e.def.id));
+      b.set("pos", vec3Json(e.pos));
+      b.set("vel", vec3Json(e.vel));
+      bodies.push(b);
+    }
+  }
+  j.set("collectedOrbs", orbs);
+  j.set("activeTriggers", trigs);
+  j.set("bodies", bodies);
+  return j;
+}
+
+bool Game::loadStateJson(const Json& j, std::string* errOut) {
+  auto fail = [&](const std::string& msg) {
+    if (errOut) *errOut = msg;
+    return false;
+  };
+  if (!j.isObject()) return fail("state must be an object");
+  if (!j.has("player") || !j.at("player").isObject()) return fail("state.player is missing");
+  const Json& pj = j.at("player");
+  auto readV3 = [](const Json& obj, const char* key, Vec3& out) -> bool {
+    if (!obj.has(key)) return false;
+    const Json& a = obj.at(key);
+    if (!a.isArray() || a.size() != 3 || !a[0].isNumber() || !a[1].isNumber() || !a[2].isNumber()) return false;
+    out = Vec3(a[0].f(0.0f), a[1].f(0.0f), a[2].f(0.0f));
+    return true;
+  };
+  Vec3 ppos;
+  Vec3 pvel;
+  if (!readV3(pj, "pos", ppos) || !readV3(pj, "vel", pvel)) return fail("state.player.pos / vel are invalid");
+
+  struct BodySave {
+    std::string id;
+    Vec3 pos;
+    Vec3 vel;
+  };
+  std::vector<BodySave> bodies;
+  if (j.has("bodies")) {
+    if (!j.at("bodies").isArray()) return fail("state.bodies must be an array");
+    for (const Json& b : j.at("bodies").arrayValue) {
+      if (!b.isObject()) return fail("state.bodies entries must be objects");
+      BodySave bs;
+      bs.id = b.has("id") ? b.at("id").string("") : "";
+      if (bs.id.empty() || !readV3(b, "pos", bs.pos) || !readV3(b, "vel", bs.vel)) return fail("state.bodies entry invalid");
+      bodies.push_back(bs);
+    }
+  }
+  std::vector<std::string> inactiveOrbs;
+  if (j.has("collectedOrbs")) {
+    if (!j.at("collectedOrbs").isArray()) return fail("state.collectedOrbs must be an array");
+    for (const Json& idj : j.at("collectedOrbs").arrayValue) {
+      if (idj.isString()) inactiveOrbs.push_back(idj.string(""));
+    }
+  }
+  std::vector<std::string> activeTriggers;
+  if (j.has("activeTriggers")) {
+    if (!j.at("activeTriggers").isArray()) return fail("state.activeTriggers must be an array");
+    for (const Json& idj : j.at("activeTriggers").arrayValue) {
+      if (idj.isString()) activeTriggers.push_back(idj.string(""));
+    }
+  }
+
+  // Everything validated: rebuild the world and apply the saved state.
+  reset();
+  frame = std::max(0, j.has("frame") ? j.at("frame").i(0) : 0);
+  time = std::max(0.0f, j.has("time") ? j.at("time").f(0.0f) : 0.0f);
+  Entity& p = entities[playerIndex];
+  p.pos = ppos;
+  p.vel = pvel;
+  playerVel = pvel;
+  playerYaw = pj.has("yaw") ? pj.at("yaw").f(0.0f) : 0.0f;
+  playerGrounded = pj.has("grounded") ? pj.at("grounded").boolean(false) : true;
+  camYawRad_ = pj.has("camYaw") ? pj.at("camYaw").f(0.0f) : scene.camera.yawDeg * kDegToRad;
+  camPitchRad_ = pj.has("camPitch") ? pj.at("camPitch").f(0.0f) : clampf(scene.camera.pitchDeg * kDegToRad, -1.3f, 1.3f);
+  physics_.characterSetPosition(playerCharacter_, p.pos);
+
+  collected = 0;
+  for (int i = 0; i < (int)entities.size(); ++i) {
+    Entity& e = entities[i];
+    if (i == playerIndex) continue;
+    if (e.def.collectible) {
+      for (const std::string& id : inactiveOrbs) {
+        if (e.def.id == id) {
+          e.active = false;
+          break;
+        }
+      }
+      if (!e.active) collected++;
+    }
+    if (e.def.trigger) {
+      for (const std::string& id : activeTriggers) {
+        if (e.def.id == id) {
+          e.triggerInside = true;
+          break;
+        }
+      }
+    }
+  }
+  for (const BodySave& bs : bodies) {
+    for (int i = 0; i < (int)entities.size(); ++i) {
+      if (i == playerIndex || !entities[i].def.dynamic || entities[i].def.id != bs.id) continue;
+      entities[i].pos = bs.pos;
+      entities[i].vel = bs.vel;
+      if (entityBody_[i] >= 0) physics_.bodySetPosition(entityBody_[i], bs.pos, bs.vel);
+    }
+  }
+  cleared = j.has("cleared") ? j.at("cleared").boolean(false) : (totalOrbs > 0 && collected >= totalOrbs);
+  framesSinceClear = cleared ? std::max(0, j.has("framesSinceClear") ? j.at("framesSinceClear").i(0) : 0) : 0;
+  shakeTime_ = 0.0f;
+  events.clear();
+  triggerEvents.clear();
+  contactEvents.clear();
+  soundEvents.clear();
+  updateCamera(InputState{}, 0.0f);
+  return true;
+}
+
 HudContext Game::hudContext() const {
   HudContext c;
   c.collected = collected;

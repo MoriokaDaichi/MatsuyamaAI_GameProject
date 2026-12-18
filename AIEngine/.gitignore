@@ -2,6 +2,8 @@ build/
 reports/
 shots/
 replays/
+saves/
+settings.json
 out/
 *.pdb
 *.ilk

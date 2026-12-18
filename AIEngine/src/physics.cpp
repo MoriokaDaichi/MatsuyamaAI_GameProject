@@ -223,6 +223,14 @@ Vec3 PhysicsWorld::bodyLinearVelocity(int handle) const {
   return fromJoltVec(impl_->physics.GetBodyInterface().GetLinearVelocity(impl_->bodies[static_cast<size_t>(handle)]));
 }
 
+void PhysicsWorld::bodySetPosition(int handle, const Vec3& pos, const Vec3& velocity) {
+  if (!impl_ || handle < 0 || handle >= static_cast<int>(impl_->bodies.size())) return;
+  const JPH::BodyID id = impl_->bodies[static_cast<size_t>(handle)];
+  JPH::BodyInterface& bi = impl_->bodyInterface();
+  bi.SetPosition(id, JPH::RVec3(pos.x, pos.y, pos.z), JPH::EActivation::Activate);
+  bi.SetLinearVelocity(id, toJolt(velocity));
+}
+
 int PhysicsWorld::addCharacter(const Vec3& pos, float radius) {
   if (!impl_) return -1;
   JPH::Ref<JPH::CharacterVirtualSettings> settings = new JPH::CharacterVirtualSettings();
@@ -258,6 +266,11 @@ void PhysicsWorld::characterStep(int character, float dt, float gravityY) {
 Vec3 PhysicsWorld::characterPosition(int character) const {
   if (!impl_ || character < 0 || character >= static_cast<int>(impl_->characters.size())) return Vec3();
   return fromJoltR(impl_->characters[static_cast<size_t>(character)]->GetPosition());
+}
+
+void PhysicsWorld::characterSetPosition(int character, const Vec3& pos) {
+  if (!impl_ || character < 0 || character >= static_cast<int>(impl_->characters.size())) return;
+  impl_->characters[static_cast<size_t>(character)]->SetPosition(JPH::RVec3(pos.x, pos.y, pos.z));
 }
 
 bool PhysicsWorld::characterSupported(int character) const {

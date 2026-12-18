@@ -45,6 +45,8 @@ add_library(aie_core STATIC
   src/gltf_loader.cpp
   src/physics.cpp
   src/localization.cpp
+  src/settings.cpp
+  src/savegame.cpp
   src/audio.cpp
   src/font_atlas.cpp
   src/hud_gpu.cpp

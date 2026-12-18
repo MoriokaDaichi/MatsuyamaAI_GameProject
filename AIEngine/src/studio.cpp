@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
@@ -42,8 +43,10 @@
 #include "json.h"
 #include "localization.h"
 #include "platform_win32.h"
+#include "savegame.h"
 #include "scene.h"
 #include "scene_gpu.h"
+#include "settings.h"
 
 namespace fs = std::filesystem;
 using Microsoft::WRL::ComPtr;
@@ -447,6 +450,8 @@ struct StudioState {
   float volMaster = 1.0f;
   float volBgm = 1.0f;
   float volSfx = 1.0f;
+  Settings settings;                     // settings.json (volumes / language / key bindings)
+  bool prevResetKey = false;
   InputState lastInput;
   GamepadState pad;
   bool prevPadStart = false;
@@ -1323,6 +1328,7 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
   }
   changed |= ImGui::DragFloat("アリーナ半径", &st.sceneDef.arenaHalf, 0.1f, 2.0f, 200.0f, "%.2f");
   changed |= ImGui::InputInt("シード", &st.sceneDef.seed);
+  changed |= ImGui::Checkbox("タイトル画面を表示 (flow.titleScreen・手動プレイ開始時)", &st.sceneDef.titleScreen);
 
   if (ImGui::CollapsingHeader("カメラ設定", ImGuiTreeNodeFlags_DefaultOpen)) {
     static const char* kCamModes[4] = {"follow (固定追従)", "thirdPerson (三人称)", "firstPerson (一人称)",
@@ -2081,6 +2087,119 @@ static void drawNotesTab(StudioState& st) {
 }
 
 // ============================================================================
+// Bottom panel: Settings (volumes, language, key bindings, save/load slot 1, game flow notes)
+// ============================================================================
+
+static void drawSettingsTab(StudioState& st) {
+  const std::string settingsPath = pathInRoot("settings.json");
+  const std::string savePath = pathInRoot("saves/slot1.json");
+  bool settingsChanged = false;
+
+  ImGui::BeginChild("##set_left", ImVec2(UI(460), 0), ImGuiChildFlags_Borders);
+  ImGui::TextColored(kColMuted, "サウンド音量（settings.json・即時反映）");
+  ImGui::SetNextItemWidth(UI(230));
+  if (ImGui::SliderFloat("マスター音量", &st.volMaster, 0.0f, 1.0f, "%.2f")) {
+    st.settings.masterVolume = st.volMaster;
+    settingsChanged = true;
+  }
+  ImGui::SetNextItemWidth(UI(230));
+  if (ImGui::SliderFloat("BGM 音量", &st.volBgm, 0.0f, 1.0f, "%.2f")) {
+    st.settings.bgmVolume = st.volBgm;
+    settingsChanged = true;
+  }
+  ImGui::SetNextItemWidth(UI(230));
+  if (ImGui::SliderFloat("SE 音量", &st.volSfx, 0.0f, 1.0f, "%.2f")) {
+    st.settings.sfxVolume = st.volSfx;
+    settingsChanged = true;
+  }
+  if (settingsChanged) st.audio.setVolumes(st.volMaster, st.volBgm, st.volSfx);
+  ImGui::Separator();
+  ImGui::TextColored(kColMuted, "言語（HUD の textKey を locales/<lang>.json から解決）");
+  static const char* kLangKeys[2] = {"ja", "en"};
+  static const char* kLangLabels[2] = {"ja (日本語)", "en (English)"};
+  int langIdx = st.settings.language == "en" ? 1 : 0;
+  ImGui::SetNextItemWidth(UI(200));
+  if (ImGui::Combo("言語", &langIdx, kLangLabels, 2)) {
+    st.settings.language = kLangKeys[langIdx];
+    if (!st.loc.load(st.settings.language, g_rootDir))
+      logf(LogLevel::Warning, "locales/%s.json が見つかりません（scene の text を使用）", st.settings.language.c_str());
+    settingsChanged = true;
+    logf(LogLevel::Info, "言語を %s に変更しました", st.settings.language.c_str());
+  }
+  ImGui::Separator();
+  ImGui::TextColored(kColMuted, "キー設定（手動プレイ / Studio 手動操作に反映）");
+  int nAct = 0;
+  const KeyActionDef* acts = keyActionDefs(nAct);
+  int nKeys = 0;
+  const char* const* keys = keyNameChoices(nKeys);
+  for (int i = 0; i < nAct; ++i) {
+    std::string* slot = findKeySlot(st.settings, acts[i].id);
+    if (!slot) continue;
+    int cur = 0;
+    for (int k = 0; k < nKeys; ++k) {
+      if (*slot == keys[k]) {
+        cur = k;
+        break;
+      }
+    }
+    ImGui::PushID(i + 300);
+    ImGui::SetNextItemWidth(UI(120));
+    if (ImGui::Combo(acts[i].label, &cur, keys, nKeys)) {
+      *slot = keys[cur];
+      settingsChanged = true;
+      logf(LogLevel::Info, "キー設定: %s → %s", acts[i].label, slot->c_str());
+    }
+    ImGui::PopID();
+  }
+  ImGui::TextDisabled("設定保存先: settings.json（AI が直接編集しても OK）");
+  ImGui::EndChild();
+
+  ImGui::SameLine();
+  ImGui::BeginChild("##set_right", ImVec2(0, 0), ImGuiChildFlags_Borders);
+  ImGui::TextColored(kColMuted, "セーブ / ロード（スロット 1: saves/slot1.json）");
+  ImGui::TextWrapped(
+      "現在のシミュレーション状態（プレイヤー位置・取得済み結晶・トリガー・動く球）を JSON で保存し、一時停止状態で復元します。"
+      "手動プレイでは F5 でセーブ、F9 でロードできます。");
+  if (ImGui::Button("スロット1にセーブ", ImVec2(UI(180), UI(30)))) {
+    if (writeSaveFile(savePath, st.game))
+      logf(LogLevel::Success, "セーブしました: saves/slot1.json (frame %d, 収集 %d/%d)", st.game.frame, st.game.collected,
+           st.game.totalOrbs);
+    else
+      studioLog(LogLevel::Error, "セーブに失敗しました");
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("スロット1をロード", ImVec2(UI(180), UI(30)))) {
+    std::string err;
+    if (readSaveFile(savePath, st.game, err)) {
+      st.playMode = 2;
+      st.stepOnce = false;
+      st.recording = false;
+      st.soundCursor = st.game.soundEvents.size();
+      if (st.audioReady) st.audio.stopBgm(0.2f);
+      logf(LogLevel::Success, "ロードしました: saves/slot1.json (frame %d, 収集 %d/%d, クリア=%s)", st.game.frame,
+           st.game.collected, st.game.totalOrbs, st.game.cleared ? "true" : "false");
+    } else {
+      logf(LogLevel::Error, "ロードに失敗しました: %s", err.c_str());
+    }
+  }
+  ImGui::TextDisabled("セーブファイル: %s", relToRoot(savePath).c_str());
+  ImGui::Separator();
+  ImGui::TextColored(kColMuted, "ゲームフロー");
+  ImGui::TextWrapped(
+      "・手動プレイ（AIEngine.exe play）: タイトル画面 → Space/Enter でスタート → プレイ → クリア表示 → R でリトライ。P で一時停止。\n"
+      "・watch / sim（ボット）と Studio 再生は、そのままプレイ開始（タイトル画面なし）。\n"
+      "・HUD の表示条件: always / playing / cleared / notCleared / paused / title。\n"
+      "・言語と音量は settings.json に保存され、ランタイム起動時にも読み込まれます。");
+  ImGui::Separator();
+  ImGui::TextDisabled("設定ファイル: %s", relToRoot(settingsPath).c_str());
+  ImGui::EndChild();
+
+  if (settingsChanged) {
+    if (!saveSettings(st.settings, settingsPath)) studioLog(LogLevel::Warning, "settings.json の保存に失敗しました");
+  }
+}
+
+// ============================================================================
 // Bottom panel container
 // ============================================================================
 
@@ -2103,6 +2222,10 @@ static void drawBottomPanel(StudioState& st, Dx12Host& dx, const ImVec2& pos, co
     }
     if (ImGui::BeginTabItem("リプレイ")) {
       drawReplayTab(st);
+      ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem("設定")) {
+      drawSettingsTab(st);
       ImGui::EndTabItem();
     }
     if (ImGui::BeginTabItem("コンソール")) {
@@ -2161,6 +2284,24 @@ static void drawHelpModal(StudioState& st) {
 // Simulation stepping (human input or bot)
 // ============================================================================
 
+static ImGuiKey imguiKeyFromVk(int vk) {
+  if (vk >= 'A' && vk <= 'Z') return static_cast<ImGuiKey>(ImGuiKey_A + (vk - 'A'));
+  if (vk >= '0' && vk <= '9') return static_cast<ImGuiKey>(ImGuiKey_0 + (vk - '0'));
+  switch (vk) {
+    case VK_SPACE: return ImGuiKey_Space;
+    case VK_RETURN: return ImGuiKey_Enter;
+    case VK_ESCAPE: return ImGuiKey_Escape;
+    case VK_UP: return ImGuiKey_UpArrow;
+    case VK_DOWN: return ImGuiKey_DownArrow;
+    case VK_LEFT: return ImGuiKey_LeftArrow;
+    case VK_RIGHT: return ImGuiKey_RightArrow;
+    case VK_TAB: return ImGuiKey_Tab;
+    default: break;
+  }
+  if (vk >= VK_F1 && vk <= VK_F12) return static_cast<ImGuiKey>(ImGuiKey_F1 + (vk - VK_F1));
+  return ImGuiKey_None;
+}
+
 static void stepSimulation(StudioState& st, bool manualAllowed, bool recordFrame) {
   InputState in;
   if (st.useReplayInput && st.hasReplay) {
@@ -2175,11 +2316,15 @@ static void stepSimulation(StudioState& st, bool manualAllowed, bool recordFrame
       // a text field is being edited (or a popup such as a combo list is open).
       const bool popupOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
       if (!io.WantTextInput && !ImGui::IsAnyItemActive() && !popupOpen) {
-        auto kd = [](ImGuiKey k) { return ImGui::IsKeyDown(k); };
-        in.x = ((kd(ImGuiKey_D) || kd(ImGuiKey_RightArrow)) ? 1.0f : 0.0f) - ((kd(ImGuiKey_A) || kd(ImGuiKey_LeftArrow)) ? 1.0f : 0.0f);
-        in.z = ((kd(ImGuiKey_S) || kd(ImGuiKey_DownArrow)) ? 1.0f : 0.0f) - ((kd(ImGuiKey_W) || kd(ImGuiKey_UpArrow)) ? 1.0f : 0.0f);
-        in.jump = kd(ImGuiKey_Space);
-        in.lookX = (kd(ImGuiKey_E) ? 1.0f : 0.0f) - (kd(ImGuiKey_Q) ? 1.0f : 0.0f);
+        // Key bindings come from settings.json (設定 tab) so rebinding works in Studio and the runtime alike.
+        auto kdName = [](const std::string& name) {
+          const ImGuiKey k = imguiKeyFromVk(keyNameToVk(name));
+          return k != ImGuiKey_None && ImGui::IsKeyDown(k);
+        };
+        in.x = (kdName(st.settings.keyRight) ? 1.0f : 0.0f) - (kdName(st.settings.keyLeft) ? 1.0f : 0.0f);
+        in.z = (kdName(st.settings.keyBack) ? 1.0f : 0.0f) - (kdName(st.settings.keyForward) ? 1.0f : 0.0f);
+        in.jump = kdName(st.settings.keyJump);
+        in.lookX = (kdName(st.settings.keyCamRight) ? 1.0f : 0.0f) - (kdName(st.settings.keyCamLeft) ? 1.0f : 0.0f);
         mergeGamepad(in, st.pad);
       }
     }
@@ -2484,7 +2629,12 @@ int main(int argc, char** argv) {
     logf(LogLevel::Success, "シーンを読み込みました: %s (%d エンティティ)", relToRoot(scenePath).c_str(),
           (int)st.sceneDef.entities.size());
   }
-  if (!st.loc.load("ja", g_rootDir)) studioLog(LogLevel::Warning, "locales/ja.json が見つかりません（HUD は scene の text を使用）");
+  st.settings = loadSettings("settings.json");
+  st.volMaster = st.settings.masterVolume;
+  st.volBgm = st.settings.bgmVolume;
+  st.volSfx = st.settings.sfxVolume;
+  if (!st.loc.load(st.settings.language, g_rootDir))
+    logf(LogLevel::Warning, "locales/%s.json が見つかりません（HUD は scene の text を使用）", st.settings.language.c_str());
   st.audioReady = st.audio.init();
   if (st.audioReady) applyStudioAudioConfig(st);
   else studioLog(LogLevel::Warning, "オーディオデバイスを初期化できませんでした（無音で動作します）");
@@ -2494,6 +2644,8 @@ int main(int argc, char** argv) {
   std::vector<DrawItem> items;
   items.reserve(128);
   bool done = false;
+  auto lastSimTime = std::chrono::steady_clock::now();
+  double simAccumulator = 0.0;
 
   while (!done) {
     MSG msg;
@@ -2526,24 +2678,53 @@ int main(int argc, char** argv) {
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
 
+    // Reset hotkey (bindable, default R) during live manual play in Studio.
+    {
+      const ImGuiKey resetIk = imguiKeyFromVk(keyNameToVk(st.settings.keyReset));
+      const ImGuiIO& ioNow = ImGui::GetIO();
+      const bool resetDown = resetIk != ImGuiKey_None && ImGui::IsKeyDown(resetIk) && !ioNow.WantTextInput &&
+                             !ImGui::IsAnyItemActive();
+      if (resetDown && !st.prevResetKey && st.playMode == 1 && st.controlIdx == 0 && !st.recording &&
+          !(st.useReplayInput && st.hasReplay)) {
+        resetPlayback(st);
+      }
+      st.prevResetKey = resetDown;
+    }
+
     drawStudioUI(st, dx, sceneGpu, hwnd);
 
-    // Advance the simulation after UI actions are processed.
+    // Advance the simulation after UI actions are processed, paced to real-time 60 Hz (fixed 1/60 s steps).
+    const auto nowT = std::chrono::steady_clock::now();
+    double realDt = std::chrono::duration<double>(nowT - lastSimTime).count();
+    lastSimTime = nowT;
+    realDt = std::clamp(realDt, 0.0, 0.1);
     if (st.playMode == 1) {
-      stepSimulation(st, true, true);
-      if (st.useReplayInput && st.hasReplay && st.replayFrame >= (int)st.replayFrames.size()) {
-        st.playMode = 2;
-        st.stepOnce = false;
-        studioLog(LogLevel::Info, "リプレイを最後まで再生しました（一時停止）");
+      simAccumulator += realDt;
+      int steps = 0;
+      while (simAccumulator >= static_cast<double>(kFixedDt) && steps < 4) {
+        simAccumulator -= static_cast<double>(kFixedDt);
+        steps++;
+        stepSimulation(st, true, true);
+        if (st.useReplayInput && st.hasReplay && st.replayFrame >= (int)st.replayFrames.size()) {
+          st.playMode = 2;
+          st.stepOnce = false;
+          simAccumulator = 0.0;
+          studioLog(LogLevel::Info, "リプレイを最後まで再生しました（一時停止）");
+          break;
+        }
       }
-    } else if (st.playMode == 2 && st.stepOnce) {
-      st.stepOnce = false;
-      stepSimulation(st, false, false);
+      if (st.playMode != 1) simAccumulator = 0.0;
+    } else {
+      simAccumulator = 0.0;
+      if (st.playMode == 2 && st.stepOnce) {
+        st.stepOnce = false;
+        stepSimulation(st, false, false);
+      }
     }
     if (st.audioReady) {
       for (; st.soundCursor < st.game.soundEvents.size(); ++st.soundCursor)
         st.audio.playEvent(st.game.soundEvents[st.soundCursor], st.game.camera.eye);
-      st.audio.update(kFixedDt);
+      st.audio.update(static_cast<float>(realDt > 0.0 ? realDt : kFixedDt));
     }
 
     ImGui::Render();
