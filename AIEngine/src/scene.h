@@ -1,4 +1,6 @@
 #pragma once
+#include "audio.h"
+#include "hud.h"
 #include "vecmath.h"
 #include <string>
 #include <vector>
@@ -7,12 +9,25 @@ enum class MeshKind { Sphere = 0, Cube = 1, Plane = 2, Diamond = 3 };
 MeshKind meshFromString(const std::string& s);
 
 struct CameraCfg {
+  // follow      : fixed offset follow (Sprint 0/1 default; eye = player + (0, height, distance))
+  // thirdPerson : yaw/pitch orbit rig behind the player, rotate with look input (Q/E, right stick),
+  //               optional Jolt ray-cast wall avoidance (wallAvoid)
+  // firstPerson : eye at player + eyeHeight, looks along yaw/pitch (player mesh hidden)
+  // orbit       : cinematic camera slowly orbiting the arena center
+  std::string mode = "follow";
   float distance = 14.5f;
   float height = 10.0f;
   float lookY = 0.6f;
   float lookZ = -0.6f;
   float fovDeg = 50.0f;
+  float yawDeg = 0.0f;         // thirdPerson / firstPerson yaw (0 = looking toward -Z)
+  float pitchDeg = 18.0f;      // thirdPerson / firstPerson pitch (+ = camera higher / looking down)
+  float eyeHeight = 1.0f;      // firstPerson eye offset above the player center
+  bool wallAvoid = true;       // thirdPerson camera collision against the physics world
+  float orbitSpeedDeg = 9.0f;  // orbit mode angular speed (deg/s)
 };
+
+inline bool cameraUsesLook(const std::string& mode) { return mode == "thirdPerson" || mode == "firstPerson"; }
 
 struct PlayerCfg {
   float radius = 0.5f;
@@ -34,6 +49,9 @@ struct RenderCfg {
 struct EntityDef {
   std::string id;
   MeshKind mesh = MeshKind::Cube;
+  // Optional asset overrides (Sprint 1): texture on procedural meshes, or a static glTF/GLB model.
+  std::string texture;
+  std::string model;
   // transform
   Vec3 pos{0.0f, 0.0f, 0.0f};
   Vec3 scale{1.0f, 1.0f, 1.0f};
@@ -41,6 +59,7 @@ struct EntityDef {
   Vec3 color{0.8f, 0.8f, 0.8f};
   Vec3 emissive{0.0f, 0.0f, 0.0f};
   bool grid = false;
+  bool solid = false;  // static box collider (cube mesh: half extents = scale * 0.5)
   // body (dynamic sphere physics, Phase 0)
   bool dynamic = false;
   float radius = 0.5f;
@@ -50,6 +69,9 @@ struct EntityDef {
   // collectible pickup
   bool collectible = false;
   float collectRadius = 1.1f;
+  // spherical trigger volume: emits enter / exit events when the player enters the radius
+  bool trigger = false;
+  float triggerRadius = 1.5f;
   // motion (decorative)
   float bobAmp = 0.0f;
   float bobFreq = 0.0f;
@@ -60,9 +82,12 @@ struct SceneDef {
   std::string name;
   float arenaHalf = 13.0f;
   int seed = 1;
+  bool titleScreen = false;  // interactive play starts on a title screen (HUD widgets with visible="title")
   CameraCfg camera;
   PlayerCfg player;
   RenderCfg render;
+  HudCfg hud;
+  AudioCfg audio;
   std::vector<EntityDef> entities;
 };
 

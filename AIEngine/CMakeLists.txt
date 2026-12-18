@@ -22,21 +22,41 @@ target_include_directories(imgui PUBLIC third_party/imgui third_party/imgui/back
 target_compile_options(imgui PRIVATE /w /utf-8 /EHsc /MP)
 target_compile_definitions(imgui PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 
+# ---------------------------------------------------------------- Jolt Physics (vendored, MIT)
+# Only the Jolt library target is built (Jolt's CMakeLists disables its apps when included as a subdirectory).
+set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
+set(GENERATE_DEBUG_SYMBOLS OFF CACHE BOOL "" FORCE)
+set(ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
+set(JPH_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(OVERRIDE_CXX_FLAGS OFF CACHE BOOL "" FORCE)
+set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/JoltPhysics/Build third_party/JoltPhysics/Build/bin EXCLUDE_FROM_ALL)
+
 # ---------------------------------------------------------------- Core engine library (shared by runtime + Studio)
 add_library(aie_core STATIC
   src/json.cpp
   src/scene.cpp
   src/game.cpp
+  src/input.cpp
   src/bot.cpp
   src/platform_win32.cpp
   src/png.cpp
+  src/gltf_loader.cpp
+  src/physics.cpp
+  src/localization.cpp
+  src/settings.cpp
+  src/savegame.cpp
+  src/audio.cpp
+  src/font_atlas.cpp
+  src/hud_gpu.cpp
   src/scene_gpu.cpp
   src/renderer.cpp
 )
-target_include_directories(aie_core PUBLIC src)
+target_include_directories(aie_core PUBLIC src PRIVATE third_party/cgltf third_party/JoltPhysics)
 target_compile_options(aie_core PRIVATE /W4 /permissive- /utf-8 /EHsc /MP)
 target_compile_definitions(aie_core PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
-target_link_libraries(aie_core PUBLIC d3d12 dxgi d3dcompiler windowscodecs ole32 user32 gdi32)
+target_link_libraries(aie_core PUBLIC d3d12 dxgi d3dcompiler windowscodecs ole32 user32 gdi32 xaudio2 Jolt)
 
 # ---------------------------------------------------------------- Runtime executable (play / watch / sim)
 add_executable(AIEngine src/main.cpp)
@@ -50,7 +70,9 @@ set_target_properties(AIEngine PROPERTIES
 add_custom_command(TARGET AIEngine POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/shaders" "$<TARGET_FILE_DIR:AIEngine>/shaders"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/scenes" "$<TARGET_FILE_DIR:AIEngine>/scenes"
-  COMMENT "Copying shaders and scenes next to AIEngine.exe"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:AIEngine>/assets"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/locales" "$<TARGET_FILE_DIR:AIEngine>/locales"
+  COMMENT "Copying shaders, scenes, assets and locales next to AIEngine.exe"
 )
 
 # ---------------------------------------------------------------- Studio editor executable (optional for early bootstrap)
@@ -67,6 +89,8 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/studio.cpp")
   add_custom_command(TARGET AIEngineStudio POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/shaders" "$<TARGET_FILE_DIR:AIEngineStudio>/shaders"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/scenes" "$<TARGET_FILE_DIR:AIEngineStudio>/scenes"
-    COMMENT "Copying shaders and scenes next to AIEngineStudio.exe"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:AIEngineStudio>/assets"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/locales" "$<TARGET_FILE_DIR:AIEngineStudio>/locales"
+    COMMENT "Copying shaders, scenes, assets and locales next to AIEngineStudio.exe"
   )
 endif()

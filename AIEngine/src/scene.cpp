@@ -47,18 +47,37 @@ void saveScene(const SceneDef& s, const std::string& path) {
     a.push(num(v.z));
     return a;
   };
+  auto color4Json = [&num](const Color4& c) {
+    Json a = Json::makeArray();
+    a.push(num(c.r));
+    a.push(num(c.g));
+    a.push(num(c.b));
+    a.push(num(c.a));
+    return a;
+  };
 
   Json r = Json::makeObject();
   r.set("name", Json::makeString(s.name));
   r.set("arenaHalf", num(s.arenaHalf));
   r.set("seed", Json::makeNumber(s.seed));
+  if (s.titleScreen) {
+    Json fj = Json::makeObject();
+    fj.set("titleScreen", Json::makeBool(true));
+    r.set("flow", fj);
+  }
 
   Json c = Json::makeObject();
+  c.set("mode", Json::makeString(s.camera.mode));
   c.set("distance", num(s.camera.distance));
   c.set("height", num(s.camera.height));
   c.set("lookY", num(s.camera.lookY));
   c.set("lookZ", num(s.camera.lookZ));
   c.set("fovDeg", num(s.camera.fovDeg));
+  if (s.camera.yawDeg != 0.0f) c.set("yawDeg", num(s.camera.yawDeg));
+  if (s.camera.pitchDeg != 18.0f) c.set("pitchDeg", num(s.camera.pitchDeg));
+  if (s.camera.eyeHeight != 1.0f) c.set("eyeHeight", num(s.camera.eyeHeight));
+  if (!s.camera.wallAvoid) c.set("wallAvoid", Json::makeBool(false));
+  if (s.camera.orbitSpeedDeg != 9.0f) c.set("orbitSpeedDeg", num(s.camera.orbitSpeedDeg));
   r.set("camera", c);
 
   Json p = Json::makeObject();
@@ -78,11 +97,73 @@ void saveScene(const SceneDef& s, const std::string& path) {
   rd.set("fogDensity", num(s.render.fogDensity));
   r.set("render", rd);
 
+  if (!s.hud.widgets.empty()) {
+    Json hj = Json::makeObject();
+    Json wa = Json::makeArray();
+    for (const HudWidgetDef& w : s.hud.widgets) {
+      Json wj = Json::makeObject();
+      wj.set("type", Json::makeString(w.type));
+      wj.set("anchor", Json::makeString(w.anchor));
+      Json pos = Json::makeArray();
+      pos.push(num(w.posX));
+      pos.push(num(w.posY));
+      wj.set("pos", pos);
+      if (w.type != "text") {
+        Json sz = Json::makeArray();
+        sz.push(num(w.width));
+        sz.push(num(w.height));
+        wj.set("size", sz);
+      }
+      if (!w.text.empty()) wj.set("text", Json::makeString(w.text));
+      if (!w.textKey.empty()) wj.set("textKey", Json::makeString(w.textKey));
+      if (w.type == "text") {
+        wj.set("fontSize", num(w.fontSize));
+        wj.set("align", Json::makeString(w.align));
+        if (!w.shadow) wj.set("shadow", Json::makeBool(false));
+      }
+      wj.set("color", color4Json(w.color));
+      if (w.type != "text") wj.set("background", color4Json(w.background));
+      if (w.type == "bar") {
+        wj.set("value", Json::makeString(w.value));
+        wj.set("max", Json::makeString(w.max));
+      }
+      if (w.visible != "always") wj.set("visible", Json::makeString(w.visible));
+      wa.push(wj);
+    }
+    hj.set("widgets", wa);
+    r.set("hud", hj);
+  }
+
+  if (!s.audio.bgm.clip.empty() || !s.audio.sfx.empty()) {
+    Json aj = Json::makeObject();
+    aj.set("master", num(s.audio.master));
+    if (!s.audio.bgm.clip.empty()) {
+      Json bj = Json::makeObject();
+      bj.set("clip", Json::makeString(s.audio.bgm.clip));
+      bj.set("volume", num(s.audio.bgm.volume));
+      bj.set("fade", num(s.audio.bgm.fade));
+      aj.set("bgm", bj);
+    }
+    if (!s.audio.sfx.empty()) {
+      Json sj = Json::makeObject();
+      for (const AudioSfxDef& sf : s.audio.sfx) {
+        Json so = Json::makeObject();
+        so.set("clip", Json::makeString(sf.clip));
+        so.set("volume", num(sf.volume));
+        sj.set(sf.name, so);
+      }
+      aj.set("sfx", sj);
+    }
+    r.set("audio", aj);
+  }
+
   Json ents = Json::makeArray();
   for (const EntityDef& e : s.entities) {
     Json ej = Json::makeObject();
     ej.set("id", Json::makeString(e.id));
     ej.set("mesh", Json::makeString(meshToString(e.mesh)));
+    if (!e.texture.empty()) ej.set("texture", Json::makeString(e.texture));
+    if (!e.model.empty()) ej.set("model", Json::makeString(e.model));
     Json t = Json::makeObject();
     t.set("pos", vec3Json(e.pos));
     t.set("scale", vec3Json(e.scale));
@@ -90,6 +171,7 @@ void saveScene(const SceneDef& s, const std::string& path) {
     ej.set("color", vec3Json(e.color));
     ej.set("emissive", vec3Json(e.emissive));
     if (e.grid) ej.set("grid", Json::makeBool(true));
+    if (e.solid) ej.set("solid", Json::makeBool(true));
     if (e.dynamic) {
       Json b = Json::makeObject();
       b.set("radius", num(e.radius));
@@ -102,6 +184,11 @@ void saveScene(const SceneDef& s, const std::string& path) {
       Json cc = Json::makeObject();
       cc.set("radius", num(e.collectRadius));
       ej.set("collectible", cc);
+    }
+    if (e.trigger) {
+      Json tr = Json::makeObject();
+      tr.set("radius", num(e.triggerRadius));
+      ej.set("trigger", tr);
     }
     if (e.bobAmp != 0.0f || e.bobFreq != 0.0f || e.spinSpeed != 0.0f) {
       Json m = Json::makeObject();
@@ -142,6 +229,35 @@ float readNum(const Json& obj, const char* key, float def) {
   return j.f(def);
 }
 
+Color4 readColor4(const Json& obj, const char* key, const Color4& def) {
+  if (!obj.has(key)) return def;
+  const Json& j = obj.at(key);
+  if (!j.isArray() || (j.size() != 3 && j.size() != 4))
+    throw std::runtime_error(std::string("scene: '") + key + "' must be an array of 3 or 4 numbers [r,g,b,a]");
+  for (size_t i = 0; i < j.size(); ++i) {
+    if (!j[i].isNumber())
+      throw std::runtime_error(std::string("scene: '") + key + "' must contain only numbers");
+  }
+  Color4 c;
+  c.r = j[0].f(1.0f);
+  c.g = j[1].f(1.0f);
+  c.b = j[2].f(1.0f);
+  c.a = j.size() == 4 ? j[3].f(1.0f) : 1.0f;
+  return c;
+}
+
+void readPair(const Json& obj, const char* key, float& a, float& b, bool required) {
+  if (!obj.has(key)) {
+    if (required) throw std::runtime_error(std::string("scene: hud widget is missing '") + key + "'");
+    return;
+  }
+  const Json& j = obj.at(key);
+  if (!j.isArray() || j.size() != 2 || !j[0].isNumber() || !j[1].isNumber())
+    throw std::runtime_error(std::string("scene: hud '") + key + "' must be an array of 2 numbers");
+  a = j[0].f(0.0f);
+  b = j[1].f(0.0f);
+}
+
 }  // namespace
 
 SceneDef loadScene(const std::string& path) {
@@ -156,16 +272,34 @@ SceneDef loadScene(const std::string& path) {
   s.arenaHalf = readNum(root, "arenaHalf", s.arenaHalf);
   if (s.arenaHalf < 2.0f) throw std::runtime_error("scene: 'arenaHalf' must be >= 2");
   s.seed = (int)readNum(root, "seed", (float)s.seed);
+  if (root.has("flow")) {
+    const Json& fl = root.at("flow");
+    if (!fl.isObject()) throw std::runtime_error("scene: 'flow' must be an object");
+    if (fl.has("titleScreen")) s.titleScreen = fl.at("titleScreen").boolean(false);
+  }
 
   if (root.has("camera")) {
-    const Json& c = root.at("camera");
-    if (!c.isObject()) throw std::runtime_error("scene: 'camera' must be an object");
-    s.camera.distance = readNum(c, "distance", s.camera.distance);
-    s.camera.height = readNum(c, "height", s.camera.height);
-    s.camera.lookY = readNum(c, "lookY", s.camera.lookY);
-    s.camera.lookZ = readNum(c, "lookZ", s.camera.lookZ);
-    s.camera.fovDeg = readNum(c, "fovDeg", s.camera.fovDeg);
-  }
+      const Json& c = root.at("camera");
+      if (!c.isObject()) throw std::runtime_error("scene: 'camera' must be an object");
+      if (c.has("mode")) {
+        if (!c.at("mode").isString()) throw std::runtime_error("scene: 'camera.mode' must be a string");
+        s.camera.mode = c.at("mode").string("follow");
+        if (s.camera.mode != "follow" && s.camera.mode != "thirdPerson" && s.camera.mode != "firstPerson" &&
+            s.camera.mode != "orbit")
+          throw std::runtime_error("scene: unknown camera mode '" + s.camera.mode +
+                                   "' (expected follow, thirdPerson, firstPerson or orbit)");
+      }
+      s.camera.distance = readNum(c, "distance", s.camera.distance);
+      s.camera.height = readNum(c, "height", s.camera.height);
+      s.camera.lookY = readNum(c, "lookY", s.camera.lookY);
+      s.camera.lookZ = readNum(c, "lookZ", s.camera.lookZ);
+      s.camera.fovDeg = readNum(c, "fovDeg", s.camera.fovDeg);
+      s.camera.yawDeg = readNum(c, "yawDeg", s.camera.yawDeg);
+      s.camera.pitchDeg = readNum(c, "pitchDeg", s.camera.pitchDeg);
+      s.camera.eyeHeight = readNum(c, "eyeHeight", s.camera.eyeHeight);
+      if (c.has("wallAvoid")) s.camera.wallAvoid = c.at("wallAvoid").boolean(true);
+      s.camera.orbitSpeedDeg = readNum(c, "orbitSpeedDeg", s.camera.orbitSpeedDeg);
+    }
 
   if (root.has("player")) {
     const Json& c = root.at("player");
@@ -188,6 +322,121 @@ SceneDef loadScene(const std::string& path) {
     s.render.fogDensity = readNum(c, "fogDensity", s.render.fogDensity);
   }
 
+  if (root.has("audio")) {
+    const Json& aj = root.at("audio");
+    if (!aj.isObject()) throw std::runtime_error("scene: 'audio' must be an object");
+    s.audio.master = readNum(aj, "master", s.audio.master);
+    if (aj.has("bgm")) {
+      const Json& b = aj.at("bgm");
+      if (!b.isObject()) throw std::runtime_error("scene: 'audio.bgm' must be an object");
+      if (b.has("clip")) {
+        if (!b.at("clip").isString()) throw std::runtime_error("scene: 'audio.bgm.clip' must be a string");
+        s.audio.bgm.clip = b.at("clip").string("");
+      }
+      s.audio.bgm.volume = readNum(b, "volume", s.audio.bgm.volume);
+      s.audio.bgm.fade = readNum(b, "fade", s.audio.bgm.fade);
+    }
+    if (aj.has("sfx")) {
+      const Json& sf = aj.at("sfx");
+      if (!sf.isObject()) throw std::runtime_error("scene: 'audio.sfx' must be an object");
+      for (const auto& kv : sf.objectValue) {
+        if (!kv.second.isObject())
+          throw std::runtime_error("scene: 'audio.sfx." + kv.first + "' must be an object");
+        AudioSfxDef d;
+        d.name = kv.first;
+        if (kv.second.has("clip")) {
+          if (!kv.second.at("clip").isString())
+            throw std::runtime_error("scene: 'audio.sfx." + kv.first + ".clip' must be a string");
+          d.clip = kv.second.at("clip").string("");
+        }
+        d.volume = readNum(kv.second, "volume", d.volume);
+        s.audio.sfx.push_back(std::move(d));
+      }
+    }
+  }
+
+  if (root.has("hud")) {
+    const Json& hroot = root.at("hud");
+    const Json* arr = nullptr;
+    if (hroot.isArray()) {
+      arr = &hroot;
+    } else if (hroot.isObject() && hroot.has("widgets") && hroot.at("widgets").isArray()) {
+      arr = &hroot.at("widgets");
+    } else {
+      throw std::runtime_error("scene: 'hud' must be an array or an object with a 'widgets' array");
+    }
+    int wi = 0;
+    for (const Json& wj : arr->arrayValue) {
+      wi++;
+      const std::string where = "scene: hud widget #" + std::to_string(wi) + ": ";
+      if (!wj.isObject()) throw std::runtime_error(where + "must be an object");
+      HudWidgetDef w;
+      if (wj.has("type")) {
+        if (!wj.at("type").isString()) throw std::runtime_error(where + "'type' must be a string");
+        w.type = wj.at("type").string("text");
+      }
+      if (w.type != "text" && w.type != "rect" && w.type != "bar")
+        throw std::runtime_error(where + "unknown type '" + w.type + "' (expected text, rect or bar)");
+      if (wj.has("anchor")) {
+        if (!wj.at("anchor").isString()) throw std::runtime_error(where + "'anchor' must be a string");
+        w.anchor = wj.at("anchor").string("topLeft");
+      }
+      if (w.anchor != "topLeft" && w.anchor != "topCenter" && w.anchor != "topRight" && w.anchor != "center" &&
+          w.anchor != "bottomLeft" && w.anchor != "bottomCenter" && w.anchor != "bottomRight")
+        throw std::runtime_error(where + "unknown anchor '" + w.anchor + "'");
+      readPair(wj, "pos", w.posX, w.posY, true);
+      if (wj.has("size")) {
+        float ww = w.width;
+        float hh = w.height;
+        readPair(wj, "size", ww, hh, true);
+        w.width = ww;
+        w.height = hh;
+      }
+      if (wj.has("text")) {
+        if (!wj.at("text").isString()) throw std::runtime_error(where + "'text' must be a string");
+        w.text = wj.at("text").string("");
+      }
+      if (wj.has("textKey")) {
+        if (!wj.at("textKey").isString()) throw std::runtime_error(where + "'textKey' must be a string");
+        w.textKey = wj.at("textKey").string("");
+      }
+      if (wj.has("fontSize")) {
+        if (!wj.at("fontSize").isNumber()) throw std::runtime_error(where + "'fontSize' must be a number");
+        w.fontSize = wj.at("fontSize").f(22.0f);
+        if (w.fontSize < 6.0f || w.fontSize > 200.0f) throw std::runtime_error(where + "'fontSize' out of range (6..200)");
+      }
+      if (wj.has("align")) {
+        if (!wj.at("align").isString()) throw std::runtime_error(where + "'align' must be a string");
+        w.align = wj.at("align").string("left");
+        if (w.align != "left" && w.align != "center" && w.align != "right")
+          throw std::runtime_error(where + "unknown align '" + w.align + "' (expected left, center or right)");
+      }
+      w.color = readColor4(wj, "color", w.color);
+      w.background = readColor4(wj, "background", w.background);
+      if (wj.has("value")) {
+        if (!wj.at("value").isString()) throw std::runtime_error(where + "'value' must be a string");
+        w.value = wj.at("value").string("collected");
+      }
+      if (wj.has("max")) {
+        if (!wj.at("max").isString()) throw std::runtime_error(where + "'max' must be a string");
+        w.max = wj.at("max").string("total");
+      }
+      if (wj.has("visible")) {
+        if (!wj.at("visible").isString()) throw std::runtime_error(where + "'visible' must be a string");
+        w.visible = wj.at("visible").string("always");
+        if (w.visible != "always" && w.visible != "playing" && w.visible != "cleared" && w.visible != "notCleared" &&
+            w.visible != "paused" && w.visible != "title")
+          throw std::runtime_error(where + "unknown visible condition '" + w.visible + "'");
+      }
+      if (wj.has("shadow")) w.shadow = wj.at("shadow").boolean(true);
+      if (w.type != "text" && (w.width <= 0.0f || w.height <= 0.0f))
+        throw std::runtime_error(where + "size must be positive");
+      if (w.type == "text" && w.text.empty() && w.textKey.empty())
+        throw std::runtime_error(where + "text widget needs 'text' or 'textKey'");
+      s.hud.widgets.push_back(std::move(w));
+    }
+  }
+
   if (!root.has("entities") || !root.at("entities").isArray())
     throw std::runtime_error("scene: 'entities' must be an array");
 
@@ -198,9 +447,20 @@ SceneDef loadScene(const std::string& path) {
     EntityDef e;
     e.id = ej.has("id") ? ej.at("id").string("") : "";
     if (e.id.empty()) e.id = "entity_" + std::to_string(index);
-    if (!ej.has("mesh")) throw std::runtime_error("scene: entity '" + e.id + "' is missing 'mesh'");
-    if (!ej.at("mesh").isString()) throw std::runtime_error("scene: entity '" + e.id + "' has a non-string 'mesh'");
-    e.mesh = meshFromString(ej.at("mesh").string(""));
+    if (ej.has("texture")) {
+      if (!ej.at("texture").isString()) throw std::runtime_error("scene: entity '" + e.id + "' has a non-string 'texture'");
+      e.texture = ej.at("texture").string("");
+    }
+    if (ej.has("model")) {
+      if (!ej.at("model").isString()) throw std::runtime_error("scene: entity '" + e.id + "' has a non-string 'model'");
+      e.model = ej.at("model").string("");
+    }
+    if (ej.has("mesh")) {
+      if (!ej.at("mesh").isString()) throw std::runtime_error("scene: entity '" + e.id + "' has a non-string 'mesh'");
+      e.mesh = meshFromString(ej.at("mesh").string(""));
+    } else if (e.model.empty()) {
+      throw std::runtime_error("scene: entity '" + e.id + "' is missing 'mesh'");
+    }
 
     if (ej.has("transform")) {
       const Json& t = ej.at("transform");
@@ -211,6 +471,7 @@ SceneDef loadScene(const std::string& path) {
     e.color = readVec3(ej, "color", e.color);
     e.emissive = readVec3(ej, "emissive", e.emissive);
     if (ej.has("grid")) e.grid = ej.at("grid").boolean(false);
+    if (ej.has("solid")) e.solid = ej.at("solid").boolean(false);
 
     if (ej.has("body")) {
       const Json& b = ej.at("body");
@@ -239,9 +500,21 @@ SceneDef loadScene(const std::string& path) {
       e.spinSpeed = readNum(m, "spin", 0.0f);
     }
 
+    if (ej.has("trigger")) {
+      const Json& tr = ej.at("trigger");
+      if (!tr.isObject()) throw std::runtime_error("scene: entity '" + e.id + "' trigger must be an object");
+      e.trigger = true;
+      e.triggerRadius = readNum(tr, "radius", e.triggerRadius);
+      if (e.triggerRadius <= 0.0f) throw std::runtime_error("scene: entity '" + e.id + "' trigger radius must be > 0");
+    }
+
     s.entities.push_back(std::move(e));
   }
 
   if (s.entities.empty()) throw std::runtime_error("scene: 'entities' is empty");
+  for (const EntityDef& e : s.entities) {
+    if (e.id == "player" && e.collectible)
+      throw std::runtime_error("scene: entity 'player' cannot be a collectible (remove its 'collectible' block)");
+  }
   return s;
 }

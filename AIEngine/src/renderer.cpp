@@ -132,7 +132,7 @@ void Renderer::init(HWND hwnd, int width, int height, const std::string& shaderP
   if (!fenceEvent_) throw std::runtime_error("CreateEventW failed");
 
   // --- Scene pass (shaders, pipeline state, meshes, offscreen color/depth targets)
-  scene_.init(device_.Get(), width_, height_, shaderPath, nullptr);
+  scene_.init(device_.Get(), queue_.Get(), width_, height_, shaderPath, nullptr);
   initialized_ = true;
 }
 
@@ -166,7 +166,7 @@ void Renderer::shutdown() {
 }
 
 void Renderer::render(const CameraState& cam, const RenderCfg& rc, const std::vector<DrawItem>& items,
-                      const wchar_t* shotPath) {
+                      const wchar_t* shotPath, const HudFrameInput* hud) {
   if (!initialized_) throw std::runtime_error("renderer not initialized");
 
   const int idx = (int)swap_->GetCurrentBackBufferIndex();
@@ -174,8 +174,8 @@ void Renderer::render(const CameraState& cam, const RenderCfg& rc, const std::ve
   check(allocators_[idx]->Reset(), "command allocator Reset");
   check(cmd_->Reset(allocators_[idx].Get(), nullptr), "command list Reset");
 
-  // Scene pass into offscreen target (ends in PIXEL_SHADER_RESOURCE state).
-  scene_.record(cmd_.Get(), cam, rc, items);
+  // Scene pass (+ optional HUD 2D pass) into offscreen target (ends in PIXEL_SHADER_RESOURCE state).
+  scene_.record(cmd_.Get(), cam, rc, items, hud);
   ID3D12Resource* color = scene_.colorResource();
 
   // Offscreen -> COPY_SOURCE, blit to backbuffer, optional readback.

@@ -214,6 +214,40 @@ Json Playtest::toJson(const Game& game, const std::string& scenePath, const std:
     ev.push(eo);
   }
   r.set("events", ev);
+
+  // Sprint 2: trigger volume enter/exit events and rigid body contact begin/end events.
+  Json tev = Json::makeArray();
+  for (const TriggerEvent& e : game.triggerEvents) {
+    Json eo = Json::makeObject();
+    eo.set("entity", Json::makeString(e.entityId));
+    eo.set("phase", Json::makeString(e.phase));
+    eo.set("frame", Json::makeNumber(e.frame));
+    eo.set("time", Json::makeNumber(e.time));
+    tev.push(eo);
+  }
+  r.set("triggerEvents", tev);
+  Json cev = Json::makeArray();
+  for (const ContactEvent& e : game.contactEvents) {
+    Json eo = Json::makeObject();
+    eo.set("entityA", Json::makeString(e.entityAId));
+    eo.set("entityB", Json::makeString(e.entityBId));
+    eo.set("phase", Json::makeString(e.phase));
+    eo.set("frame", Json::makeNumber(e.frame));
+    eo.set("time", Json::makeNumber(e.time));
+    cev.push(eo);
+  }
+  r.set("contactEvents", cev);
+
+  // Sprint 3: deterministic audio cues emitted by the simulation (name / position / volume).
+  Json sev = Json::makeArray();
+  for (const SoundEvent& e : game.soundEvents) {
+    Json eo = Json::makeObject();
+    eo.set("name", Json::makeString(e.name));
+    eo.set("pos", jVec3(e.pos));
+    eo.set("volume", Json::makeNumber(e.volume));
+    sev.push(eo);
+  }
+  r.set("soundEvents", sev);
   r.set("distanceTraveled", Json::makeNumber(distance));
 
   char hashBuf[32];

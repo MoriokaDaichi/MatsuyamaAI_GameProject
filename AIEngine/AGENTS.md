@@ -4,7 +4,7 @@
 3 人のチームメンバーがそれぞれの AI（DeepSeek Flash など）で作業する。作業前にこのファイルと `llms.txt` を読むこと。
 
 ## プロジェクトの北極星
-- **Windows ネイティブ（.exe） / C++20 / Direct3D 12**。外部依存は **vendoring 済みの Dear ImGui（`third_party/imgui/`、MIT）のみ**。新規の外部ライブラリ導入は必ず提案・合意してから（勝手に増やさない）。
+- **Windows ネイティブ（.exe） / C++20 / Direct3D 12**。外部依存は **vendoring 済みの Dear ImGui（`third_party/imgui/`、MIT）と cgltf（`third_party/cgltf/`、MIT）のみ**（cgltf は Sprint 1 で glTF/GLB 読み込み用にチーム承認済み）。新規の外部ライブラリ導入は必ず提案・合意してから（勝手に増やさない）。
 - **テキストが正本（Source of Truth）**。シーン・設定・レポート・ログ・AI への依頼メモはすべて JSON。GUI は独自のバイナリ形式を持たず、同じ JSON を読み書きするビューに過ぎない。
 - **AI の操作面は CLI / JSON / ファイル、人間の操作面は AIEngine Studio（`AIEngineStudio.exe`）**。互いの変更はライブリロードで反映し合う。
 - **AI が自分で実装し、起動し、スクリーンショットを見て、自動プレイテストで合否を判定できる** 状態を常に保つ。
@@ -35,14 +35,14 @@ tools\studio.bat                    :: Studio を AIEngine/ から起動（build
 - 終了コード: `sim`/`watch` は合格 0、不合格 1、引数エラー 2。
 
 ## ソース構成（Sprint 0 以降）
-- `aie_core` 静的ライブラリ: `json`, `scene`, `game`, `bot`, `platform_win32`, `png`, `scene_gpu`, `renderer`
+- `aie_core` 静的ライブラリ: `json`, `scene`, `game`, `bot`, `platform_win32`, `png`, `gltf_loader`, `scene_gpu`, `renderer`
 - `imgui` 静的ライブラリ: `third_party/imgui/` の必要ファイルのみ（Win32 + DX12 バックエンド）。`/w` で警告抑止
 - `AIEngine.exe`: `src/main.cpp` のみ（ランタイム CLI）
 - `AIEngineStudio.exe`: `src/studio.cpp` のみ（GUI、`WIN32_EXECUTABLE` + `/ENTRY:mainCRTStartup`）
 
 ## 既知の技術メモ（D3D12 / Win32 / ImGui）
 - **SceneGpu**（`scene_gpu.h/.cpp`）: シェーダ読込・ルートシグネチャ・PSO・4 メッシュ・オフスクリーン RT・深度を所有。`record(cmd, cam, rc, items)` は RT を `RENDER_TARGET` に遷移→描画→`PIXEL_SHADER_RESOURCE` で終える。ランタイム（`Renderer`）はその後 `COPY_SOURCE` に遷移してバックバッファ／読み戻しへコピー。Studio は SRV としてビューポートに描画。
-- **ルートシグネチャ**: ルート定数 4 ブロック（`b0` 32 + `b1` 16 + `b2` 4 + `b3` 4 = 56 DWORD、上限 64）。`b0` = viewProj/camPos/sunDir+fog/ambient/fogColor、`b1` = model、`b2` = color(rgb)+grid(a)、`b3` = emissive(rgb)。増やすときは上限に注意。
+- **ルートシグネチャ**: Sprint 1 で v2 に変更（param0 = Frame 定数 CBV、param1..3 = ルート定数 `b1`/`b2`/`b3`、param4..5 = SRV テーブル `t0`/`t1`）。詳細は下の「レンダリング v2（Sprint 1）」を参照。
 - **HLSL**: `#pragma pack_matrix(row_major)` + `mul(float4(p,1), M)` の行ベクトル規約。C++ 側は DirectXMath の S*R*T をそのまま渡す。`sunDir` は「光源の方向」。HLSL の予約語に注意（`line` などは変数名にできない）。
 - **場所に依存する名前**: MSVC の `/I src` があるため、`src/` に `math.h` や `windows.h` など標準ヘッダと同名のファイルを置かない。
 - **Studio の D3D12 構成**（`studio.cpp` の `Dx12Host`）: デバイス・キュー・スワップチェーン（`R8G8B8A8_UNORM`、FLIP_DISCARD、2 バッファ）・RTV ヒープ・**shader-visible SRV ヒープ（64 個）** を所有。ImGui の DX12 バックエンドには `SrvDescriptorAllocFn/FreeFn` でこのヒープを貸し出す。`SceneGpu` のビューポート SRV は同じヒープから 1 個予約し、`ImTextureID` に `D3D12_GPU_DESCRIPTOR_HANDLE.ptr` を入れて `ImGui::Image(ImTextureRef(id), ...)` で表示する（ImGui 1.93 のテクスチャ API）。
@@ -52,6 +52,12 @@ tools\studio.bat                    :: Studio を AIEngine/ から起動（build
 - **JSON**: オブジェクトは挿入順を保持する `std::vector<std::pair<std::string, Json>>`（旧 `std::map` ではない）。数値は `%.9g`。`json.cpp` のパーサは UTF-8 BOM を許容する（PowerShell 等が付けるため）。
 - **プレイテストハブ**: `runHeadlessPlaytest()` を呼び、`reports/studio_playtest.json` に保存する。`sim` と同じ計算・同じ `stateHash` になる。
 
+- **レンダリング（Sprint 1〜）**: `basic.hlsl` はリニアライティング → フィルミックトーンマップ → ガンマの順。素材色・ambient・fog は sRGB としてリニア化し、ライト（ambient/sun）もリニア前提のため `kExposure = 1.0`。`emissive` は sRGB 風の表示色を `saturate` してリニア化 × `kEmissiveGain (1.15)`、床グリッドは床シェーダー内で加算。空パス `SkyVSMain/SkyPSMain` は深度無効のフルスクリーン三角形で、`gModel`（b1）に `inverse(view * proj)` を入れて本描画前に 1 回だけ `DrawInstanced(3)`。空の地平線色は `fogColor` から導出し、地平線でフォグ色と一致する。
+- **Studio の PNG プレビュー**: `loadTextureCached()` が WIC で BGRA にデコード → アップロードバッファ経由で D3D12 テクスチャ化 → `dx.srvAlloc` から SRV を 1 個予約して `ImTextureID` として返す。GPU が空いている必要があるので、Studio のフレーム冒頭で `dx.waitIdle()` を呼んでから UI を構築する（この waitIdle を消さないこと）。コンテンツ再読込時は `freeAllTextures()` で SRV を返却する。キャッシュは 16 枚を超えると全解放。
+- **Studio のウィンドウサイズ**: プライマリモニタの作業領域（`GetMonitorInfoW` の物理ピクセル）に収まるようクライアントサイズをクランプする。2018x1172 のウィンドウが 2560x1440（125% 表示）の画面に収まる前提でレイアウトを確認している。
+- **レンダリング v2（Sprint 1）**: ルートシグネチャは param0=Frame 定数 CBV、param1..3=ルート定数 b1(16)/b2(4)/b3(4)、param4=SRV テーブル t0（マテリアルテクスチャ）、param5=SRV テーブル t1（シャドウマップ）、静的サンプラ s0（リニアラップ）/s1（比較・未使用でも宣言あり）。gEmissive.w（b3.w）はフラグ（bit0=グリッド床）。SceneGpu::init(device, queue, w, h, shaderPath, srvCpu)。SRV ヒープは 256 個で、index0=シャドウマップ（R32_TYPELESS を DSV D32_FLOAT / SRV R32_FLOAT、2048²）、index1=白 1x1 テクスチャ、index2..=キャッシュしたテクスチャ/モデル埋め込みテクスチャ。シャドウは深度専用パス（ShadowVSMain、法線方向に少し押し出し、PS 無し）→ メインで 3x3 PCF（SampleLevel(gSampler) による手動比較）。ライトは sunDir から XMMatrixLookAtRH＋XMMatrixOrthographicRH(±26, 1..140)。**床メッシュの法線は +Y を明示すること**（以前 pushTri の巻き順で -Y になり、床に太陽光と影が乗らないバグがあった）。
+- **テクスチャ / モデル**: シーン entity に任意で "texture": "assets/..." と "model": "assets/....glb" を追加（EntityDef::texture/model → DrawItem）。同時指定時は model が優先。パスは cwd → exe ディレクトリの順に解決（assets はビルド時に exe 隣へコピー）。ensureTexture() はパス+mtime でキャッシュし、WIC で BGRA デコード→アップロード用コマンドリストで同期アップロード。ensureModel() は loadGltfModel()（cgltf。静的三角形、POSITION/NORMAL/TEXCOORD_0、baseColorFactor/Texture、ノード階層をワールド行列に展開。スキニング/モーフは未適用）で読み込み、プリミティブごとに VB/IB を作成。**cgltf のノード行列は column-major の列ベクトル規約だが、16 float をそのままコピーすれば DirectXMath の row-major 行ベクトル行列として正しい**（転置すると平行移動が w 列に入り投影が壊れる）。モデル描画は inst.matrix * entityMatrix。失敗時はマゼンタのキューブでフォールバックし、takeAssetMessages() に警告を溜める（Studio は毎フレーム先頭で拾ってコンソールへ）。
+- **シーン更新時のアセット再読込**: Studio で texture/model パスを編集すると applySceneEdit → game.load で次フレームの record() が新パスを ensureTexture/ensureModel で読み込む。テクスチャは mtime 変更で再アップロード、モデルは新エントリを追加して modelIndex_ を差し替え（旧リソースは解放せず保持）。
 ## 実装の流れ（推奨）
 1. 変更内容をコンポーネント/データ/CLI/Studio のどこに置くか決める（ゲーム固有のルールは `game.cpp` と `scenes/*.json` に閉じ込める）。
 2. 実装 → `tools\build.bat` → `sim` で合格と `stateHash` 確認 → `watch --shots` または Studio の PrintWindow キャプチャで画像確認。
@@ -59,7 +65,25 @@ tools\studio.bat                    :: Studio を AIEngine/ から起動（build
 4. README / `llms.txt` / AGENTS.md のうち関係するものを更新。
 5. コミットメッセージは「何を」「なぜ」を 1 行で。
 
-## 現在の状態と次の候補（Sprint 1 以降）
-- 完了: Phase 0（D3D12 描画・決定論的 sim・ボット自動テスト・レポート・スクショ読み戻し）、Sprint 0（コアライブラリ化・`SceneGpu` 分離・AIEngine Studio・シーン書き出し・ライブリロード・AIメモ・ヘッドレス実行ヘルパ）
-- 次（Sprint 1）: glTF/GLB 読み込み（スケルトン・モーフ）、テクスチャ（WIC）、PBR＋IBL、シャドウマップ、トーンマップ/MSAA/SSAO/ブルーム、スカイボックス、パーティクル、透過、可変解像度・リサイズ・フルスクリーン・HDR、インスタンシング・カリング・LOD、Blender 自動変換。Studio：アセットサムネイル・インポート、マテリアル/ライティング調整、ギズモ操作
-- その後: Sprint 2（Jolt、キャラクターコントローラ、カメラリグ、入力、状態機械、リプレイ）、Sprint 3（HUD/UI、音、セーブ、設定、ローカライズ）、Sprint 4（MCP、ホットリロード完全版、動画/GIF、検証コマンド、CI、パッケージング、Steamworks、変更レビュー）
+## 現在の状態と次の候補（Sprint 4 以降）
+- 完了: Phase 0（D3D12 描画・決定論的 sim・ボット自動テスト・レポート・スクショ読み戻し）、Sprint 0（コアライブラリ化・`SceneGpu` 分離・AIEngine Studio・シーン書き出し・ライブリロード・AIメモ・ヘッドレス実行ヘルパ）、Sprint 1 コア（シャドウマップ・PNG テクスチャ・glTF/GLB 静的モデル・空・トーンマップ・PNG プレビュー）、Sprint 2 コア（Jolt 物理・各種コライダー・キャラクターコントローラ・接触/トリガーイベント・カメラリグ4種・XInput ゲームパッド・入力スクリプト録画/再生・Studio コライダー可視化/リプレイタブ）、Sprint 3 コア（HUD 2D パス＋GDI 日本語アトラス＋JSON hud、XAudio2 WAV 音声・BGM フェード・3D 距離減衰・`soundEvents`、settings.json・音量/言語/キー割当、`saves/slot1.json` セーブ/復元、ja/en ローカライズ、タイトル/ポーズ/クリアフロー、60Hz 実時間ペーシング、Studio 設定タブ）
+- 次（Sprint 4）: MCP サーバー、ホットリロード完全版、デバッグオーバーレイ、動画/GIF 記録、シーン検証コマンド、CI、配布用パッケージング、クラッシュログ、Steamworks 差し込み口、AI レビュー＋画像比較、変更レビュー画面。持ち越し: インタラクティブ UI キット（ボタン/メニュー）・OGG 音源・音のパンニング、汎用状態機械・タイマー・スポーン・シーン遷移、カプセル/メッシュ/複合コライダー、Studio ギズモ
+
+## Sprint 2 メモ（Jolt Physics）
+- `third_party/JoltPhysics/` に Jolt 5.7.0（MIT）を vendoring（Jolt/ と Build/ のみ）。CMake で `add_subdirectory(... EXCLUDE_FROM_ALL)` し、Jolt 静的ライブラリを `aie_core` にリンク。Jolt ターゲットのコンパイル定義（JPH_DEBUG_RENDERER 等）はディレクトリ伝播するので、Jolt ヘッダを include する側も必ず同じ定義でコンパイルされる（CMake 経由でビルドすること）。
+- **Jolt 初期化順**: `JPH::RegisterDefaultAllocator()` → `JPH::Factory::sInstance = new JPH::Factory()` → `JPH::RegisterTypes()`（`src/physics.cpp` の static ラムダで 1 回だけ）。これを飛ばすと `RegisterTypes()` でクラッシュする。
+- `PhysicsWorld`（`src/physics.h/.cpp`）: シングルスレッド JobSystem（`JobSystemSingleThreaded`）で決定論を維持。ObjectLayer は 0=NON_MOVING（床・壁）、1=MOVING（動的剛体）。`init(arenaHalf, worldGravityY)` が床（上位面 y=0）と不可視の境界壁（中心 ±(arenaHalf+0.5)）を作る。`addStaticBox/addDynamicSphere/addDynamicBox/addCharacter/characterStep/raycast` を提供。
+- `Game` は `PhysicsWorld physics_`（move-only）・`playerCharacter_`・`entityBody_` を所有。`Game::reset()` で物理世界を作り直す。`Game` はコピー不可・ムーブ可（`main.cpp` の runWatch/runSim は `SceneDef` から `Game` を作り直す）。プレイヤーは CharacterVirtual（球半径 playerRadius、静的レイヤのみと衝突＝動く球は透過）。動く球は Jolt 動的球（restitution/friction/velocity）で、`step` ごとに位置・速度を読み戻す。
+- プレイヤーの入力速度計算（加減速）は維持し、`characterSetLinearVelocity` → `characterStep` → 位置読み戻し（アリーナ境界で安全クランプ）→ `physics_.step(dt)`。平地では旧実装と同じ軌跡になり、`stateHash f3dd4c07d56f5920` を維持している。
+- **コライダー / イベント**: `solid` は `scale*0.5` の静的箱（userData = エンティティ番号、world は `kWorldUserData`）。`trigger` は球トリガーで `Game::triggerEvents` に enter/exit を記録。Jolt の `ContactCollector` が接触 begin/end を集め、`Game::contactEvents` に entityA/B（world 含む）と phase を記録（毎ステップ `takeContactEvents()` で drain）。レポート JSON の `triggerEvents` / `contactEvents` に出力。`ContactCollector` はシングルスレッド JobSystem 前提でロックなしに push しているので、マルチスレッド化するなら要ロック。
+- **カメラリグ**: `CameraCfg.mode` = `follow`（既定・旧来の固定追従）/ `thirdPerson`（yawDeg・pitchDeg・distance・`wallAvoid` の Jolt 静的レイキャストで壁の手前へ）/ `firstPerson`（`eyeHeight`・自機メッシュ非表示）/ `orbit`（`distance`=半径・`height`・`orbitSpeedDeg`）。`thirdPerson`/`firstPerson` は `InputState::lookX/lookY` で yaw/pitch を更新し、移動入力をカメラ基準へ回転（yaw=0 では世界軸と同一）。収集で 0.25 秒の決定論的シェイク。既定 `follow` とボット入力（look=0）では `stateHash` 不変。
+- **入力 / リプレイ**: `src/input.h/.cpp` の `InputScript`（`{"version":1,"scene":"...","frameCount":N,"frames":[[x,z,jump(0|1),lookX,lookY],...]}`）を `saveInputScript` / `loadInputScript` で JSON 保存・読込。`Json::dump` は `%.9g` なので float が完全往復し、`--record-input` → `--input` で `stateHash` がビット一致する。`pollGamepad()` は XInput を `LoadLibraryW` で動的ロード（xinput.lib 不要）、`mergeGamepad()` でキーボード入力に合成。CLI `play` は Q/E カメラ回転＋ゲームパッド対応。
+- **Studio**: 下パネル「リプレイ」タブ（`drawReplayTab`）で録画→`replays/studio_replay.json`（git 対象外）保存→読込→「再生にリプレイ入力を使う」→再生、スライダー/前後ボタンは `applyReplayToFrame()` でフレーム 0 から再計算して一時停止（`playMode=2`）。`stepSimulation(st, manualAllowed, recordFrame)` はリプレイ時 `replayFrames[replayFrame]` を適用し、再生中は録画フレームを `recordFrames` に追記。`showColliders` で `drawColliderOverlay()` が RH LookAt/Perspective でワイヤーフレーム（黄=固体箱・水=動的球・紫=トリガー・緑=プレイヤー）をビューポートに重ねる。インスペクターでカメラリグ・`solid`・`trigger` を編集可能。`applyReplayToFrame` は必ず `playMode=2` にする点に注意。
+
+## Sprint 3 メモ（HUD・音・設定/セーブ・ローカライズ・フロー）
+- **HUD**: `src/hud.h`（`HudWidgetDef` / `HudCfg` / `HudContext` / `HudFrameInput`）、`src/font_atlas.*`（GDI で 1024² RGBA アトラスをオンデマンド生成。左上 4×4 は白テクセル予約）、`src/hud_gpu.*`（`HudVSMain`/`HudPSMain` を `shaders/basic.hlsl` の末尾からコンパイル。**シェーダレジスタは b4 / t2 / s2** を使う — 既存の b0..b3 / t0,t1 と衝突させない。`HudGpu::init` の RootSignature も同じ番号）。`SceneGpu::record(cmd, cam, rc, items, const HudFrameInput* hud)` が 3D の後（オフスクショット前）に `HudGpu::draw` を呼ぶ。`SceneGpu` は `HudGpu`/`FontAtlas` を `unique_ptr` で所有し、`SceneGpu()` コンストラクタは cpp 側定義（不完全型のため header で `= default` にしない）。HUD テクスチャアップロードは `HudGpu::uploadAtlas()` が専用の upload コマンドで同期実行（初回作成時は COPY_DEST なので PSR→COPY_DEST バリアを飛ばす）。シーン JSON の `"hud": {"widgets":[...]}` は `scene.cpp` で検証・保存。Studio は `st.showHud` で `HudFrameInput` を渡し、HUD 表示中は Studio 自前のカメラバッジ/凡例/ヒントを隠してクリーンなプレビューにする。
+- **音**: `src/audio.h/.cpp`（XAudio2 を CMake の `xaudio2` でリンク。WAV は 16bit PCM のみ対応・立体/モノラル。`AudioEngine::setConfig` / `setVolumes` / `startBgm` / `stopBgm` / `playEvent` / `update(dt)`。`update` でフェード ramp と終了ボイスの Reap を行うので毎フレーム呼ぶこと）。`AudioCfg`（`master`・`bgm`・`sfx` 配列）は `scene.h` の `SceneDef::audio`、`scene.cpp` で `"audio"` を parse/save。`Game::step` は `soundEvents` に `SoundEvent{"jump"|"collect"|"clear"|"trigger", pos, volume}` を push（reset で clear）。`bot.cpp` のレポート JSON に `soundEvents` を出力。ランタイム/Studio は `soundCursor` で未再生イベントだけを `audio.playEvent(ev, game.camera.eye)` に渡す。`applyReplayToFrame` は `soundCursor = game.soundEvents.size()` にしてスクラブ時に全イベントが鳴らないようにする。サンプル WAV は `assets/sounds/`（生成は手続き合成）。
+- **設定 / セーブ**: `src/settings.*`（`Settings`、`loadSettings("settings.json")` は cwd → exe 隣 → 既定値、`saveSettings`。キー名は `"W"` `"Space"` `"F5"` 等で `keyNameToVk`/`vkToKeyName`、Studio は `imguiKeyFromVk` で ImGuiKey に変換）。`src/savegame.*`（`writeSaveFile` / `readSaveFile`、`Game::saveStateJson` / `loadStateJson` はプレイヤー位置速度・カメラ・取得済み結晶 ID・進入中トリガー・動く球の位置速度・フレーム/時刻/クリア状態を保存。`reset()` 後に `physics_.characterSetPosition` と `physics_.bodySetPosition` で復元）。CLI: `--lang <ja|en>`（play/watch/sim）、`--load-save <file>`（play/watch/sim）、`--save-state <file>`（watch/sim）。手動プレイは F5/F9 で `saves/slot1.json`、P でポーズ、`flow.titleScreen` でタイトル画面。Studio「設定」タブ（`drawSettingsTab`）は音量・言語・キー割当（即時保存）とスロット 1 セーブ/ロード。`settings.json`・`saves/`・`replays/` は `.gitignore` 済み。
+- **ローカライズ / フロー**: `src/localization.*`（`locales/<lang>.json` をフラットな key→string として読む。`tr(key, fallback)`）。HUD の `textKey` は widget の `text` をフォールバックに使う。`SceneDef::titleScreen`（`"flow": {"titleScreen": true}`）は手動プレイのみタイトル表示（watch/sim/Studio は即プレイ）。`HudContext::paused/title` は `main.cpp` の play ループがセットし、`visible: "paused"|"title"|"playing"` の判定に使う。
+- **実時間ペーシング**: `main.cpp` の `paceFrame()` を play と watch のループ末尾で呼ぶ（60Hz）。Studio は main ループで `lastSimTime` / `simAccumulator` を使い、playMode==1 のときだけ 1/60 秒ごとに最大 4 ステップ進める。`sim` は最速のまま。ペーシングを外すと環境によって 9 倍速になるので注意。
+- 未対応（Sprint 4 以降）: ボタン等インタラクティブ UI、OGG、音の左右パンニング、汎用状態機械・タイマー・スポーン・シーン遷移、カプセル/メッシュ/複合コライダー、Studio ギズモ。

@@ -1,4 +1,6 @@
 #pragma once
+#include "json.h"
+#include "physics.h"
 #include "scene.h"
 
 #include <string>
@@ -8,9 +10,11 @@ static constexpr float kFixedDt = 1.0f / 60.0f;
 static constexpr int kFixedHz = 60;
 
 struct InputState {
-  float x = 0.0f;  // +1 = move +X (right / D)
-  float z = 0.0f;  // +1 = move +Z (toward camera / S)
-  bool jump = false;
+  float x = 0.0f;      // +1 = move right (D); camera-relative in thirdPerson / firstPerson camera modes
+  float z = 0.0f;      // +1 = move back (S); world +Z when the camera yaw is 0
+  bool jump = false;   // Space / gamepad A
+  float lookX = 0.0f;  // camera yaw input (-1 left .. +1 right): Q/E keys, right stick X
+  float lookY = 0.0f;  // camera pitch input (+1 up .. -1 down): right stick Y
 };
 
 struct CameraState {
@@ -28,10 +32,31 @@ struct DrawItem {
   Vec3 emissive{0.0f, 0.0f, 0.0f};
   float yaw = 0.0f;
   bool grid = false;
+  std::string texture;  // optional PNG texture for procedural meshes
+  std::string model;    // optional static glTF/GLB model path (replaces the procedural mesh)
 };
 
 struct CollectEvent {
   std::string orbId;
+  int frame = 0;
+  float time = 0.0f;
+};
+
+// Sphere trigger volume event (player enters / leaves an entity with a "trigger" block).
+struct TriggerEvent {
+  std::string entityId;
+  std::string phase;  // "enter" | "exit"
+  int frame = 0;
+  float time = 0.0f;
+};
+
+// Rigid body contact event reported by Jolt (entityBody_ indices; -1 = world floor / walls).
+struct ContactEvent {
+  int entityA = -1;
+  int entityB = -1;
+  std::string entityAId;  // "world" for floor / invisible arena walls
+  std::string entityBId;
+  std::string phase;      // "begin" | "end"
   int frame = 0;
   float time = 0.0f;
 };
@@ -43,6 +68,7 @@ struct Entity {
   float yaw = 0.0f;
   float phase = 0.0f;
   bool active = true;
+  bool triggerInside = false;
 };
 
 // Deterministic fixed-step game simulation. Shared by play, watch and sim modes.
@@ -52,9 +78,22 @@ struct Game {
   int playerIndex = -1;
   float playerRadius = 0.5f;
 
+  // Jolt physics world owned by this Game instance (move-only). The player is a CharacterVirtual;
+  // dynamic spheres are rigid bodies mapped through entityBody_.
+  PhysicsWorld physics_;
+  int playerCharacter_ = -1;
+  std::vector<int> entityBody_;
+
   Vec3 playerVel{0.0f, 0.0f, 0.0f};
   float playerYaw = 0.0f;
   bool playerGrounded = true;
+
+  // Camera rig state (Sprint 2): yaw/pitch in radians for thirdPerson / firstPerson / orbit modes,
+  // and a short deterministic landing/collect shake timer.
+  float camYawRad_ = 0.0f;
+  float camPitchRad_ = 0.0f;
+  float shakeTime_ = 0.0f;
+  static constexpr float kShakeDuration = 0.25f;
 
   int frame = 0;
   float time = 0.0f;
@@ -65,17 +104,27 @@ struct Game {
 
   CameraState camera;
   std::vector<CollectEvent> events;
+  std::vector<TriggerEvent> triggerEvents;
+  std::vector<ContactEvent> contactEvents;
+  std::vector<SoundEvent> soundEvents;  // deterministic audio cues (played by runtime/Studio, exported in reports)
 
   void load(const SceneDef& def);
   void reset();
   void step(const InputState& in, float dt);
 
   Vec3 playerPos() const { return entities[playerIndex].pos; }
+  float cameraYaw() const { return camYawRad_; }
+  float cameraPitch() const { return camPitchRad_; }
+  HudContext hudContext() const;
+
+  // Save / restore the full deterministic simulation state (player, collected orbs, trigger state, dynamic bodies).
+  Json saveStateJson() const;
+  bool loadStateJson(const Json& j, std::string* errOut = nullptr);
   int nearestOrbIndex() const;   // -1 if none active
   float nearestOrbDist() const;  // horizontal distance, 1e9 when none active
 
   void buildDrawList(std::vector<DrawItem>& out) const;
 
 private:
-  void updateCamera();
+  void updateCamera(const InputState& in, float dt);
 };

@@ -2,7 +2,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <stdexcept>
+
+namespace {
+constexpr float kPi = 3.14159265358979f;
+constexpr float kDegToRad = kPi / 180.0f;
+constexpr float kLookYawSpeed = 2.2f;    // rad/s at full lookX
+constexpr float kLookPitchSpeed = 1.4f;  // rad/s at full lookY
+}  // namespace
 
 void Game::load(const SceneDef& def) {
   scene = def;
@@ -28,6 +36,9 @@ void Game::reset() {
   frame = 0;
   time = 0.0f;
   events.clear();
+  triggerEvents.clear();
+  contactEvents.clear();
+  soundEvents.clear();
 
   int orbCounter = 0;
   for (int i = 0; i < (int)scene.entities.size(); ++i) {
@@ -39,7 +50,9 @@ void Game::reset() {
     e.yaw = 0.0f;
     e.phase = 0.0f;
     e.active = true;
-    if (d.collectible) {
+    e.triggerInside = false;
+    // The player is never a collectible: if it were, it would pick itself up at frame 1 (distance 0) and vanish.
+    if (d.collectible && i != playerIndex) {
       totalOrbs++;
       e.phase = (float)orbCounter * 0.77f;
       orbCounter++;
@@ -51,7 +64,26 @@ void Game::reset() {
   playerVel = Vec3(0.0f, 0.0f, 0.0f);
   playerYaw = 0.0f;
   playerGrounded = true;
-  updateCamera();
+  camYawRad_ = scene.camera.yawDeg * kDegToRad;
+  camPitchRad_ = clampf(scene.camera.pitchDeg * kDegToRad, -1.3f, 1.3f);
+  shakeTime_ = 0.0f;
+
+  // Rebuild the Jolt physics world: floor + invisible walls, dynamic rigid bodies, player character.
+  physics_.init(scene.arenaHalf, -20.0f);
+  entityBody_.assign(entities.size(), -1);
+  for (int i = 0; i < (int)entities.size(); ++i) {
+    const EntityDef& d = scene.entities[i];
+    if (i == playerIndex) continue;
+    const uint32_t userData = static_cast<uint32_t>(i);
+    if (d.dynamic) {
+      entityBody_[i] = physics_.addDynamicSphere(d.pos, d.radius, d.velocity, d.restitution, 0.6f, userData);
+    } else if (d.solid) {
+      // Static box collider for cube-mesh entities (half extents = scale * 0.5).
+      entityBody_[i] = physics_.addStaticBox(d.pos, Vec3(d.scale.x * 0.5f, d.scale.y * 0.5f, d.scale.z * 0.5f), userData);
+    }
+  }
+  playerCharacter_ = physics_.addCharacter(entities[playerIndex].pos, playerRadius);
+  updateCamera(InputState{}, 0.0f);
 }
 
 void Game::step(const InputState& inRaw, float dt) {
@@ -62,10 +94,31 @@ void Game::step(const InputState& inRaw, float dt) {
   Entity& p = entities[playerIndex];
 
   InputState in = inRaw;
+  // --- Camera rig look input (thirdPerson / firstPerson modes rotate the rig with lookX / lookY).
+  const bool lookMode = cameraUsesLook(scene.camera.mode);
+  if (lookMode) {
+    camYawRad_ += in.lookX * kLookYawSpeed * dt;
+    camPitchRad_ -= in.lookY * kLookPitchSpeed * dt;
+    if (scene.camera.mode == "firstPerson") {
+      camPitchRad_ = clampf(camPitchRad_, -1.2f, 1.2f);
+    } else {
+      camPitchRad_ = clampf(camPitchRad_, -0.25f, 1.25f);
+    }
+  }
   float inMag = std::sqrt(in.x * in.x + in.z * in.z);
   if (inMag > 1.0f) {
     in.x /= inMag;
     in.z /= inMag;
+  }
+  // Camera-relative movement for orbiting / first-person rigs: input (x = right, z = back) rotated by camera yaw.
+  // At yaw 0 deg this is identical to world axes (x = +X, z = +Z), so the default camera and bots are unchanged.
+  if (lookMode) {
+    const float cy = std::cos(camYawRad_);
+    const float sy = std::sin(camYawRad_);
+    const float wx = cy * in.x - sy * in.z;
+    const float wz = sy * in.x + cy * in.z;
+    in.x = wx;
+    in.z = wz;
   }
 
   // --- Player horizontal movement: accelerate toward desired velocity, then clamp to arena.
@@ -88,30 +141,30 @@ void Game::step(const InputState& inRaw, float dt) {
     }
   }
 
-  const float limit = std::max(0.0f, scene.arenaHalf - playerRadius);
-  p.pos.x += playerVel.x * dt;
-  p.pos.z += playerVel.z * dt;
-  if (p.pos.x < -limit) { p.pos.x = -limit; if (playerVel.x < 0.0f) playerVel.x = 0.0f; }
-  if (p.pos.x > limit) { p.pos.x = limit; if (playerVel.x > 0.0f) playerVel.x = 0.0f; }
-  if (p.pos.z < -limit) { p.pos.z = -limit; if (playerVel.z < 0.0f) playerVel.z = 0.0f; }
-  if (p.pos.z > limit) { p.pos.z = limit; if (playerVel.z > 0.0f) playerVel.z = 0.0f; }
-
-  // --- Jump / vertical movement.
+  // --- Character controller (Jolt CharacterVirtual): jump/gravity, move against floor and arena walls.
   if (in.jump && playerGrounded) {
     playerVel.y = scene.player.jumpSpeed;
     playerGrounded = false;
+    soundEvents.push_back(SoundEvent{"jump", p.pos, 1.0f});
   }
   if (!playerGrounded) {
     playerVel.y += scene.player.gravity * dt;
-    p.pos.y += playerVel.y * dt;
-    if (p.pos.y <= playerRadius) {
-      p.pos.y = playerRadius;
-      playerVel.y = 0.0f;
-      playerGrounded = true;
-    }
   } else {
-    p.pos.y = playerRadius;
     playerVel.y = 0.0f;
+  }
+  physics_.characterSetLinearVelocity(playerCharacter_, playerVel);
+  physics_.characterStep(playerCharacter_, dt, scene.player.gravity);
+  {
+    const Vec3 cp = physics_.characterPosition(playerCharacter_);
+    const float limit = std::max(0.0f, scene.arenaHalf - playerRadius);
+    p.pos.x = clampf(cp.x, -limit, limit);
+    p.pos.z = clampf(cp.z, -limit, limit);
+    p.pos.y = std::max(cp.y, playerRadius);
+    playerGrounded = physics_.characterSupported(playerCharacter_);
+    if (playerGrounded && playerVel.y < 0.0f) playerVel.y = 0.0f;
+    // Drop velocity components when the safety clamp stops the character at an arena boundary.
+    if (cp.x < -limit || cp.x > limit) playerVel.x = 0.0f;
+    if (cp.z < -limit || cp.z > limit) playerVel.z = 0.0f;
   }
 
   // --- Facing direction (visual only).
@@ -119,42 +172,46 @@ void Game::step(const InputState& inRaw, float dt) {
   if (hSpeed > 0.5f) {
     const float target = std::atan2(playerVel.x, playerVel.z);
     float delta = target - playerYaw;
-    while (delta > 3.14159265f) delta -= 6.2831853f;
-    while (delta < -3.14159265f) delta += 6.2831853f;
+    while (delta > kPi) delta -= 2.0f * kPi;
+    while (delta < -kPi) delta += 2.0f * kPi;
     playerYaw += delta * std::min(1.0f, 12.0f * dt);
   }
 
-  // --- Dynamic spheres (decorative bouncers) against the floor.
+  // --- Dynamic rigid bodies (Jolt): step the world and read back sphere transforms.
+  physics_.step(dt);
   for (int i = 0; i < (int)entities.size(); ++i) {
-    if (i == playerIndex) continue;
+    if (i == playerIndex || entityBody_[i] < 0 || !entities[i].def.dynamic) continue;
     Entity& e = entities[i];
-    if (!e.def.dynamic) continue;
-    e.vel.y += e.def.gravity * dt;
-    e.pos.x += e.vel.x * dt;
-    e.pos.y += e.vel.y * dt;
-    e.pos.z += e.vel.z * dt;
-    if (e.pos.y <= e.def.radius) {
-      e.pos.y = e.def.radius;
-      if (e.vel.y < 0.0f) {
-        const float impact = -e.vel.y;
-        if (impact < 1.0f) {
-          e.vel.y = 0.0f;
-          const float fr = std::max(0.0f, 1.0f - 1.2f * dt);
-          e.vel.x *= fr;
-          e.vel.z *= fr;
-        } else {
-          e.vel.y = impact * e.def.restitution;
-          e.vel.x *= 0.94f;
-          e.vel.z *= 0.94f;
-        }
+    e.pos = physics_.bodyPosition(entityBody_[i]);
+    e.vel = physics_.bodyLinearVelocity(entityBody_[i]);
+  }
+
+  // --- Rigid body contact events (Jolt ContactListener, drained every step).
+  {
+    auto idFor = [&](uint32_t u) -> const std::string& {
+      if (u >= entities.size()) {
+        static const std::string kWorld = "world";
+        return kWorld;
       }
+      return entities[static_cast<size_t>(u)].def.id;
+    };
+    for (const PhysicsContactEvent& pc : physics_.takeContactEvents()) {
+      ContactEvent ce;
+      ce.entityA = pc.userA < entities.size() ? static_cast<int>(pc.userA) : -1;
+      ce.entityB = pc.userB < entities.size() ? static_cast<int>(pc.userB) : -1;
+      ce.entityAId = idFor(pc.userA);
+      ce.entityBId = idFor(pc.userB);
+      ce.phase = pc.began ? "begin" : "end";
+      ce.frame = frame;
+      ce.time = time;
+      contactEvents.push_back(ce);
     }
   }
 
   // --- Collectibles: bob, spin, and check pickup against the player.
   for (int i = 0; i < (int)entities.size(); ++i) {
     Entity& e = entities[i];
-    if (!e.def.collectible || !e.active) continue;
+    if (i == playerIndex || !e.def.collectible || !e.active) continue;
     if (e.def.bobAmp != 0.0f || e.def.bobFreq != 0.0f) {
       e.pos.y = e.def.pos.y + e.def.bobAmp * std::sin(time * e.def.bobFreq + e.phase);
     }
@@ -166,18 +223,200 @@ void Game::step(const InputState& inRaw, float dt) {
         e.active = false;
         collected++;
         events.push_back(CollectEvent{e.def.id, frame, time});
+        soundEvents.push_back(SoundEvent{"collect", e.pos, 1.0f});
+        shakeTime_ = kShakeDuration;
       }
+    }
+  }
+
+  // --- Trigger volumes: emit enter / exit events when the player crosses the sphere boundary.
+  for (int i = 0; i < (int)entities.size(); ++i) {
+    Entity& e = entities[i];
+    if (!e.def.trigger || i == playerIndex) continue;
+    const float dx = p.pos.x - e.pos.x;
+    const float dy = p.pos.y - e.pos.y;
+    const float dz = p.pos.z - e.pos.z;
+    const bool inside = (dx * dx + dy * dy + dz * dz) <= e.def.triggerRadius * e.def.triggerRadius;
+    if (inside != e.triggerInside) {
+      e.triggerInside = inside;
+      triggerEvents.push_back(TriggerEvent{e.def.id, inside ? "enter" : "exit", frame, time});
+      if (inside) soundEvents.push_back(SoundEvent{"trigger", e.pos, 0.8f});
     }
   }
 
   if (!cleared && totalOrbs > 0 && collected >= totalOrbs) {
     cleared = true;
     framesSinceClear = 0;
+    soundEvents.push_back(SoundEvent{"clear", p.pos, 1.0f});
   } else if (cleared) {
     framesSinceClear++;
   }
 
-  updateCamera();
+  updateCamera(in, dt);
+}
+
+Json Game::saveStateJson() const {
+  auto vec3Json = [](const Vec3& v) {
+    Json a = Json::makeArray();
+    a.push(Json::makeNumber(v.x));
+    a.push(Json::makeNumber(v.y));
+    a.push(Json::makeNumber(v.z));
+    return a;
+  };
+  Json j = Json::makeObject();
+  j.set("version", Json::makeNumber(1));
+  j.set("frame", Json::makeNumber(frame));
+  j.set("time", Json::makeNumber(time));
+  j.set("cleared", Json::makeBool(cleared));
+  j.set("framesSinceClear", Json::makeNumber(framesSinceClear));
+  j.set("collectedCount", Json::makeNumber(collected));
+
+  const Entity& p = entities[playerIndex];
+  Json pj = Json::makeObject();
+  pj.set("pos", vec3Json(p.pos));
+  pj.set("vel", vec3Json(playerVel));
+  pj.set("yaw", Json::makeNumber(playerYaw));
+  pj.set("grounded", Json::makeBool(playerGrounded));
+  pj.set("camYaw", Json::makeNumber(camYawRad_));
+  pj.set("camPitch", Json::makeNumber(camPitchRad_));
+  j.set("player", pj);
+
+  Json orbs = Json::makeArray();
+  Json trigs = Json::makeArray();
+  Json bodies = Json::makeArray();
+  for (int i = 0; i < (int)entities.size(); ++i) {
+    if (i == playerIndex) continue;
+    const Entity& e = entities[i];
+    if (e.def.collectible && !e.active) orbs.push(Json::makeString(e.def.id));
+    if (e.def.trigger && e.triggerInside) trigs.push(Json::makeString(e.def.id));
+    if (e.def.dynamic) {
+      Json b = Json::makeObject();
+      b.set("id", Json::makeString(e.def.id));
+      b.set("pos", vec3Json(e.pos));
+      b.set("vel", vec3Json(e.vel));
+      bodies.push(b);
+    }
+  }
+  j.set("collectedOrbs", orbs);
+  j.set("activeTriggers", trigs);
+  j.set("bodies", bodies);
+  return j;
+}
+
+bool Game::loadStateJson(const Json& j, std::string* errOut) {
+  auto fail = [&](const std::string& msg) {
+    if (errOut) *errOut = msg;
+    return false;
+  };
+  if (!j.isObject()) return fail("state must be an object");
+  if (!j.has("player") || !j.at("player").isObject()) return fail("state.player is missing");
+  const Json& pj = j.at("player");
+  auto readV3 = [](const Json& obj, const char* key, Vec3& out) -> bool {
+    if (!obj.has(key)) return false;
+    const Json& a = obj.at(key);
+    if (!a.isArray() || a.size() != 3 || !a[0].isNumber() || !a[1].isNumber() || !a[2].isNumber()) return false;
+    out = Vec3(a[0].f(0.0f), a[1].f(0.0f), a[2].f(0.0f));
+    return true;
+  };
+  Vec3 ppos;
+  Vec3 pvel;
+  if (!readV3(pj, "pos", ppos) || !readV3(pj, "vel", pvel)) return fail("state.player.pos / vel are invalid");
+
+  struct BodySave {
+    std::string id;
+    Vec3 pos;
+    Vec3 vel;
+  };
+  std::vector<BodySave> bodies;
+  if (j.has("bodies")) {
+    if (!j.at("bodies").isArray()) return fail("state.bodies must be an array");
+    for (const Json& b : j.at("bodies").arrayValue) {
+      if (!b.isObject()) return fail("state.bodies entries must be objects");
+      BodySave bs;
+      bs.id = b.has("id") ? b.at("id").string("") : "";
+      if (bs.id.empty() || !readV3(b, "pos", bs.pos) || !readV3(b, "vel", bs.vel)) return fail("state.bodies entry invalid");
+      bodies.push_back(bs);
+    }
+  }
+  std::vector<std::string> inactiveOrbs;
+  if (j.has("collectedOrbs")) {
+    if (!j.at("collectedOrbs").isArray()) return fail("state.collectedOrbs must be an array");
+    for (const Json& idj : j.at("collectedOrbs").arrayValue) {
+      if (idj.isString()) inactiveOrbs.push_back(idj.string(""));
+    }
+  }
+  std::vector<std::string> activeTriggers;
+  if (j.has("activeTriggers")) {
+    if (!j.at("activeTriggers").isArray()) return fail("state.activeTriggers must be an array");
+    for (const Json& idj : j.at("activeTriggers").arrayValue) {
+      if (idj.isString()) activeTriggers.push_back(idj.string(""));
+    }
+  }
+
+  // Everything validated: rebuild the world and apply the saved state.
+  reset();
+  frame = std::max(0, j.has("frame") ? j.at("frame").i(0) : 0);
+  time = std::max(0.0f, j.has("time") ? j.at("time").f(0.0f) : 0.0f);
+  Entity& p = entities[playerIndex];
+  p.pos = ppos;
+  p.vel = pvel;
+  playerVel = pvel;
+  playerYaw = pj.has("yaw") ? pj.at("yaw").f(0.0f) : 0.0f;
+  playerGrounded = pj.has("grounded") ? pj.at("grounded").boolean(false) : true;
+  camYawRad_ = pj.has("camYaw") ? pj.at("camYaw").f(0.0f) : scene.camera.yawDeg * kDegToRad;
+  camPitchRad_ = pj.has("camPitch") ? pj.at("camPitch").f(0.0f) : clampf(scene.camera.pitchDeg * kDegToRad, -1.3f, 1.3f);
+  physics_.characterSetPosition(playerCharacter_, p.pos);
+
+  collected = 0;
+  for (int i = 0; i < (int)entities.size(); ++i) {
+    Entity& e = entities[i];
+    if (i == playerIndex) continue;
+    if (e.def.collectible) {
+      for (const std::string& id : inactiveOrbs) {
+        if (e.def.id == id) {
+          e.active = false;
+          break;
+        }
+      }
+      if (!e.active) collected++;
+    }
+    if (e.def.trigger) {
+      for (const std::string& id : activeTriggers) {
+        if (e.def.id == id) {
+          e.triggerInside = true;
+          break;
+        }
+      }
+    }
+  }
+  for (const BodySave& bs : bodies) {
+    for (int i = 0; i < (int)entities.size(); ++i) {
+      if (i == playerIndex || !entities[i].def.dynamic || entities[i].def.id != bs.id) continue;
+      entities[i].pos = bs.pos;
+      entities[i].vel = bs.vel;
+      if (entityBody_[i] >= 0) physics_.bodySetPosition(entityBody_[i], bs.pos, bs.vel);
+    }
+  }
+  cleared = j.has("cleared") ? j.at("cleared").boolean(false) : (totalOrbs > 0 && collected >= totalOrbs);
+  framesSinceClear = cleared ? std::max(0, j.has("framesSinceClear") ? j.at("framesSinceClear").i(0) : 0) : 0;
+  shakeTime_ = 0.0f;
+  events.clear();
+  triggerEvents.clear();
+  contactEvents.clear();
+  soundEvents.clear();
+  updateCamera(InputState{}, 0.0f);
+  return true;
+}
+
+HudContext Game::hudContext() const {
+  HudContext c;
+  c.collected = collected;
+  c.total = totalOrbs;
+  c.remaining = std::max(0, totalOrbs - collected);
+  c.frame = frame;
+  c.time = time;
+  c.cleared = cleared;
+  return c;
 }
 
 int Game::nearestOrbIndex() const {
@@ -186,7 +425,7 @@ int Game::nearestOrbIndex() const {
   const Vec3 p = entities[playerIndex].pos;
   for (int i = 0; i < (int)entities.size(); ++i) {
     const Entity& e = entities[i];
-    if (!e.def.collectible || !e.active) continue;
+    if (i == playerIndex || !e.def.collectible || !e.active) continue;
     const float dx = e.pos.x - p.x;
     const float dz = e.pos.z - p.z;
     const float d2 = dx * dx + dz * dz;
@@ -208,12 +447,69 @@ float Game::nearestOrbDist() const {
   return std::sqrt(dx * dx + dz * dz);
 }
 
-void Game::updateCamera() {
+void Game::updateCamera(const InputState& in, float dt) {
+  (void)in;
+  const CameraCfg& c = scene.camera;
   const Vec3 p = entities[playerIndex].pos;
-  const Vec3 base(p.x, playerRadius, p.z);
-  camera.eye = Vec3(base.x, base.y + scene.camera.height, base.z + scene.camera.distance);
-  camera.target = Vec3(base.x, base.y + scene.camera.lookY, base.z + scene.camera.lookZ);
-  camera.fovDeg = scene.camera.fovDeg;
+  if (c.mode == "thirdPerson") {
+    const float cy = std::cos(camYawRad_);
+    const float sy = std::sin(camYawRad_);
+    const float cp = std::cos(camPitchRad_);
+    const float sp = std::sin(camPitchRad_);
+    // Forward direction of the rig: yaw 0 looks toward -Z. Positive pitch looks down.
+    const Vec3 fwd(sy * cp, -sp, -cy * cp);
+    const Vec3 target(p.x, p.y + c.lookY, p.z);
+    float dist = std::max(1.0f, c.distance);
+    Vec3 eye = target - fwd * dist;
+    if (c.wallAvoid) {
+      // Cast from the look-at target toward the desired eye position; pull the camera in front of static walls.
+      const Vec3 towardEye = fwd * -1.0f;
+      Vec3 hit;
+      if (physics_.raycast(target, towardEye, dist + 0.3f, &hit, true)) {
+        const float hitDist = vlen(hit - target);
+        dist = clampf(hitDist - 0.3f, 0.6f, dist);
+        eye = target - fwd * dist;
+      }
+      if (eye.y < 0.3f) eye.y = 0.3f;
+    }
+    camera.eye = eye;
+    camera.target = target;
+  } else if (c.mode == "firstPerson") {
+    const float cy = std::cos(camYawRad_);
+    const float sy = std::sin(camYawRad_);
+    const float cp = std::cos(camPitchRad_);
+    const float sp = std::sin(camPitchRad_);
+    const Vec3 fwd(sy * cp, -sp, -cy * cp);
+    camera.eye = Vec3(p.x, p.y + c.eyeHeight, p.z);
+    camera.target = camera.eye + fwd;
+  } else if (c.mode == "orbit") {
+    const float radius = std::max(6.0f, c.distance);
+    const float ang = camYawRad_ + time * c.orbitSpeedDeg * kDegToRad;
+    camera.eye = Vec3(std::sin(ang) * radius, c.height, std::cos(ang) * radius);
+    camera.target = Vec3(0.0f, c.lookY, 0.0f);
+  } else {
+    // Legacy fixed-offset follow camera (Sprint 0/1 default, preserved exactly for existing scenes/bots).
+    const Vec3 base(p.x, playerRadius, p.z);
+    camera.eye = Vec3(base.x, base.y + c.height, base.z + c.distance);
+    camera.target = Vec3(base.x, base.y + c.lookY, base.z + c.lookZ);
+  }
+  camera.fovDeg = c.fovDeg;
+
+  // Deterministic collect / landing shake: short decaying sinusoid applied to eye and target.
+  if (shakeTime_ > 0.0f) {
+    shakeTime_ = std::max(0.0f, shakeTime_ - dt);
+    const float k = shakeTime_ / kShakeDuration;
+    const float amp = 0.11f * k * k;
+    const float ox = std::sin(time * 61.0f) * amp;
+    const float oy = std::sin(time * 73.0f + 1.3f) * amp;
+    const float oz = std::sin(time * 47.0f + 2.1f) * amp;
+    camera.eye.x += ox;
+    camera.eye.y += oy;
+    camera.eye.z += oz;
+    camera.target.x += ox * 0.5f;
+    camera.target.y += oy * 0.5f;
+    camera.target.z += oz * 0.5f;
+  }
 }
 
 void Game::buildDrawList(std::vector<DrawItem>& out) const {
@@ -222,6 +518,7 @@ void Game::buildDrawList(std::vector<DrawItem>& out) const {
   for (int i = 0; i < (int)entities.size(); ++i) {
     const Entity& e = entities[i];
     if (!e.active) continue;
+    if (i == playerIndex && scene.camera.mode == "firstPerson") continue;  // hide own mesh in first person
     DrawItem d;
     d.mesh = e.def.mesh;
     d.pos = e.pos;
@@ -230,6 +527,8 @@ void Game::buildDrawList(std::vector<DrawItem>& out) const {
     d.emissive = e.def.emissive;
     d.yaw = (i == playerIndex) ? playerYaw : e.yaw;
     d.grid = e.def.grid;
+    d.texture = e.def.texture;
+    d.model = e.def.model;
     out.push_back(d);
   }
 }
