@@ -1,0 +1,351 @@
+#include "validate.h"
+
+#include "platform_win32.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <set>
+#include <unordered_map>
+
+namespace {
+
+namespace fs = std::filesystem;
+
+fs::path pathFromUtf8(const std::string& s) {
+  if (s.empty()) return fs::path();
+  const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+  std::wstring w(static_cast<size_t>(n), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+  return fs::path(w);
+}
+
+std::string resolveFile(const std::string& rootDir, const std::string& rel) {
+  if (rel.empty()) return std::string();
+  std::error_code ec;
+  const fs::path rp = pathFromUtf8(rel);
+  if (rp.is_absolute()) return fs::exists(rp, ec) ? rp.string() : std::string();
+  if (!rootDir.empty()) {
+    const fs::path p = pathFromUtf8(rootDir) / rp;
+    if (fs::exists(p, ec)) return p.string();
+  }
+  const fs::path cwdp = fs::current_path(ec) / rp;
+  if (fs::exists(cwdp, ec)) return cwdp.string();
+  const fs::path exep = fs::path(exeDirWide()) / rp;
+  if (fs::exists(exep, ec)) return exep.string();
+  return std::string();
+}
+
+bool fileStartsWith(const std::string& path, const char* magic, size_t n) {
+  std::ifstream f(pathFromUtf8(path), std::ios::binary);
+  if (!f) return false;
+  char buf[16]{};
+  f.read(buf, static_cast<std::streamsize>(n));
+  return f.gcount() == static_cast<std::streamsize>(n) && std::memcmp(buf, magic, n) == 0;
+}
+
+bool inspectWav(const std::string& path, int& channels, int& sampleRate, int& bits, float& duration) {
+  std::ifstream f(pathFromUtf8(path), std::ios::binary);
+  if (!f) return false;
+  std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  if (bytes.size() < 12 || std::memcmp(bytes.data(), "RIFF", 4) != 0 || std::memcmp(bytes.data() + 8, "WAVE", 4) != 0)
+    return false;
+  auto rd16 = [](const uint8_t* p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); };
+  auto rd32 = [](const uint8_t* p) {
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16) |
+           (static_cast<uint32_t>(p[3]) << 24);
+  };
+  size_t pos = 12;
+  bool gotFmt = false;
+  bool gotData = false;
+  size_t dataBytes = 0;
+  channels = 0;
+  sampleRate = 0;
+  bits = 0;
+  while (pos + 8 <= bytes.size()) {
+    const uint8_t* id = bytes.data() + pos;
+    const uint32_t sz = rd32(bytes.data() + pos + 4);
+    const size_t body = pos + 8;
+    if (body + sz > bytes.size()) break;
+    if (std::memcmp(id, "fmt ", 4) == 0 && sz >= 16) {
+      const uint16_t tag = rd16(bytes.data() + body);
+      channels = rd16(bytes.data() + body + 2);
+      sampleRate = static_cast<int>(rd32(bytes.data() + body + 4));
+      bits = rd16(bytes.data() + body + 14);
+      gotFmt = (tag == 1);
+    } else if (std::memcmp(id, "data", 4) == 0) {
+      gotData = true;
+      dataBytes = sz;
+    }
+    pos = body + sz + (sz & 1u);
+  }
+  if (!gotFmt || !gotData || sampleRate <= 0 || channels <= 0 || bits != 16) return false;
+  const int blockAlign = channels * 2;
+  duration = static_cast<float>(dataBytes / static_cast<size_t>(blockAlign)) / static_cast<float>(sampleRate);
+  return true;
+}
+
+bool isKnownToken(const std::string& name) {
+  return name == "collected" || name == "remaining" || name == "total" || name == "time" || name == "frame";
+}
+
+void checkTokens(const std::string& text, const std::string& where, const char* severity, ValidationResult& out) {
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (text[i] != '{') continue;
+    const size_t close = text.find('}', i + 1);
+    if (close == std::string::npos) break;
+    const std::string name = text.substr(i + 1, close - i - 1);
+    const bool ok = std::all_of(name.begin(), name.end(), [](unsigned char c) {
+      return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+    });
+    if (ok && !name.empty() && !isKnownToken(name)) {
+      out.issues.push_back(ValidationIssue{severity, where + ": unknown placeholder '{" + name +
+                                                        "}' (known: {collected} {remaining} {total} {time} {frame})"});
+      if (std::string(severity) == "error") out.errorCount++;
+      else out.warningCount++;
+    }
+    i = close;
+  }
+}
+
+void addError(ValidationResult& out, const std::string& msg) {
+  out.issues.push_back(ValidationIssue{"error", msg});
+  out.errorCount++;
+}
+
+void addWarning(ValidationResult& out, const std::string& msg) {
+  out.issues.push_back(ValidationIssue{"warning", msg});
+  out.warningCount++;
+}
+
+}  // namespace
+
+ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir) {
+  ValidationResult out;
+  out.entityCount = static_cast<int>(scene.entities.size());
+  out.hudWidgetCount = static_cast<int>(scene.hud.widgets.size());
+  out.sfxCount = static_cast<int>(scene.audio.sfx.size());
+  for (const EntityDef& e : scene.entities) {
+    if (e.collectible) out.collectibleCount++;
+    if (e.trigger) out.triggerCount++;
+    if (e.solid) out.solidCount++;
+    if (e.dynamic) out.dynamicCount++;
+  }
+
+  // ------------------------------------------------------------ Entities
+  std::set<std::string> ids;
+  int playerCount = 0;
+  int orbCount = 0;
+  for (size_t i = 0; i < scene.entities.size(); ++i) {
+    const EntityDef& e = scene.entities[i];
+    const std::string where = "entity '" + e.id + "'";
+    if (e.id.empty()) addError(out, "entity #" + std::to_string(i + 1) + " has an empty id");
+    if (!ids.insert(e.id).second) addError(out, "duplicate entity id '" + e.id + "'");
+    if (e.id.find_first_of(" \t") != std::string::npos) addWarning(out, where + ": id contains whitespace");
+    if (e.id == "player") playerCount++;
+    if (e.scale.x <= 0.0f || e.scale.y <= 0.0f || e.scale.z <= 0.0f)
+      addError(out, where + ": scale must be positive (got " + std::to_string(e.scale.x) + ", " +
+                        std::to_string(e.scale.y) + ", " + std::to_string(e.scale.z) + ")");
+    if (e.pos.x < -scene.arenaHalf - 2.0f || e.pos.x > scene.arenaHalf + 2.0f || e.pos.z < -scene.arenaHalf - 2.0f ||
+        e.pos.z > scene.arenaHalf + 2.0f)
+      addWarning(out, where + ": position is outside the arena (arenaHalf=" + std::to_string(scene.arenaHalf) + ")");
+    if (e.pos.y < -0.5f) addWarning(out, where + ": position is below the floor (y=" + std::to_string(e.pos.y) + ")");
+    if (e.dynamic && e.radius <= 0.0f) addError(out, where + ": dynamic body radius must be > 0");
+    if (e.solid && e.mesh != MeshKind::Cube)
+      addWarning(out, where + ": 'solid' uses a box collider sized by 'scale'; this mesh is not a cube");
+    if (e.collectible) {
+      orbCount++;
+      if (e.collectRadius <= 0.0f) addError(out, where + ": collectible radius must be > 0");
+      if (e.mesh != MeshKind::Diamond) addWarning(out, where + ": collectible is usually a 'diamond' mesh");
+      if (std::fabs(e.pos.x) > scene.arenaHalf || std::fabs(e.pos.z) > scene.arenaHalf)
+        addWarning(out, where + ": collectible center is outside the arena walls and may be unreachable");
+    }
+    if (e.trigger && e.triggerRadius <= 0.0f) addError(out, where + ": trigger radius must be > 0");
+    if (e.dynamic && e.trigger) addWarning(out, where + ": moving entity with a trigger emits enter/exit as it moves");
+    if (e.id == "player") {
+      if (e.collectible) addError(out, where + ": the player cannot be a collectible");
+      if (std::fabs(e.pos.x) > scene.arenaHalf || std::fabs(e.pos.z) > scene.arenaHalf)
+        addError(out, where + ": player start position is outside the arena");
+      if (e.pos.y < scene.player.radius - 0.05f)
+        addWarning(out, where + ": player start is below ground and will be lifted to y=radius");
+    }
+    // Asset references
+    if (!e.texture.empty()) {
+      const std::string tp = resolveFile(rootDir, e.texture);
+      if (tp.empty()) {
+        addError(out, where + ": texture file not found: " + e.texture);
+      } else if (!fileStartsWith(tp, "\x89PNG\r\n\x1a\n", 8)) {
+        addError(out, where + ": texture is not a PNG file (expected PNG signature): " + e.texture);
+      }
+    }
+    if (!e.model.empty()) {
+      const std::string mp = resolveFile(rootDir, e.model);
+      if (mp.empty()) {
+        addError(out, where + ": model file not found: " + e.model);
+      } else {
+        const bool glb = fileStartsWith(mp, "glTF", 4);
+        bool gltfJson = false;
+        {
+          std::ifstream mf(pathFromUtf8(mp), std::ios::binary);
+          std::string head(256, '\0');
+          mf.read(head.data(), 256);
+          head.resize(static_cast<size_t>(mf.gcount()));
+          const size_t first = head.find_first_not_of(" \t\r\n");
+          gltfJson = first != std::string::npos && head[first] == '{';
+        }
+        if (!glb && !gltfJson) addError(out, where + ": model is not a glTF/GLB file: " + e.model);
+      }
+    }
+  }
+  if (playerCount != 1) addError(out, "scene must contain exactly one entity with id 'player' (found " +
+                                         std::to_string(playerCount) + ")");
+  if (orbCount == 0) addWarning(out, "scene has no collectibles (clear condition can never be reached)");
+  if (scene.player.moveSpeed <= 0.0f) addError(out, "player.moveSpeed must be > 0");
+  if (scene.camera.fovDeg < 10.0f || scene.camera.fovDeg > 150.0f)
+    addWarning(out, "camera.fovDeg is unusual (" + std::to_string(scene.camera.fovDeg) + ")");
+  if (scene.camera.mode == "thirdPerson" && scene.camera.distance <= 0.5f)
+    addError(out, "camera.distance must be > 0.5 in thirdPerson mode");
+
+  // ------------------------------------------------------------ HUD + localization
+  std::vector<std::unordered_map<std::string, std::string>> locales;
+  std::vector<std::string> localeNames;
+  {
+    std::error_code ec;
+    const fs::path locDir = (rootDir.empty() ? fs::current_path(ec) : pathFromUtf8(rootDir)) / "locales";
+    if (fs::exists(locDir, ec) && fs::is_directory(locDir, ec)) {
+      for (const fs::directory_entry& de : fs::directory_iterator(locDir, ec)) {
+        if (!de.is_regular_file(ec) || de.path().extension() != ".json") continue;
+        const std::string name = de.path().filename().string();
+        try {
+          const Json j = Json::parseFile(de.path().string());
+          if (!j.isObject()) continue;
+          std::unordered_map<std::string, std::string> table;
+          for (const auto& kv : j.objectValue) {
+            if (kv.second.isString()) table[kv.first] = kv.second.stringValue;
+          }
+          locales.push_back(std::move(table));
+          localeNames.push_back(name);
+        } catch (const std::exception& ex) {
+          addError(out, "locale file locales/" + name + " failed to parse: " + ex.what());
+        }
+      }
+    }
+  }
+  std::set<std::string> usedTextKeys;
+  bool hasTitleWidget = false;
+  bool hasClearedWidget = false;
+  for (size_t i = 0; i < scene.hud.widgets.size(); ++i) {
+    const HudWidgetDef& w = scene.hud.widgets[i];
+    const std::string where = "hud widget #" + std::to_string(i + 1) + " (" + w.type + ")";
+    const std::string base = !w.textKey.empty() ? w.textKey : w.text;
+    checkTokens(w.text, where + " text", "warning", out);
+    if (!w.textKey.empty()) {
+      usedTextKeys.insert(w.textKey);
+      checkTokens(w.textKey, where + " textKey", "warning", out);
+    }
+    if (w.visible == "title") hasTitleWidget = true;
+    if (w.visible == "cleared") hasClearedWidget = true;
+    if (w.type == "bar") {
+      if (!isKnownToken(w.value)) addError(out, where + ": unknown bar 'value' token '" + w.value + "'");
+      if (!isKnownToken(w.max)) addError(out, where + ": unknown bar 'max' token '" + w.max + "'");
+    }
+    if (w.type == "text" && w.textKey.empty() && w.text.empty()) addError(out, where + ": text is empty");
+    (void)base;
+  }
+  // Resolve every textKey against the locales that exist (missing -> warning, or error when no fallback text).
+  for (size_t li = 0; li < locales.size(); ++li) {
+    for (const HudWidgetDef& w : scene.hud.widgets) {
+      if (w.textKey.empty()) continue;
+      if (locales[li].find(w.textKey) == locales[li].end()) {
+        if (w.text.empty())
+          addError(out, "hud textKey '" + w.textKey + "' is missing in locales/" + localeNames[li] +
+                            " and the widget has no fallback 'text'");
+        else
+          addWarning(out, "hud textKey '" + w.textKey + "' is missing in locales/" + localeNames[li] +
+                              " (falls back to 'text')");
+      }
+    }
+  }
+  if (scene.titleScreen && !hasTitleWidget)
+    addWarning(out, "flow.titleScreen is enabled but no HUD widget has visible=\"title\"");
+  if (scene.titleScreen && !hasClearedWidget)
+    addWarning(out, "scene has no HUD widget with visible=\"cleared\" (no clear banner will be shown)");
+
+  // ------------------------------------------------------------ Audio
+  if (scene.audio.master < 0.0f || scene.audio.master > 1.5f)
+    addWarning(out, "audio.master is outside 0..1.5 (" + std::to_string(scene.audio.master) + ")");
+  auto checkSfxName = [&](const std::string& name) {
+    if (name != "collect" && name != "jump" && name != "clear" && name != "trigger")
+      addWarning(out, "audio.sfx." + name + ": unknown event name (Game emits collect / jump / clear / trigger)");
+  };
+  if (!scene.audio.bgm.clip.empty()) {
+    const std::string bp = resolveFile(rootDir, scene.audio.bgm.clip);
+    if (bp.empty()) {
+      addError(out, "audio.bgm.clip not found: " + scene.audio.bgm.clip);
+    } else {
+      int ch = 0, sr = 0, bits = 0;
+      float dur = 0.0f;
+      if (!inspectWav(bp, ch, sr, bits, dur))
+        addError(out, "audio.bgm.clip is not a 16-bit PCM WAV (mono/stereo): " + scene.audio.bgm.clip);
+      else if (dur < 0.2f)
+        addWarning(out, "audio.bgm.clip is shorter than 0.2s (" + std::to_string(dur) + "s)");
+    }
+  }
+  if (scene.audio.bgm.fade < 0.0f) addError(out, "audio.bgm.fade must be >= 0");
+  if (scene.audio.bgm.volume < 0.0f || scene.audio.bgm.volume > 1.5f)
+    addWarning(out, "audio.bgm.volume is outside 0..1.5");
+  for (const AudioSfxDef& sf : scene.audio.sfx) {
+    checkSfxName(sf.name);
+    if (sf.volume < 0.0f || sf.volume > 1.5f) addWarning(out, "audio.sfx." + sf.name + ".volume is outside 0..1.5");
+    if (sf.clip.empty()) {
+      addWarning(out, "audio.sfx." + sf.name + " has an empty clip path");
+      continue;
+    }
+    const std::string sp = resolveFile(rootDir, sf.clip);
+    if (sp.empty()) {
+      addError(out, "audio.sfx." + sf.name + ".clip not found: " + sf.clip);
+    } else {
+      int ch = 0, sr = 0, bits = 0;
+      float dur = 0.0f;
+      if (!inspectWav(sp, ch, sr, bits, dur))
+        addError(out, "audio.sfx." + sf.name + ".clip is not a 16-bit PCM WAV: " + sf.clip);
+      else if (ch < 1 || ch > 2)
+        addError(out, "audio.sfx." + sf.name + ".clip must be mono or stereo: " + sf.clip);
+    }
+  }
+  if (scene.audio.sfx.empty() && !scene.audio.bgm.clip.empty())
+    addWarning(out, "audio has a BGM but no sfx entries");
+  return out;
+}
+
+Json ValidationResult::toJson(const std::string& scenePath, const std::string& sceneName, bool strict) const {
+  Json j = Json::makeObject();
+  j.set("scene", Json::makeString(scenePath));
+  j.set("sceneName", Json::makeString(sceneName));
+  j.set("strict", Json::makeBool(strict));
+  j.set("valid", Json::makeBool(errorCount == 0 && (!strict || warningCount == 0)));
+  j.set("errorCount", Json::makeNumber(errorCount));
+  j.set("warningCount", Json::makeNumber(warningCount));
+  Json counts = Json::makeObject();
+  counts.set("entities", Json::makeNumber(entityCount));
+  counts.set("collectibles", Json::makeNumber(collectibleCount));
+  counts.set("triggers", Json::makeNumber(triggerCount));
+  counts.set("solids", Json::makeNumber(solidCount));
+  counts.set("dynamics", Json::makeNumber(dynamicCount));
+  counts.set("hudWidgets", Json::makeNumber(hudWidgetCount));
+  counts.set("sfx", Json::makeNumber(sfxCount));
+  j.set("counts", counts);
+  Json arr = Json::makeArray();
+  for (const ValidationIssue& is : issues) {
+    Json io = Json::makeObject();
+    io.set("severity", Json::makeString(is.severity));
+    io.set("message", Json::makeString(is.message));
+    arr.push(io);
+  }
+  j.set("issues", arr);
+  return j;
+}

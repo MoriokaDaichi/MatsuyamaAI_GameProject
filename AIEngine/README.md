@@ -35,15 +35,19 @@
 | **ボット** | `greedy`（最寄り結晶へ）/ `idle`（何もしない・異常系確認用）/ `wander`（決定論的ランダム移動） |
 | **スクリーンショット** | `watch --shots <dir>` で PNG 自動保存（WIC 使用）。AI が画像を読んで見た目を確認できる |
 | **状態ログ / レポート** | JSONL の時系列ログ、合否チェック付き JSON レポート、軌跡ハッシュによる決定論検証 |
-| **AIEngine Studio（GUI）** | ヒエラルキー / ビューポート / インスペクター / コンテンツ / プレイテスト / リプレイ / 設定 / コンソール / AIメモ。再生・一時停止・1コマ送り、編集→JSON 保存、外部変更のライブリロード、ヘッドレス自動プレイ実行（下記）。コンテンツは PNG 画像プレビュー対応、インスペクターでテクスチャ/モデルパス・カメラリグ・`solid`/`trigger`・HUD/サウンド/フロー設定を編集可能。**コライダー可視化**、**リプレイタブ**（録画・再生・コマ送りスクラブ）、**設定タブ**（音量・言語・キー割当・セーブ/ロード）、HUD プレビュー（ワイヤーフレーム/バッジは HUD 表示中は非表示） |
+| **AIEngine Studio（GUI）** | ヒエラルキー / ビューポート / インスペクター / コンテンツ / プレイテスト / リプレイ / 設定 / レビュー / コンソール / AIメモ。再生・一時停止・1コマ送り、編集→JSON 保存、外部変更のライブリロード（シーン・テクスチャ/モデル・**シェーダ**）、ヘッドレス自動プレイ実行（下記）。コンテンツは PNG 画像プレビュー対応、インスペクターでテクスチャ/モデルパス・カメラリグ・`solid`/`trigger`・HUD/サウンド/フロー設定を編集可能。**コライダー可視化**、**HUD プレビュー**、**デバッグ情報オーバーレイ**、**リプレイタブ**（録画・再生・コマ送りスクラブ）、**設定タブ**（音量・言語・キー割当・セーブ/ロード）、**レビュータブ**（git status / diff --stat / 直近コミットの読み取り専用表示） |
+| **開発・AI ループツール** | `AIEngine.exe validate`（シーン検証: エンティティ・HUD トークン・ローカライズキー・WAV 音源・テクスチャ/モデル参照・到達性警告）、`image-diff <a> <b>`（スクリーンショット差分: meanAbsDiff / rmse / 変更率 / bbox / 差分 PNG / JSON レポート）、`AIEngine.exe mcp`（stdin/stdout の Model Context Protocol サーバー: `validate_scene` / `run_playtest` / `capture_screenshot` / `image_diff` / `read_scene`）、クラッシュレポート（`reports/crash_*.txt`） |
+| **デバッグ / 録画** | 実行時デバッグオーバーレイ（手動プレイ・watch は **F3**、`--overlay`、Studio は「デバッグ情報」チェック: FPS・フレーム・プレイヤー座標/速度・収集/トリガー/接触/サウンド数・カメラ・音声ボイス数）。GIF 録画（`--gif <file> [--gif-fps 20]`: 320×180・固定 RGB332 パレット・内蔵 GIF89a/LZW エンコーダでループ GIF を出力） |
+| **Steamworks フック** | `src/steam_bridge.*` が `steam_api64.dll` を実行時 LoadLibrary しフラット API（SteamAPI_Init / RunCallbacks / ISteamUserStats_SetAchievement 等）を解決。DLL / Steam クライアントが無ければ無効のまま通常動作。初回収集・クリアで実績解除を呼ぶ差し込み口（`ACH_FIRST_ORB` / `ACH_COLLECTOR_CLEAR`） |
+| **CI / パッケージング** | `.github/workflows/ci.yml`（windows-latest で build → `validate --strict` → `playtest.bat` → 入力録画/再生の一致確認、レポートを artifact 保存）。`tools\package.bat`（ビルド → `dist\AIEngine-0.4.0-win64.zip` に exe・shaders・scenes・assets・locales・docs・README を同梱） |
 
-### まだ無いもの（Sprint 4 以降で追加予定）
+### まだ無いもの（今後の候補）
 - インタラクティブ UI キット（ボタン/メニュー操作・UI イベント）と OGG 音源（音は WAV のみ）、音の左右パンニング（現状は距離減衰のみ）
 - 汎用の状態機械・タイマー・スポーン・シーン遷移（現状は結晶収集クリア＋トリガー/接触イベント・タイトル/ポーズ/クリアまで）、カプセル/メッシュ/複合コライダー
 - スキンメッシュアニメーション・モーフターゲット、PBR メタリック/ラフネス・IBL、SSAO/ブルーム/FXAA などのポストプロセス、パーティクル・透過描画
 - ランタイムの可変解像度・フルスクリーン、インスタンシング/LOD（Studio のウィンドウはリサイズ対応）
-- Studio：ギズモ操作、マテリアル/アセットサムネイルの一覧表示、MCP サーバー、変更レビュー画面
-- Steamworks 連携、配布用パッケージング、CI
+- Studio：ギズモ操作、マテリアル/アセットサムネイルの一覧表示、PR 承認待ちキューの直接連携（レビュータブは git status / diff / log の表示まで）
+- Steamworks 実 SDK の組み込み（現状は動的ロードの差し込み口のみ）、実ゲームとしてのコンテンツ制作
 
 ---
 
@@ -87,9 +91,12 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 
 | コマンド | 説明 |
 |---|---|
-| `AIEngine.exe [play] [--scene <file>] [--lang <ja\|en>] [--load-save <file>]` | 手動プレイ。タイトル画面 → Space/Enter でスタート。WASD/矢印: 移動、Space: ジャンプ、Q/E: カメラ回転、P: ポーズ、R: リセット、F5: セーブ、F9: ロード、Esc: 終了。ゲームパッド対応（左スティック / 右スティック / A / Start） |
-| `AIEngine.exe watch [options]` | 可視オートプレイ（60Hz 実時間）。`--bot`, `--frames`, `--shots <dir>`, `--shot-every <n>`, `--report`, `--log`, `--log-every`, `--input`, `--record-input`, `--lang`, `--load-save`, `--save-state` |
+| `AIEngine.exe [play] [--scene <file>] [--lang <ja\|en>] [--load-save <file>]` | 手動プレイ。タイトル画面 → Space/Enter でスタート。WASD/矢印: 移動、Space: ジャンプ、Q/E: カメラ回転、P: ポーズ、R: リセット、F5: セーブ、F9: ロード、F3: デバッグ表示、Esc: 終了。`--overlay` / `--gif <file> [--gif-fps <n>]` 対応。ゲームパッド対応（左スティック / 右スティック / A / Start） |
+| `AIEngine.exe watch [options]` | 可視オートプレイ（60Hz 実時間）。`--bot`, `--frames`, `--shots <dir>`, `--shot-every <n>`, `--report`, `--log`, `--log-every`, `--input`, `--record-input`, `--lang`, `--load-save`, `--save-state`, `--overlay`, `--gif <file>`, `--gif-fps <n>` |
 | `AIEngine.exe sim [options]` | ヘッドレス自動テスト（最速・決定論的）。`--shots` 以外は watch と同じ。合格で終了コード 0、不合格で 1 |
+| `AIEngine.exe validate [--scene <file>] [--strict] [--report <file>]` | シーン検証。エラー 0 で終了コード 0（`--strict` は警告も不合格）。`--scene` はカレント相対のソースを優先 |
+| `AIEngine.exe image-diff <a.png> <b.png> [--threshold <mean>] [--report <file>] [--diff <out.png>]` | 2 画像のピクセル差分（平均絶対差・RMSE・変更率・変更 bbox）。閾値は meanAbsDiff（既定 2.5 / 0..255） |
+| `AIEngine.exe mcp` | Model Context Protocol サーバー（stdin/stdout、改行区切り JSON-RPC 2.0）。ツール: `validate_scene`, `run_playtest`, `capture_screenshot`, `image_diff`, `read_scene` |
 | `AIEngine.exe --help` | 使い方 |
 
 - `--bot <greedy|idle|wander>`（既定: `greedy`）
@@ -121,6 +128,28 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - **ゲームフロー**: `"flow": { "titleScreen": true }` で手動プレイ開始時にタイトル画面（`visible:"title"` の HUD）を表示。Space/Enter/ゲームパッド A/Start で開始、P でポーズ（`visible:"paused"`）、R でリセット、クリア後は `visible:"cleared"` の HUD。`watch` / `sim` / Studio 再生はタイトル無しでそのまま開始します。
 - **実時間ペーシング**: `play` / `watch` と Studio 再生は 1/60 秒刻みの実時間 60Hz にペーシングするようにしました（Present がブロックしない環境で 9 倍速になっていたのを修正）。`sim` は従来どおり最速です。
 
+### 検証・差分・GIF・MCP・クラッシュ（Sprint 4）
+
+- **シーン検証** — `AIEngine.exe validate [--scene <file>] [--strict] [--report <file>]`
+  - エンティティ（重複 id、player が 1 つ、スケール正、アリーナ外・地下・未到達の可能性があるコレクティブル、solid と非 cube の警告、動く球+トリガーなど）、HUD（未知名プレースホルダ・bar トークン・`textKey` のロケール欠落・タイトル/クリア HUD の有無）、ローカライズ（`locales/*.json` の parse とキー照合）、音声（WAV が 16bit PCM か・ファイル存在・sfx イベント名）、アセット（PNG シグネチャ・glTF/GLB シグネチャ・存在）を検査。レポート JSON は `valid/errorCount/warningCount/counts/issues[]`。
+- **画像差分** — `AIEngine.exe image-diff <a.png> <b.png> [--threshold 2.5] [--report r.json] [--diff out.png]`
+  - WIC で PNG を BGRA にデコードし、`meanAbsDiff`（全チャンネル平均 |差|、0..255）、`rmse`、`similarity`、`diffPixels`/`changedRatio`（1 ピクセルの最大チャンネル差 > 16）、変更 bbox、`passed` を返す。`--diff` は 4 倍増幅の差分 PNG を出力。AI が「変更が意図した領域だけか」を数値で確認する用途。
+- **MCP サーバー** — `AIEngine.exe mcp`
+  - stdio 上の改行区切り JSON-RPC 2.0（`initialize` / `notifications/initialized` / `ping` / `tools/list` / `tools/call`）。stdout はプロトコル専用（バイナリモード、ログを出さない）。ツール:
+    - `validate_scene {scene?}` → 検証結果 JSON
+    - `run_playtest {scene?, bot?, frames?}` → ヘッドレス実行して Playtest レポート JSON（`passed` が false のとき `isError:true`）
+    - `capture_screenshot {scene?, bot?, frames?, shotsDir?, overlay?, lang?}` → 子プロセスで `watch` を実行し、保存した PNG パス一覧とレポートを返す
+    - `image_diff {a, b, threshold?}` → 差分レポート JSON
+    - `read_scene {scene?}` → シーン JSON の生テキスト
+  - MCP クライアント側の設定例: `command` = `AIEngine.exe` のフルパス、`args` = `["mcp"]`、`cwd` = `AIEngine` フォルダ。シーン相対パスはカレント（`AIEngine/`）優先で解決。
+- **デバッグオーバーレイ / GIF 録画**
+  - F3（play / watch）または `--overlay`、Studio は「デバッグ情報 (FPS/座標)」で、HUD と同じ 2D パスに `FPS / frame / t / player pos / vel / grounded / orbs / cleared / triggers / contacts / sounds / camera / audio voices / mode` を表示（`HudFrameInput::debugLines`）。
+  - `--gif <file> [--gif-fps <n>]` で 320×180 のアニメーション GIF を録画（60/gifFps フレームごと + 最終フレーム、最大 900 フレーム）。固定 RGB332 パレット + 内蔵 GIF89a/LZW エンコーダ、NETSCAPE2.0 で無限ループ。Windows の画像デコーダで 44 フレーム GIF のデコードを確認済み。
+- **クラッシュレポート** — `installCrashHandler()` を `AIEngine.exe` / `AIEngineStudio.exe` の起動時に設定。未処理例外で `reports/crash_<app>_<YYYYMMDD_HHMMSS>.txt` に例外コード・例外アドレス（モジュール+オフセット）・アクセス違反の read/write とアドレス・レジスタ・スタックトレース（モジュール+オフセット）を書き出す。`AIEngine.exe --crash-test` で意図的にアクセス違反を起こして配線を検証できる（終了コード 0xC0000005）。
+- **Steamworks 差し込み口** — `SteamBridge` は `steam_api64.dll` を実行時 LoadLibrary し、`SteamAPI_Init` / `SteamAPI_Shutdown` / `SteamAPI_RunCallbacks` / `SteamAPI_SteamUserStats` / `SteamAPI_ISteamUserStats_SetAchievement` / `StoreStats` を GetProcAddress。DLL が無ければ `steam_api64.dll not found (Steam disabled)` と表示して通常どおり動作。プレイ/ watch 実行時に初回収集で `ACH_FIRST_ORB`、クリアで `ACH_COLLECTOR_CLEAR` を解除する。実 SDK の組み込みは未実施（差し込み口のみ）。
+- **CI / パッケージング** — `.github/workflows/ci.yml` が windows-latest で build → `validate --strict` → `playtest.bat` → `--record-input` → `--input` 再実行を実行し、`AIEngine/reports/` を artifact に保存。`tools\package.bat`（または `tools\package.ps1 -Version x.y.z`）がビルド後に `dist\AIEngine-0.4.0-win64.zip` を作成（exe 2 本・shaders・scenes・assets・locales・docs・README・VERSION.txt）。
+- **Studio の仕上げ** — シェーダ `shaders/basic.hlsl` の mtime を 20 フレームごとに監視し、変更があれば `SceneGpu::init` でパイプラインを再構築してログに「シェーダを再読み込みしました」を出す（シーン JSON・テクスチャ/モデルに続きホットリロード完全版）。「レビュー」タブは `git status --short --branch` / `git diff --stat` / `git log --oneline -8` を読み取り専用で表示（180 フレームごと・更新ボタン、git は隠しウィンドウで実行）。
+
 ### エディタ GUI（`AIEngineStudio.exe`）
 
 ```bat
@@ -146,11 +175,12 @@ build\bin\AIEngineStudio.exe [--scene <file>]
 │ ・[P][C][D] 印   │ ・停止中=エディタカメラ、再生中=ゲームカメラ │   (カメラ/プレイヤー/  │
 │               │                                 │   レンダー)          │
 ├───────────────┴─────────────────────────────────┴───────────────────┤
-│ [コンテンツ] [プレイテスト] [リプレイ] [設定] [コンソール] [AIメモ]          │
+│ [コンテンツ] [プレイテスト] [リプレイ] [設定] [レビュー] [コンソール] [AIメモ] │
 │  コンテンツ : scenes / shaders / shots / reports の一覧・プレビュー       │
 │  プレイテスト : ボット選択 → ヘッドレス実行 → 合否チェック・イベント表      │
-│  リプレイ : 入力の録画・リプレイ再生・コマ送りスクラブ・HUD/コライダー表示    │
+│  リプレイ : 入力の録画・リプレイ再生・コマ送りスクラブ・HUD/コライダー/デバッグ │
 │  設定   : 音量・言語・キー割当（settings.json）・セーブ/ロード・フロー説明   │
+│  レビュー : git status / diff --stat / 直近コミット（読み取り専用）         │
 │  コンソール : 操作ログ・エラー（色分け）                                 │
 │  AIメモ   : 気づいた点を書いて保存 → ai_notes.json に追記（AI が読む）     │
 ├─────────────────────────────────────────────────────────────────────┤
@@ -174,6 +204,8 @@ build\bin\AIEngineStudio.exe [--scene <file>]
 | プレイテスト | ボット・最大フレーム → 自動プレイを実行 | 現在のシーン内容でヘッドレス実行し、合否・チェック・収集イベント・トリガー/接触/サウンド件数を表示。`reports/studio_playtest.json` に保存 |
 | リプレイ | 録画開始/停止・読込・スライダー・前後ボタン・表示切替 | 入力の録画（`replays/studio_replay.json`）・リプレイ再生・任意フレームへの再計算スクラブ。「HUDを表示」「コライダーを表示」切替 |
 | 設定 | 音量スライダー・言語・キー割当・スロット1セーブ/ロード | `settings.json` を即時反映＆自動保存（git 対象外）。言語を変えると HUD の `textKey` が切替。`saves/slot1.json` へ保存/一時停止状態で復元 |
+| レビュー | 更新ボタン / 自動更新（180 フレームごと） | 現在のブランチ・変更ファイル・差分統計・直近コミットを表示（読み取り専用。コミット/PR は CLI / GitHub で行う） |
+| ホットリロード | 外部変更の自動検知 | シーン JSON（20 フレームごと）、テクスチャ/モデル（mtime）、シェーダ `shaders/basic.hlsl`（20 フレームごとに `SceneGpu` を再初期化） |
 | コンソール | 色付きログ | 起動・保存・ライブリロード・テスト結果・エラー |
 | AIメモ | テキスト入力 → メモを保存 | `ai_notes.json` に追記（シーン・エンティティ・時刻つき）。AI への修正依頼に使う |
 
@@ -264,6 +296,8 @@ AIEngine/
 ├─ tools/studio.bat                      ← Studio を AIEngine/ から起動
 ├─ tools/playtest.bat                    ← 自動テスト
 ├─ tools/watch_demo.bat                  ← 可視オートプレイをワンクリック実行
+├─ tools/package.bat / package.ps1       ← 配布用 zip（dist/AIEngine-<ver>-win64.zip）を作成
+├─ ../.github/workflows/ci.yml           ← GitHub Actions CI（build / validate / playtest / replay 一致）
 ├─ src/
 │  ├─ main.cpp                           ← ランタイム CLI・play/watch/sim ループ
 │  ├─ studio.cpp                         ← AIEngine Studio（ImGui + D3D12 の GUI）
@@ -277,6 +311,12 @@ AIEngine/
 │  ├─ audio.h/.cpp                       ← XAudio2 音声エンジン（WAV 読み込み・BGM フェード・3D 距離減衰）
 │  ├─ settings.h/.cpp                    ← settings.json（音量・言語・キー割当）と VK 名変換
 │  ├─ savegame.h/.cpp                    ← セーブファイル（saves/slot1.json）の書き出し・読み込み
+│  ├─ validate.h/.cpp                    ← シーン検証（エンティティ・HUD・ロケール・WAV・アセット参照）
+│  ├─ image_diff.h/.cpp                  ← スクリーンショット差分（meanAbsDiff / rmse / changed bbox）
+│  ├─ gif.h/.cpp                         ← GIF89a/LZW 録画（RGB332 パレット・ループ・ダウンスケール）
+│  ├─ crashlog.h/.cpp                    ← 未処理例外フィルタと reports/crash_*.txt 書き出し
+│  ├─ steam_bridge.h/.cpp                ← Steamworks 動的ロードの差し込み口（steam_api64.dll 任意）
+│  ├─ mcp_server.h/.cpp                  ← MCP サーバー（stdin/stdout JSON-RPC 2.0・5 ツール）
 │  ├─ scene.h/.cpp                       ← scene JSON の読み込み・検証・書き出し（saveScene）
 │  ├─ json.h/.cpp                        ← 最小 JSON パーサ/シリアライザ（キー順保持）
 │  ├─ scene_gpu.h/.cpp                   ← D3D12 シーン描画（影・テクスチャ・モデル・空・HUD。ランタイムと Studio で共有）
@@ -292,6 +332,7 @@ AIEngine/
 ├─ replays/                              ← Studio の録画入力スクリプト（git 対象外）
 ├─ saves/                                ← セーブファイル（git 対象外）
 ├─ settings.json                         ← ユーザー設定（git 対象外、無ければ既定値）
+├─ dist/                                 ← tools\package.bat の配布物（git 対象外）
 └─ shots/                                ← スクリーンショット（git 対象外）
 ```
 
@@ -321,4 +362,4 @@ AIEngine/
 | **Sprint 1** | 描画・アセットのコア：シャドウマップ（PCF）、PNG テクスチャ、glTF/GLB 静的モデル（cgltf）、グラデーション空（星・太陽グロー）、リニアライティング＋フィルミックトーンマップ＋ガンマ、サンプルアセット（木箱テクスチャ・Blender 製ロボット GLB）、Studio の PNG プレビュー・テクスチャ/モデルパス編集 | コア完了（スキニング/モーフ、PBR メタリック/IBL、SSAO/ブルーム/FXAA、パーティクル、可変解像度/フルスクリーン、インスタンシング/LOD、ギズモは次スプリント以降） |
 | **Sprint 2** | 物理・ゲームプレイ全部：Jolt Physics、キャラクターコントローラ、レイキャスト・衝突イベント、カメラリグ、ゲームパッド・アクションマップ、状態機械・トリガー・タイマー・スポーン、シーン遷移、入力スクリプト録画/再生。Studio：コライダー可視化・編集、リプレイのコマ送り | コア完了（Jolt 統合・PhysicsWorld・キャラクターコントローラ・動く球/床/壁/固体箱コライダー・接触/トリガーイベント・カメラリグ4種＋壁補正＋シェイク・XInput ゲームパッド・入力スクリプト録画/再生・Studio コライダー可視化/リプレイタブ/インスペクター編集。汎用状態機械・タイマー・スポーン・シーン遷移、カプセル/メッシュコライダー、キーコンフィグ UI、ギズモは次スプリント以降） |
 | **Sprint 3** | UI・音・セーブ全部：フォント/HUD（日本語）、UI キット、WAV/OGG・3D サウンド・BGM クロスフェード・ミキサー、ローカライズ、セーブ、設定、キーコンフィグ。Studio：音調整、UI プレビュー | コア完了（HUD 2D パス＋GDI 日本語アトラス＋JSON hud 定義、XAudio2 WAV 再生・BGM フェード/クロスフェード・3D 距離減衰・`soundEvents`、settings.json・音量/言語/キー割当・Studio 設定タブ、saves/slot1.json セーブ/復元・F5/F9・CLI `--load-save/--save-state`、ja/en ローカライズ、タイトル/ポーズ/クリアのフロー、60Hz 実時間ペーシング。OGG 音源、ボタン等のインタラクティブ UI、パンニングは次スプリント以降） |
-| **Sprint 4** | 公開・AI ループ全部：MCP サーバー、ホットリロード完全版、デバッグオーバーレイ、動画/GIF 記録、シーン検証コマンド、CI、配布用パッケージング、クラッシュログ、Steamworks 差し込み口、AI レビュー＋画像比較。Studio：変更レビュー、承認待ちキュー | 予定 |
+| **Sprint 4** | 公開・AI ループ全部：MCP サーバー、ホットリロード完全版、デバッグオーバーレイ、動画/GIF 記録、シーン検証コマンド、CI、配布用パッケージング、クラッシュログ、Steamworks 差し込み口、AI レビュー＋画像比較。Studio：変更レビュー、承認待ちキュー | コア完了（`validate`・`image-diff`・`mcp`（5 ツール）・`--gif` 録画・F3 デバッグオーバーレイ・クラッシュレポート・Steamworks 動的ロード差し込み口・CI workflow・`tools\package.bat`・Studio シェーダーホットリロード/デバッグ情報/レビュータブ。動画（MP4/WebM）録画は GIF のみ、PR 承認待ちキューの直接連携は未実施） |

@@ -1166,7 +1166,8 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   }
 
   // ------------------------------------------------------------ HUD / 2D UI pass (alpha blended on top)
-  if (hud && hud->cfg && !hud->cfg->widgets.empty() && hudGpu_ && hudGpu_->initialized() && fontAtlas_) {
+  const bool hudHasWidgets = hud && ((hud->cfg && !hud->cfg->widgets.empty()) || (hud->debugLines && !hud->debugLines->empty()));
+  if (hudHasWidgets && hudGpu_ && hudGpu_->initialized() && fontAtlas_) {
     hudGpu_->draw(cmd, width_, height_, rtv, *hud, *fontAtlas_);
   }
 

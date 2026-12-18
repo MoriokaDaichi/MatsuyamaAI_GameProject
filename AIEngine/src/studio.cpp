@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "bot.h"
+#include "crashlog.h"
 #include "game.h"
 #include "input.h"
 #include "json.h"
@@ -443,6 +444,8 @@ struct StudioState {
   bool useReplayInput = false;           // drive the simulation from replayFrames instead of manual/bot
   bool showColliders = true;             // viewport wireframe overlay for Jolt colliders / triggers
   bool showHud = true;                   // HUD preview over the viewport (same 2D pass as the runtime)
+  bool showDebugOverlay = false;         // FPS / player pos / sim counters overlay (same 2D pass as runtime F3)
+  double fpsSmooth = 60.0;
   Localization loc;                      // active locale table (locales/<lang>.json)
   AudioEngine audio;                     // XAudio2 playback for Studio play mode (silent if no device)
   bool audioReady = false;
@@ -452,6 +455,9 @@ struct StudioState {
   float volSfx = 1.0f;
   Settings settings;                     // settings.json (volumes / language / key bindings)
   bool prevResetKey = false;
+  // change review tab (read-only git status / diff --stat / recent commits)
+  bool reviewDirty = true;
+  std::string reviewText;
   InputState lastInput;
   GamepadState pad;
   bool prevPadStart = false;
@@ -523,9 +529,72 @@ static std::string relToRoot(const std::string& absPath) {
   return s;
 }
 
+// Runs a command line and captures stdout+stderr (used by the read-only change review tab; git window is hidden).
+static std::string runCommandCapture(const std::string& cmdLine) {
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+  HANDLE readPipe = nullptr;
+  HANDLE writePipe = nullptr;
+  if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) return "(CreatePipe failed)";
+  SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+  si.wShowWindow = SW_HIDE;
+  si.hStdOutput = writePipe;
+  si.hStdError = writePipe;
+  PROCESS_INFORMATION pi{};
+  std::wstring wcmd = toWide(cmdLine);
+  std::vector<wchar_t> buf(wcmd.begin(), wcmd.end());
+  buf.push_back(L'\0');
+  const BOOL ok = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+  CloseHandle(writePipe);
+  if (!ok) {
+    CloseHandle(readPipe);
+    return "(failed to run command)";
+  }
+  std::string out;
+  char tmp[1024];
+  DWORD n = 0;
+  while (ReadFile(readPipe, tmp, sizeof(tmp), &n, nullptr) && n > 0) out.append(tmp, static_cast<size_t>(n));
+  CloseHandle(readPipe);
+  WaitForSingleObject(pi.hProcess, 5000);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return out;
+}
+
 static void applyStudioAudioConfig(StudioState& st) {
   st.audio.setConfig(st.sceneDef.audio);
   st.audio.setVolumes(st.volMaster, st.volBgm, st.volSfx);
+}
+
+static void appendStudioDebugLines(std::vector<std::string>& lines, const StudioState& st) {
+  lines.clear();
+  char buf[224];
+  const Vec3 p = st.game.playerPos();
+  std::snprintf(buf, sizeof(buf), "DEBUG Studio  FPS %5.1f  frame %d  t=%.2fs  playMode %d", st.fpsSmooth, st.game.frame,
+                static_cast<double>(st.game.time), st.playMode);
+  lines.push_back(buf);
+  std::snprintf(buf, sizeof(buf), "player pos (%.2f, %.2f, %.2f)", static_cast<double>(p.x), static_cast<double>(p.y),
+                static_cast<double>(p.z));
+  lines.push_back(buf);
+  std::snprintf(buf, sizeof(buf), "vel (%.2f, %.2f, %.2f)  grounded %s", static_cast<double>(st.game.playerVel.x),
+                static_cast<double>(st.game.playerVel.y), static_cast<double>(st.game.playerVel.z),
+                st.game.playerGrounded ? "true" : "false");
+  lines.push_back(buf);
+  std::snprintf(buf, sizeof(buf), "orbs %d/%d  cleared %s  triggers %d  contacts %d  sounds %d", st.game.collected,
+                st.game.totalOrbs, st.game.cleared ? "true" : "false", static_cast<int>(st.game.triggerEvents.size()),
+                static_cast<int>(st.game.contactEvents.size()), static_cast<int>(st.game.soundEvents.size()));
+  lines.push_back(buf);
+  std::snprintf(buf, sizeof(buf), "camera %s  yaw %.0f  pitch %.0f  fov %.0f", st.game.scene.camera.mode.c_str(),
+                static_cast<double>(st.game.cameraYaw() * 57.29578f), static_cast<double>(st.game.cameraPitch() * 57.29578f),
+                static_cast<double>(st.game.camera.fovDeg));
+  lines.push_back(buf);
+  std::snprintf(buf, sizeof(buf), "audio voices %d  lang %s  control %s  replay %d/%d", st.audio.activeVoiceCount(),
+                st.settings.language.c_str(), st.controlName(), st.replayFrame, static_cast<int>(st.replayFrames.size()));
+  lines.push_back(buf);
 }
 
 static void applySceneEdit(StudioState& st) {
@@ -1968,6 +2037,8 @@ static void drawReplayTab(StudioState& st) {
   ImGui::SameLine();
   ImGui::Checkbox("コライダーを表示 (ワイヤーフレーム)", &st.showColliders);
   ImGui::SameLine();
+  ImGui::Checkbox("デバッグ情報 (FPS/座標)", &st.showDebugOverlay);
+  ImGui::SameLine();
   ImGui::TextColored(kColMuted, "黄=固体箱  水=動的球  紫=トリガー  緑=プレイヤー");
   ImGui::EndChild();
 
@@ -2001,6 +2072,27 @@ static void drawReplayTab(StudioState& st) {
     ImGui::TextDisabled("  [%d] contact %s <-> %s: %s", ev.frame, ev.entityAId.c_str(), ev.entityBId.c_str(),
                         ev.phase.c_str());
   }
+  ImGui::EndChild();
+}
+
+// ============================================================================
+// Bottom panel: Change review (read-only git status / diff stat / recent commits)
+// ============================================================================
+
+static void drawReviewTab(StudioState& st) {
+  if (ImGui::SmallButton("更新")) st.reviewDirty = true;
+  ImGui::SameLine();
+  ImGui::TextDisabled("変更レビュー: 現在のブランチ・変更ファイル・差分統計・直近コミット（読み取り専用 / git 必須）");
+  ImGui::Separator();
+  if (st.reviewDirty || (st.uiFrame % 180) == 0) {
+    const std::string qroot = "\"" + g_rootDir + "\"";
+    const std::string cmd = "cmd /c \"chcp 65001>nul & git -C " + qroot + " status --short --branch & echo. & git -C " +
+                            qroot + " diff --stat & echo. & git -C " + qroot + " log --oneline -8\"";
+    st.reviewText = runCommandCapture(cmd);
+    st.reviewDirty = false;
+  }
+  ImGui::BeginChild("##review_scroll", ImVec2(0, 0), ImGuiChildFlags_None);
+  ImGui::TextUnformatted(st.reviewText.c_str());
   ImGui::EndChild();
 }
 
@@ -2228,6 +2320,10 @@ static void drawBottomPanel(StudioState& st, Dx12Host& dx, const ImVec2& pos, co
       drawSettingsTab(st);
       ImGui::EndTabItem();
     }
+    if (ImGui::BeginTabItem("レビュー")) {
+      drawReviewTab(st);
+      ImGui::EndTabItem();
+    }
     if (ImGui::BeginTabItem("コンソール")) {
       drawConsoleTab(st);
       ImGui::EndTabItem();
@@ -2411,6 +2507,7 @@ static void drawStudioUI(StudioState& st, Dx12Host& dx, SceneGpu& sceneGpu, HWND
 
 int main(int argc, char** argv) {
   SetConsoleOutputCP(CP_UTF8);
+  installCrashHandler("AIEngineStudio");
   CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   g_exeDirUtf8 = toUtf8(exeDirWide());
 
@@ -2646,6 +2743,8 @@ int main(int argc, char** argv) {
   bool done = false;
   auto lastSimTime = std::chrono::steady_clock::now();
   double simAccumulator = 0.0;
+  const std::string shaderWatchPath = studioResolve("shaders/basic.hlsl");
+  uint64_t shaderWatchMtime = fileMtime(shaderWatchPath);
 
   while (!done) {
     MSG msg;
@@ -2668,6 +2767,19 @@ int main(int argc, char** argv) {
     // texture previews or release cached textures synchronously.
     dx.waitIdle();
     for (const std::string& assetMsg : sceneGpu.takeAssetMessages()) studioLog(LogLevel::Warning, assetMsg);
+    // Shader hot reload: editing shaders/basic.hlsl and saving rebuilds the SceneGpu pipelines in place.
+    if ((st.uiFrame % 20) == 0) {
+      const uint64_t sm = fileMtime(shaderWatchPath);
+      if (sm != 0 && sm != shaderWatchMtime) {
+        shaderWatchMtime = sm;
+        try {
+          sceneGpu.init(dx.device.Get(), dx.queue.Get(), 1280, 720, shaderWatchPath, &vpSrvCpu);
+          studioLog(LogLevel::Success, "シェーダを再読み込みしました: shaders/basic.hlsl");
+        } catch (const std::exception& e) {
+          logf(LogLevel::Error, "シェーダ再読み込みに失敗しました: %s", e.what());
+        }
+      }
+    }
     st.pad = pollGamepad();
     if (st.pad.start && !st.prevPadStart && st.playMode != 0 && !st.recording &&
         !(st.useReplayInput && st.hasReplay)) {
@@ -2698,6 +2810,7 @@ int main(int argc, char** argv) {
     double realDt = std::chrono::duration<double>(nowT - lastSimTime).count();
     lastSimTime = nowT;
     realDt = std::clamp(realDt, 0.0, 0.1);
+    if (realDt > 0.0001) st.fpsSmooth += (1.0 / realDt - st.fpsSmooth) * 0.06;
     if (st.playMode == 1) {
       simAccumulator += realDt;
       int steps = 0;
@@ -2745,13 +2858,19 @@ int main(int argc, char** argv) {
       cam.fovDeg = 45.0f;
     }
     st.game.buildDrawList(items);
+    std::vector<std::string> debugLines;
     HudFrameInput hudInput;
-    if (st.showHud) {
-      hudInput.cfg = &st.game.scene.hud;
+    if (st.showHud || st.showDebugOverlay) {
+      hudInput.cfg = st.showHud ? &st.game.scene.hud : nullptr;
       hudInput.ctx = st.game.hudContext();
       hudInput.loc = &st.loc;
+      if (st.showDebugOverlay) {
+        appendStudioDebugLines(debugLines, st);
+        hudInput.debugLines = &debugLines;
+      }
     }
-    sceneGpu.record(dx.cmd.Get(), cam, st.game.scene.render, items, st.showHud ? &hudInput : nullptr);
+    sceneGpu.record(dx.cmd.Get(), cam, st.game.scene.render, items,
+                    (st.showHud || st.showDebugOverlay) ? &hudInput : nullptr);
 
     // ImGui pass to the current backbuffer
     const UINT bb = dx.swap->GetCurrentBackBufferIndex();

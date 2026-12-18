@@ -143,60 +143,80 @@ void appendQuad(std::vector<HudVertex>& out, float x0, float y0, float x1, float
 
 void buildHudVertices(const HudFrameInput& hud, FontAtlas& atlas, float width, float height,
                       std::vector<HudVertex>& out) {
-  if (!hud.cfg) return;
+  const bool hasDebug = hud.debugLines && !hud.debugLines->empty();
+  if (!hud.cfg && !hasDebug) return;
   const float s = height / kReferenceHeight;
   const float white0 = 1.0f / static_cast<float>(FontAtlas::kSize);
   const float white1 = 3.0f / static_cast<float>(FontAtlas::kSize);
-  for (const HudWidgetDef& w : hud.cfg->widgets) {
-    if (!isVisible(w.visible, hud.ctx)) continue;
-    float ax = 0.0f;
-    float ay = 0.0f;
-    if (w.anchor == "topCenter") { ax = width * 0.5f; ay = 0.0f; }
-    else if (w.anchor == "topRight") { ax = width; ay = 0.0f; }
-    else if (w.anchor == "center") { ax = width * 0.5f; ay = height * 0.5f; }
-    else if (w.anchor == "bottomLeft") { ax = 0.0f; ay = height; }
-    else if (w.anchor == "bottomCenter") { ax = width * 0.5f; ay = height; }
-    else if (w.anchor == "bottomRight") { ax = width; ay = height; }
-    const float x = ax + w.posX * s;
-    const float y = ay + w.posY * s;
-
-    if (w.type == "rect") {
-      appendQuad(out, x, y, x + w.width * s, y + w.height * s, white0, white0, white1, white1, w.color);
-    } else if (w.type == "bar") {
-      appendQuad(out, x, y, x + w.width * s, y + w.height * s, white0, white0, white1, white1, w.background);
-      const float mx = tokenNumber(w.max, hud.ctx);
-      const float v = tokenNumber(w.value, hud.ctx);
-      const float frac = mx > 0.0f ? std::clamp(v / mx, 0.0f, 1.0f) : 0.0f;
-      appendQuad(out, x, y, x + w.width * s * frac, y + w.height * s, white0, white0, white1, white1, w.color);
-    } else if (w.type == "text") {
-      const std::string base = (hud.loc && !w.textKey.empty()) ? hud.loc->tr(w.textKey, w.text) : w.text;
-      const std::string txt = expandTokens(base, hud.ctx);
-      if (txt.empty()) continue;
-      const int px = std::max(6, static_cast<int>(std::lround(static_cast<double>(w.fontSize) * s)));
-      const std::vector<uint32_t> cps = decodeUtf8(txt);
-      float totalW = 0.0f;
+  auto drawText = [&](float x, float y, const std::string& txt, float fontSize, const std::string& align,
+                      const Color4& color, bool shadow) {
+    if (txt.empty()) return;
+    const int px = std::max(6, static_cast<int>(std::lround(static_cast<double>(fontSize) * s)));
+    const std::vector<uint32_t> cps = decodeUtf8(txt);
+    float totalW = 0.0f;
+    for (uint32_t cp : cps) {
+      const FontGlyph* g = atlas.glyph(cp, px);
+      if (g) totalW += g->advance;
+    }
+    float penX = x;
+    if (align == "center") penX -= totalW * 0.5f;
+    else if (align == "right") penX -= totalW;
+    auto drawRun = [&](float ox, float oy, const Color4& col) {
+      float pen = penX + ox;
       for (uint32_t cp : cps) {
         const FontGlyph* g = atlas.glyph(cp, px);
-        if (g) totalW += g->advance;
+        if (!g) continue;
+        appendQuad(out, pen - 1.0f, y + oy, pen - 1.0f + static_cast<float>(g->w), y + oy + static_cast<float>(g->h),
+                   g->u0, g->v0, g->u1, g->v1, col);
+        pen += g->advance;
       }
-      float penX = x;
-      if (w.align == "center") penX -= totalW * 0.5f;
-      else if (w.align == "right") penX -= totalW;
-      auto drawRun = [&](float ox, float oy, const Color4& col) {
-        float pen = penX + ox;
-        for (uint32_t cp : cps) {
-          const FontGlyph* g = atlas.glyph(cp, px);
-          if (!g) continue;
-          appendQuad(out, pen - 1.0f, y + oy, pen - 1.0f + static_cast<float>(g->w),
-                     y + oy + static_cast<float>(g->h), g->u0, g->v0, g->u1, g->v1, col);
-          pen += g->advance;
-        }
-      };
-      if (w.shadow) {
-        Color4 sh{0.0f, 0.0f, 0.0f, 0.55f * w.color.a};
-        drawRun(2.0f * s, 2.0f * s, sh);
+    };
+    if (shadow) {
+      Color4 sh{0.0f, 0.0f, 0.0f, 0.55f * color.a};
+      drawRun(2.0f * s, 2.0f * s, sh);
+    }
+    drawRun(0.0f, 0.0f, color);
+  };
+  if (hud.cfg) {
+    for (const HudWidgetDef& w : hud.cfg->widgets) {
+      if (!isVisible(w.visible, hud.ctx)) continue;
+      float ax = 0.0f;
+      float ay = 0.0f;
+      if (w.anchor == "topCenter") { ax = width * 0.5f; ay = 0.0f; }
+      else if (w.anchor == "topRight") { ax = width; ay = 0.0f; }
+      else if (w.anchor == "center") { ax = width * 0.5f; ay = height * 0.5f; }
+      else if (w.anchor == "bottomLeft") { ax = 0.0f; ay = height; }
+      else if (w.anchor == "bottomCenter") { ax = width * 0.5f; ay = height; }
+      else if (w.anchor == "bottomRight") { ax = width; ay = height; }
+      const float x = ax + w.posX * s;
+      const float y = ay + w.posY * s;
+      if (w.type == "rect") {
+        appendQuad(out, x, y, x + w.width * s, y + w.height * s, white0, white0, white1, white1, w.color);
+      } else if (w.type == "bar") {
+        appendQuad(out, x, y, x + w.width * s, y + w.height * s, white0, white0, white1, white1, w.background);
+        const float mx = tokenNumber(w.max, hud.ctx);
+        const float v = tokenNumber(w.value, hud.ctx);
+        const float frac = mx > 0.0f ? std::clamp(v / mx, 0.0f, 1.0f) : 0.0f;
+        appendQuad(out, x, y, x + w.width * s * frac, y + w.height * s, white0, white0, white1, white1, w.color);
+      } else if (w.type == "text") {
+        const std::string base = (hud.loc && !w.textKey.empty()) ? hud.loc->tr(w.textKey, w.text) : w.text;
+        drawText(x, y, expandTokens(base, hud.ctx), w.fontSize, w.align, w.color, w.shadow);
       }
-      drawRun(0.0f, 0.0f, w.color);
+    }
+  }
+  if (hasDebug) {
+    const float lineH = 19.0f * s;
+    const float maxW = 560.0f * s;
+    const float bx = 16.0f * s;
+    const float by = 104.0f * s;
+    const float bh = lineH * static_cast<float>(hud.debugLines->size()) + 16.0f * s;
+    Color4 bg{0.015f, 0.025f, 0.05f, 0.74f};
+    appendQuad(out, bx, by, bx + maxW, by + bh, white0, white0, white1, white1, bg);
+    Color4 fg{0.72f, 0.95f, 0.80f, 1.0f};
+    Color4 hdr{1.0f, 0.86f, 0.42f, 1.0f};
+    for (size_t i = 0; i < hud.debugLines->size(); ++i) {
+      drawText(bx + 10.0f * s, by + 8.0f * s + static_cast<float>(i) * lineH, (*hud.debugLines)[i], 14.0f, "left",
+               i == 0 ? hdr : fg, false);
     }
   }
 }

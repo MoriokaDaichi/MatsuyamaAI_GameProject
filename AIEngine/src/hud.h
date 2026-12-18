@@ -56,4 +56,7 @@ struct HudFrameInput {
   const HudCfg* cfg = nullptr;
   HudContext ctx;
   const Localization* loc = nullptr;
+  // Optional debug overlay lines (F3 in play/watch, --overlay, Studio checkbox): drawn in a panel at the left
+  // under the top HUD row using the same 2D text pass.
+  const std::vector<std::string>* debugLines = nullptr;
 };

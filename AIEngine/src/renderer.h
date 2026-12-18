@@ -22,8 +22,10 @@ public:
 
   void init(HWND hwnd, int width, int height, const std::string& shaderPath);
   void shutdown();
+  // grabDownscaled: optional output for GIF recording (downscaled BGRA frame, box filtered from the color target).
   void render(const CameraState& cam, const RenderCfg& rc, const std::vector<DrawItem>& items,
-              const wchar_t* shotPath, const HudFrameInput* hud = nullptr);
+              const wchar_t* shotPath, const HudFrameInput* hud = nullptr,
+              std::vector<uint8_t>* grabDownscaled = nullptr, int grabW = 320, int grabH = 180);
   int width() const { return width_; }
   int height() const { return height_; }
 

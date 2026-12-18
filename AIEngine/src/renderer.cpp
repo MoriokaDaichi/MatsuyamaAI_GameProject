@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <stdexcept>
 
+#include "gif.h"
 #include "png.h"
 
 using Microsoft::WRL::ComPtr;
@@ -166,7 +167,8 @@ void Renderer::shutdown() {
 }
 
 void Renderer::render(const CameraState& cam, const RenderCfg& rc, const std::vector<DrawItem>& items,
-                      const wchar_t* shotPath, const HudFrameInput* hud) {
+                      const wchar_t* shotPath, const HudFrameInput* hud, std::vector<uint8_t>* grabDownscaled,
+                      int grabW, int grabH) {
   if (!initialized_) throw std::runtime_error("renderer not initialized");
 
   const int idx = (int)swap_->GetCurrentBackBufferIndex();
@@ -201,7 +203,7 @@ void Renderer::render(const CameraState& cam, const RenderCfg& rc, const std::ve
     cmd_->ResourceBarrier(1, &b2);
     bbState_[idx] = D3D12_RESOURCE_STATE_PRESENT;
   }
-  if (shotPath) {
+  if (shotPath || grabDownscaled) {
     D3D12_TEXTURE_COPY_LOCATION src{};
     src.pResource = color;
     src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -222,17 +224,25 @@ void Renderer::render(const CameraState& cam, const RenderCfg& rc, const std::ve
   ID3D12CommandList* lists[] = {cmd_.Get()};
   queue_->ExecuteCommandLists(1, lists);
 
-  if (shotPath) {
+  if (shotPath || grabDownscaled) {
     const UINT64 waitVal = ++fenceValue_;
     check(queue_->Signal(fence_.Get(), waitVal), "fence Signal (shot)");
     waitForFence(waitVal);
     void* ptr = nullptr;
     D3D12_RANGE range{0, (SIZE_T)rowPitch_ * (SIZE_T)height_};
     check(readback_->Map(0, &range, &ptr), "readback Map");
-    std::string err;
-    const bool ok = writePngBgra(shotPath, (const uint8_t*)ptr, width_, height_, rowPitch_, err);
+    if (shotPath) {
+      std::string err;
+      const bool ok = writePngBgra(shotPath, (const uint8_t*)ptr, width_, height_, rowPitch_, err);
+      if (!ok) {
+        readback_->Unmap(0, &range);
+        throw std::runtime_error("screenshot write failed: " + err);
+      }
+    }
+    if (grabDownscaled) {
+      downscaleBgra(static_cast<const uint8_t*>(ptr), width_, height_, rowPitch_, grabW, grabH, *grabDownscaled);
+    }
     readback_->Unmap(0, &range);
-    if (!ok) throw std::runtime_error("screenshot write failed: " + err);
   }
 
   const HRESULT hrp = swap_->Present(1, 0);
