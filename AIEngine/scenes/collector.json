@@ -24,6 +24,20 @@
     "sunDir": [0.50, 1.00, 0.42],
     "fogDensity": 0.013
   },
+  "hud": {
+    "widgets": [
+      { "type": "rect", "anchor": "topLeft", "pos": [24, 20], "size": [310, 58], "color": [0.03, 0.05, 0.09, 0.66] },
+      { "type": "text", "anchor": "topLeft", "pos": [40, 28], "text": "のこり {remaining} / {total}", "textKey": "hud.remaining", "fontSize": 28, "color": [1.0, 0.86, 0.42, 1.0] },
+      { "type": "bar", "anchor": "topCenter", "pos": [-180, 30], "size": [360, 14], "background": [0.08, 0.10, 0.16, 0.78], "color": [1.0, 0.76, 0.24, 1.0], "value": "collected", "max": "total", "visible": "notCleared" },
+      { "type": "rect", "anchor": "topRight", "pos": [-190, 20], "size": [166, 46], "color": [0.03, 0.05, 0.09, 0.66] },
+      { "type": "text", "anchor": "topRight", "pos": [-36, 27], "text": "TIME {time}", "textKey": "hud.time", "fontSize": 24, "align": "right", "color": [0.88, 0.94, 1.0, 1.0] },
+      { "type": "text", "anchor": "bottomCenter", "pos": [0, -34], "text": "WASD / 矢印: 移動   Space: ジャンプ   Q / E: カメラ   R: リセット   P: 一時停止", "textKey": "hud.controls", "fontSize": 18, "align": "center", "color": [0.82, 0.88, 0.96, 0.92], "visible": "playing" },
+      { "type": "rect", "anchor": "center", "pos": [-258, -86], "size": [516, 172], "color": [1.0, 0.80, 0.32, 0.92], "visible": "cleared" },
+      { "type": "rect", "anchor": "center", "pos": [-253, -81], "size": [506, 162], "color": [0.035, 0.055, 0.12, 0.94], "visible": "cleared" },
+      { "type": "text", "anchor": "center", "pos": [0, -54], "text": "クリア！  {time} 秒", "textKey": "hud.cleared", "fontSize": 46, "align": "center", "color": [1.0, 0.88, 0.36, 1.0], "visible": "cleared" },
+      { "type": "text", "anchor": "center", "pos": [0, 22], "text": "R でリトライ", "textKey": "hud.restart", "fontSize": 24, "align": "center", "color": [0.86, 0.92, 1.0, 1.0], "visible": "cleared" }
+    ]
+  },
   "entities": [
     {
       "id": "floor",

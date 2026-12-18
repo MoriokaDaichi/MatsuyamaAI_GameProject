@@ -113,6 +113,7 @@ struct Game {
   Vec3 playerPos() const { return entities[playerIndex].pos; }
   float cameraYaw() const { return camYawRad_; }
   float cameraPitch() const { return camPitchRad_; }
+  HudContext hudContext() const;
   int nearestOrbIndex() const;   // -1 if none active
   float nearestOrbDist() const;  // horizontal distance, 1e9 when none active
 

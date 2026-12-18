@@ -23,7 +23,7 @@ public:
   void init(HWND hwnd, int width, int height, const std::string& shaderPath);
   void shutdown();
   void render(const CameraState& cam, const RenderCfg& rc, const std::vector<DrawItem>& items,
-              const wchar_t* shotPath);
+              const wchar_t* shotPath, const HudFrameInput* hud = nullptr);
   int width() const { return width_; }
   int height() const { return height_; }
 

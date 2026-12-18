@@ -40,6 +40,7 @@
 #include "game.h"
 #include "input.h"
 #include "json.h"
+#include "localization.h"
 #include "platform_win32.h"
 #include "scene.h"
 #include "scene_gpu.h"
@@ -438,6 +439,8 @@ struct StudioState {
   int replayFrame = 0;                   // next frame index to apply / current scrub position
   bool useReplayInput = false;           // drive the simulation from replayFrames instead of manual/bot
   bool showColliders = true;             // viewport wireframe overlay for Jolt colliders / triggers
+  bool showHud = true;                   // HUD preview over the viewport (same 2D pass as the runtime)
+  Localization loc;                      // active locale table (locales/<lang>.json)
   InputState lastInput;
   GamepadState pad;
   bool prevPadStart = false;
@@ -1081,9 +1084,11 @@ static void drawViewport(StudioState& st, SceneGpu& sceneGpu, const ImVec2& pos,
     }
   }
 
-  // Overlay badges & hints (drawn over the image via the window draw list).
+  // Overlay badges & hints (drawn over the image via the window draw list). Hidden while the HUD preview is on so
+  // the viewport shows the same clean game frame as the runtime.
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const float pad = UI(8);
+  if (!st.showHud) {
   {
     const char* camLabel = st.playMode == 0 ? "エディタカメラ" : "ゲームカメラ";
     char ov[160];
@@ -1129,6 +1134,7 @@ static void drawViewport(StudioState& st, SceneGpu& sceneGpu, const ImVec2& pos,
     const ImVec2 p0(imgScreen.x, imgScreen.y + h - ts.y - UI(14));
     dl->AddRectFilled(p0, ImVec2(imgScreen.x + w, imgScreen.y + h), IM_COL32(8, 10, 14, 170));
     dl->AddText(ImVec2(imgScreen.x + UI(10), p0.y + UI(6)), IM_COL32(215, 222, 235, 255), hint);
+  }
   }
   if (st.showColliders) {
     CameraState cam;
@@ -1899,6 +1905,8 @@ static void drawReplayTab(StudioState& st) {
   ImGui::SameLine();
   ImGui::Text("フレーム %d / %d", st.replayFrame, (int)st.replayFrames.size());
   ImGui::Separator();
+  ImGui::Checkbox("HUDを表示", &st.showHud);
+  ImGui::SameLine();
   ImGui::Checkbox("コライダーを表示 (ワイヤーフレーム)", &st.showColliders);
   ImGui::SameLine();
   ImGui::TextColored(kColMuted, "黄=固体箱  水=動的球  紫=トリガー  緑=プレイヤー");
@@ -2422,6 +2430,7 @@ int main(int argc, char** argv) {
     logf(LogLevel::Success, "シーンを読み込みました: %s (%d エンティティ)", relToRoot(scenePath).c_str(),
           (int)st.sceneDef.entities.size());
   }
+  if (!st.loc.load("ja", g_rootDir)) studioLog(LogLevel::Warning, "locales/ja.json が見つかりません（HUD は scene の text を使用）");
   loadNotes(st);
   logf(LogLevel::Info, "エディタカメラ: 右ドラッグ=回転 / 中ドラッグ=平行移動 / ホイール=ズーム");
 
@@ -2493,7 +2502,13 @@ int main(int argc, char** argv) {
       cam.fovDeg = 45.0f;
     }
     st.game.buildDrawList(items);
-    sceneGpu.record(dx.cmd.Get(), cam, st.game.scene.render, items);
+    HudFrameInput hudInput;
+    if (st.showHud) {
+      hudInput.cfg = &st.game.scene.hud;
+      hudInput.ctx = st.game.hudContext();
+      hudInput.loc = &st.loc;
+    }
+    sceneGpu.record(dx.cmd.Get(), cam, st.game.scene.render, items, st.showHud ? &hudInput : nullptr);
 
     // ImGui pass to the current backbuffer
     const UINT bb = dx.swap->GetCurrentBackBufferIndex();

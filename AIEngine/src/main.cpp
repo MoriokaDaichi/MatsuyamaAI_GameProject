@@ -14,6 +14,7 @@
 #include "game.h"
 #include "input.h"
 #include "json.h"
+#include "localization.h"
 #include "platform_win32.h"
 #include "renderer.h"
 #include "scene.h"
@@ -247,6 +248,8 @@ static int runPlay(const SceneDef& def) {
   rend.init(win.hwnd(), win.width(), win.height(), resolveAsset("shaders/basic.hlsl"));
   Game game;
   game.load(def);
+  Localization loc;
+  loc.load("ja", "");
   std::cout << "[play] " << def.name << " - WASD/Arrows: move  Space: jump  R: reset  Esc: quit\n";
   std::cout << "[play] window opened (" << win.width() << "x" << win.height() << ")\n";
 
@@ -273,7 +276,11 @@ static int runPlay(const SceneDef& def) {
     prevStart = pad.start;
     game.step(in, kFixedDt);
     game.buildDrawList(items);
-    rend.render(game.camera, def.render, items, nullptr);
+    HudFrameInput hud;
+    hud.cfg = &game.scene.hud;
+    hud.ctx = game.hudContext();
+    hud.loc = &loc;
+    rend.render(game.camera, def.render, items, nullptr, &hud);
   }
   rend.shutdown();
   win.destroy();
@@ -286,6 +293,8 @@ static int runPlay(const SceneDef& def) {
 static int runWatch(const Options& opt, const SceneDef& def, const std::string& scenePath) {
   Game game;
   game.load(def);
+  Localization loc;
+  loc.load("ja", "");
   const bool useScript = !opt.input.empty();
   InputScript script;
   if (useScript) script = loadInputScript(opt.input);
@@ -354,7 +363,11 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
       if (std::find(shots.begin(), shots.end(), rec) == shots.end()) shots.push_back(rec);
     }
     game.buildDrawList(items);
-    rend.render(game.camera, game.scene.render, items, takeShot ? shotW.c_str() : nullptr);
+    HudFrameInput hud;
+    hud.cfg = &game.scene.hud;
+    hud.ctx = game.hudContext();
+    hud.loc = &loc;
+    rend.render(game.camera, game.scene.render, items, takeShot ? shotW.c_str() : nullptr, &hud);
     if (finishing) break;
   }
   rend.shutdown();

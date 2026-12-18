@@ -1,0 +1,10 @@
+{
+  "hud.remaining": "のこり {remaining} / {total}",
+  "hud.time": "TIME {time}",
+  "hud.controls": "WASD / 矢印: 移動   Space: ジャンプ   Q / E: カメラ   R: リセット   P: 一時停止",
+  "hud.cleared": "クリア！  {time} 秒",
+  "hud.restart": "R でリトライ",
+  "hud.paused": "一時停止  (P で再開)",
+  "hud.title": "Collector Playground",
+  "hud.titleStart": "Space / Enter でスタート"
+}

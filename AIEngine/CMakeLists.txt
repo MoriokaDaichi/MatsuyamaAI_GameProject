@@ -44,6 +44,9 @@ add_library(aie_core STATIC
   src/png.cpp
   src/gltf_loader.cpp
   src/physics.cpp
+  src/localization.cpp
+  src/font_atlas.cpp
+  src/hud_gpu.cpp
   src/scene_gpu.cpp
   src/renderer.cpp
 )
@@ -65,7 +68,8 @@ add_custom_command(TARGET AIEngine POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/shaders" "$<TARGET_FILE_DIR:AIEngine>/shaders"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/scenes" "$<TARGET_FILE_DIR:AIEngine>/scenes"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:AIEngine>/assets"
-  COMMENT "Copying shaders, scenes and assets next to AIEngine.exe"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/locales" "$<TARGET_FILE_DIR:AIEngine>/locales"
+  COMMENT "Copying shaders, scenes, assets and locales next to AIEngine.exe"
 )
 
 # ---------------------------------------------------------------- Studio editor executable (optional for early bootstrap)
@@ -83,6 +87,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/studio.cpp")
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/shaders" "$<TARGET_FILE_DIR:AIEngineStudio>/shaders"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/scenes" "$<TARGET_FILE_DIR:AIEngineStudio>/scenes"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:AIEngineStudio>/assets"
-    COMMENT "Copying shaders, scenes and assets next to AIEngineStudio.exe"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/locales" "$<TARGET_FILE_DIR:AIEngineStudio>/locales"
+    COMMENT "Copying shaders, scenes, assets and locales next to AIEngineStudio.exe"
   )
 endif()

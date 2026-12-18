@@ -250,6 +250,17 @@ void Game::step(const InputState& inRaw, float dt) {
   updateCamera(in, dt);
 }
 
+HudContext Game::hudContext() const {
+  HudContext c;
+  c.collected = collected;
+  c.total = totalOrbs;
+  c.remaining = std::max(0, totalOrbs - collected);
+  c.frame = frame;
+  c.time = time;
+  c.cleared = cleared;
+  return c;
+}
+
 int Game::nearestOrbIndex() const {
   int best = -1;
   float bestD2 = 1e30f;

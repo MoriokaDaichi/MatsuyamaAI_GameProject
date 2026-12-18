@@ -233,3 +233,43 @@ float4 SkyPSMain(SkyVSOut input) : SV_TARGET
 
     return float4(grade(sky), 1.0);
 }
+
+// ------------------------------------------------------------------ HUD / 2D UI pass
+// Root constants at b4: x = target width, y = target height. Texture t2 = glyph atlas (RGB white, A = coverage).
+cbuffer HudConstants : register(b4)
+{
+    float4 gHudScreen;
+};
+
+Texture2D gHudTexture : register(t2);
+SamplerState gHudSampler : register(s2);
+
+struct HudVSInput
+{
+    float2 pos : POSITION;
+    float2 uv : TEXCOORD0;
+    float4 color : COLOR0;
+};
+
+struct HudPSInput
+{
+    float4 sv : SV_POSITION;
+    float2 uv : TEXCOORD0;
+    float4 color : COLOR0;
+};
+
+HudPSInput HudVSMain(HudVSInput input)
+{
+    HudPSInput o;
+    float2 ndc = float2(input.pos.x / gHudScreen.x * 2.0 - 1.0, 1.0 - input.pos.y / gHudScreen.y * 2.0);
+    o.sv = float4(ndc, 0.0, 1.0);
+    o.uv = input.uv;
+    o.color = input.color;
+    return o;
+}
+
+float4 HudPSMain(HudPSInput input) : SV_TARGET
+{
+    float coverage = gHudTexture.Sample(gHudSampler, input.uv).a;
+    return float4(input.color.rgb, input.color.a * coverage);
+}

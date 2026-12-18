@@ -12,6 +12,9 @@
 #include "game.h"
 #include "scene.h"
 
+class HudGpu;
+class FontAtlas;
+
 // Draws the scene's DrawItem list into an internal offscreen color target (Direct3D 12).
 // Shared by the native runtime (AIEngine.exe) and the Studio editor (AIEngineStudio.exe).
 //
@@ -19,7 +22,7 @@
 // static glTF/GLB models (baseColor factor/texture), sky pass, filmic tone mapping.
 class SceneGpu {
 public:
-  SceneGpu() = default;
+  SceneGpu();
   ~SceneGpu();
   SceneGpu(const SceneGpu&) = delete;
   SceneGpu& operator=(const SceneGpu&) = delete;
@@ -31,9 +34,10 @@ public:
             const D3D12_CPU_DESCRIPTOR_HANDLE* srvCpu);
   void shutdown();
 
-  // Records the scene pass into cmd. On return the color target is in PIXEL_SHADER_RESOURCE state.
+  // Records the scene pass into cmd. When hud is non-null its widgets are drawn on top with the dedicated 2D HUD
+  // pass (Japanese text via the GDI glyph atlas). On return the color target is in PIXEL_SHADER_RESOURCE state.
   void record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, const RenderCfg& rc,
-              const std::vector<DrawItem>& items);
+              const std::vector<DrawItem>& items, const HudFrameInput* hud = nullptr);
 
   // Non-fatal asset warnings (missing texture/model, etc.) collected since the last call.
   std::vector<std::string> takeAssetMessages();
@@ -132,6 +136,11 @@ private:
   UINT nextSrvIndex_ = 2;  // 0 = shadow map, 1 = default white
   std::vector<std::unique_ptr<ModelEntry>> models_;
   std::unordered_map<std::string, int> modelIndex_;
+
+  // HUD / 2D UI pass (Sprint 3): own pipeline + GDI glyph atlas rendering into the same offscreen target.
+  std::unique_ptr<HudGpu> hudGpu_;
+  std::unique_ptr<FontAtlas> fontAtlas_;
+  std::string shaderPath_;
 
   D3D12_RESOURCE_STATES state_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   D3D12_RESOURCE_STATES shadowState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;

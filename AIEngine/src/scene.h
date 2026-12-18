@@ -1,4 +1,5 @@
 #pragma once
+#include "hud.h"
 #include "vecmath.h"
 #include <string>
 #include <vector>
@@ -83,6 +84,7 @@ struct SceneDef {
   CameraCfg camera;
   PlayerCfg player;
   RenderCfg render;
+  HudCfg hud;
   std::vector<EntityDef> entities;
 };
 
