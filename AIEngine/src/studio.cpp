@@ -441,6 +441,12 @@ struct StudioState {
   bool showColliders = true;             // viewport wireframe overlay for Jolt colliders / triggers
   bool showHud = true;                   // HUD preview over the viewport (same 2D pass as the runtime)
   Localization loc;                      // active locale table (locales/<lang>.json)
+  AudioEngine audio;                     // XAudio2 playback for Studio play mode (silent if no device)
+  bool audioReady = false;
+  size_t soundCursor = 0;
+  float volMaster = 1.0f;
+  float volBgm = 1.0f;
+  float volSfx = 1.0f;
   InputState lastInput;
   GamepadState pad;
   bool prevPadStart = false;
@@ -512,8 +518,19 @@ static std::string relToRoot(const std::string& absPath) {
   return s;
 }
 
+static void applyStudioAudioConfig(StudioState& st) {
+  st.audio.setConfig(st.sceneDef.audio);
+  st.audio.setVolumes(st.volMaster, st.volBgm, st.volSfx);
+}
+
 static void applySceneEdit(StudioState& st) {
   st.game.load(st.sceneDef);
+  st.soundCursor = 0;
+  if (st.audioReady) {
+    applyStudioAudioConfig(st);
+    st.audio.stopBgm(0.2f);
+    if (st.playMode == 1) st.audio.startBgm();
+  }
   if (st.playMode == 1 && st.controlIdx != 0) {
     try {
       st.bot.init(st.controlName(), st.game.scene.seed);
@@ -557,6 +574,11 @@ static bool openSceneFile(StudioState& st, const std::string& path, bool keepVie
     st.replayFrames.clear();
     st.replayFrame = 0;
     st.useReplayInput = false;
+    st.soundCursor = 0;
+    if (st.audioReady) {
+      applyStudioAudioConfig(st);
+      st.audio.stopBgm(0.15f);
+    }
     st.ptHasReport = false;
     st.ptReport = Json();
     st.ptSummary.clear();
@@ -632,14 +654,18 @@ static void applyReplayToFrame(StudioState& st, int targetFrame) {
   st.replayFrame = targetFrame;
   st.recording = false;
   st.stepOnce = false;
+  st.soundCursor = st.game.soundEvents.size();  // do not replay every cue while scrubbing
+  if (st.audioReady) st.audio.stopBgm(0.15f);
   st.playMode = 2;  // pause on the scrubbed frame (game camera)
 }
 
 static void togglePlayStop(StudioState& st) {
   if (st.playMode == 0) {
     st.game.load(st.sceneDef);
+    st.soundCursor = 0;
     st.playMode = 1;
     st.stepOnce = false;
+    if (st.audioReady) st.audio.startBgm();
     if (st.useReplayInput && st.hasReplay) {
       st.replayFrame = 0;
       logf(LogLevel::Info, "再生開始 (操作: リプレイ %d フレーム)", (int)st.replayFrames.size());
@@ -658,6 +684,8 @@ static void togglePlayStop(StudioState& st) {
     st.playMode = 0;
     st.stepOnce = false;
     st.game.load(st.sceneDef);
+    st.soundCursor = 0;
+    if (st.audioReady) st.audio.stopBgm(0.3f);
     studioLog(LogLevel::Info, "停止しました（シーンを初期状態に戻しました）");
   }
 }
@@ -665,6 +693,7 @@ static void togglePlayStop(StudioState& st) {
 static void resetPlayback(StudioState& st) {
   st.game.load(st.sceneDef);
   st.replayFrame = 0;
+  st.soundCursor = 0;
   if (st.recording) st.recordFrames.clear();
   if (st.playMode == 1 && st.controlIdx != 0 && !(st.useReplayInput && st.hasReplay)) {
     try {
@@ -751,6 +780,7 @@ static void drawToolbar(StudioState& st, float y, float width, float height) {
         applyReplayToFrame(st, 0);  // replay finished: restart from the first frame
       }
       st.playMode = 1;
+      if (st.audioReady) st.audio.startBgm();
     } else {
       st.playMode = 2;
     }
@@ -1340,6 +1370,26 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
     changed |= colorEdit3("環境光", st.sceneDef.render.ambient);
     changed |= dragFloat3("太陽方向", st.sceneDef.render.sunDir, 0.02f, -5.0f, 5.0f);
   }
+  if (ImGui::CollapsingHeader("サウンド設定 (audio)")) {
+    AudioCfg& au = st.sceneDef.audio;
+    changed |= ImGui::SliderFloat("マスター音量", &au.master, 0.0f, 1.0f, "%.2f");
+    ImGui::SeparatorText("BGM");
+    changed |= inputStringField("BGM クリップ (WAV)", au.bgm.clip);
+    changed |= ImGui::SliderFloat("BGM 音量", &au.bgm.volume, 0.0f, 1.0f, "%.2f");
+    changed |= ImGui::DragFloat("BGM フェード (秒)", &au.bgm.fade, 0.05f, 0.05f, 10.0f, "%.2f");
+    ImGui::SeparatorText("効果音 (sfx)");
+    for (size_t i = 0; i < au.sfx.size(); ++i) {
+      AudioSfxDef& sf = au.sfx[i];
+      ImGui::PushID(static_cast<int>(i) + 900);
+      char label[64];
+      std::snprintf(label, sizeof(label), "%s クリップ (WAV)", sf.name.c_str());
+      changed |= inputStringField(label, sf.clip);
+      std::snprintf(label, sizeof(label), "%s 音量", sf.name.c_str());
+      changed |= ImGui::SliderFloat(label, &sf.volume, 0.0f, 1.0f, "%.2f");
+      ImGui::PopID();
+    }
+    ImGui::TextDisabled("クリップは assets/sounds/*.wav (16bit PCM)。再生は再生/テスト再生時に反映されます。");
+  }
 
   if (changed) {
     applySceneEdit(st);
@@ -1739,7 +1789,8 @@ static void drawPlaytestTab(StudioState& st) {
                 rep.at("metrics").at("stateHash").string("-").c_str());
     const int nTrig = rep.has("triggerEvents") && rep.at("triggerEvents").isArray() ? (int)rep.at("triggerEvents").size() : 0;
     const int nCont = rep.has("contactEvents") && rep.at("contactEvents").isArray() ? (int)rep.at("contactEvents").size() : 0;
-    ImGui::Text("トリガーイベント: %d 件    接触イベント: %d 件", nTrig, nCont);
+    const int nSnd = rep.has("soundEvents") && rep.at("soundEvents").isArray() ? (int)rep.at("soundEvents").size() : 0;
+    ImGui::Text("トリガーイベント: %d 件    接触イベント: %d 件    サウンドイベント: %d 件", nTrig, nCont, nSnd);
     ImGui::TextDisabled("レポート: %s", st.ptReportPath.c_str());
   }
   ImGui::EndChild();
@@ -1806,8 +1857,10 @@ static void drawReplayTab(StudioState& st) {
       st.recording = true;
       st.useReplayInput = false;
       st.game.load(st.sceneDef);
+      st.soundCursor = 0;
       st.playMode = 1;
       st.stepOnce = false;
+      if (st.audioReady) st.audio.startBgm();
       if (st.controlIdx != 0) {
         try {
           st.bot.init(st.controlName(), st.game.scene.seed);
@@ -1927,9 +1980,10 @@ static void drawReplayTab(StudioState& st) {
               st.game.cameraYaw() * 57.29578f, st.game.cameraPitch() * 57.29578f, st.game.playerGrounded ? "true" : "false");
   ImGui::Text("ゲームパッド: %s", st.pad.connected ? "接続済み (左スティック移動 / 右スティックカメラ / A ジャンプ / Start リセット)"
                                                  : "未接続");
+  ImGui::Text("オーディオ: %s", st.audioReady ? "準備完了" : "無効（デバイスなし・無音）");
   ImGui::SeparatorText("実行時イベント");
-  ImGui::Text("トリガー: %d 件  接触: %d 件  収集: %d 件", (int)st.game.triggerEvents.size(),
-              (int)st.game.contactEvents.size(), (int)st.game.events.size());
+  ImGui::Text("トリガー: %d 件  接触: %d 件  収集: %d 件  サウンド: %d 件", (int)st.game.triggerEvents.size(),
+              (int)st.game.contactEvents.size(), (int)st.game.events.size(), (int)st.game.soundEvents.size());
   int shownT = 0;
   for (int i = (int)st.game.triggerEvents.size() - 1; i >= 0 && shownT < 5; --i, ++shownT) {
     const TriggerEvent& ev = st.game.triggerEvents[i];
@@ -2431,6 +2485,9 @@ int main(int argc, char** argv) {
           (int)st.sceneDef.entities.size());
   }
   if (!st.loc.load("ja", g_rootDir)) studioLog(LogLevel::Warning, "locales/ja.json が見つかりません（HUD は scene の text を使用）");
+  st.audioReady = st.audio.init();
+  if (st.audioReady) applyStudioAudioConfig(st);
+  else studioLog(LogLevel::Warning, "オーディオデバイスを初期化できませんでした（無音で動作します）");
   loadNotes(st);
   logf(LogLevel::Info, "エディタカメラ: 右ドラッグ=回転 / 中ドラッグ=平行移動 / ホイール=ズーム");
 
@@ -2482,6 +2539,11 @@ int main(int argc, char** argv) {
     } else if (st.playMode == 2 && st.stepOnce) {
       st.stepOnce = false;
       stepSimulation(st, false, false);
+    }
+    if (st.audioReady) {
+      for (; st.soundCursor < st.game.soundEvents.size(); ++st.soundCursor)
+        st.audio.playEvent(st.game.soundEvents[st.soundCursor], st.game.camera.eye);
+      st.audio.update(kFixedDt);
     }
 
     ImGui::Render();
@@ -2554,6 +2616,7 @@ int main(int argc, char** argv) {
   studioLog(LogLevel::Info, "終了処理中...");
   for (const LogLine& l : g_log) std::printf("[%s] %s\n", l.time.c_str(), l.text.c_str());
   std::fflush(stdout);
+  st.audio.shutdown();
   dx.waitIdle();
   ImGui_ImplDX12_Shutdown();
   ImGui_ImplWin32_Shutdown();

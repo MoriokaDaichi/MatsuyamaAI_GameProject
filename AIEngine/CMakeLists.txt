@@ -45,6 +45,7 @@ add_library(aie_core STATIC
   src/gltf_loader.cpp
   src/physics.cpp
   src/localization.cpp
+  src/audio.cpp
   src/font_atlas.cpp
   src/hud_gpu.cpp
   src/scene_gpu.cpp
@@ -53,7 +54,7 @@ add_library(aie_core STATIC
 target_include_directories(aie_core PUBLIC src PRIVATE third_party/cgltf third_party/JoltPhysics)
 target_compile_options(aie_core PRIVATE /W4 /permissive- /utf-8 /EHsc /MP)
 target_compile_definitions(aie_core PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
-target_link_libraries(aie_core PUBLIC d3d12 dxgi d3dcompiler windowscodecs ole32 user32 gdi32 Jolt)
+target_link_libraries(aie_core PUBLIC d3d12 dxgi d3dcompiler windowscodecs ole32 user32 gdi32 xaudio2 Jolt)
 
 # ---------------------------------------------------------------- Runtime executable (play / watch / sim)
 add_executable(AIEngine src/main.cpp)

@@ -38,6 +38,16 @@
       { "type": "text", "anchor": "center", "pos": [0, 22], "text": "R でリトライ", "textKey": "hud.restart", "fontSize": 24, "align": "center", "color": [0.86, 0.92, 1.0, 1.0], "visible": "cleared" }
     ]
   },
+  "audio": {
+    "master": 0.85,
+    "bgm": { "clip": "assets/sounds/bgm.wav", "volume": 0.30, "fade": 1.0 },
+    "sfx": {
+      "collect": { "clip": "assets/sounds/collect.wav", "volume": 0.75 },
+      "jump": { "clip": "assets/sounds/jump.wav", "volume": 0.55 },
+      "clear": { "clip": "assets/sounds/clear.wav", "volume": 0.85 },
+      "trigger": { "clip": "assets/sounds/trigger.wav", "volume": 0.45 }
+    }
+  },
   "entities": [
     {
       "id": "floor",

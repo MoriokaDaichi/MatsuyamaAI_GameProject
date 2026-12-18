@@ -38,6 +38,7 @@ void Game::reset() {
   events.clear();
   triggerEvents.clear();
   contactEvents.clear();
+  soundEvents.clear();
 
   int orbCounter = 0;
   for (int i = 0; i < (int)scene.entities.size(); ++i) {
@@ -144,6 +145,7 @@ void Game::step(const InputState& inRaw, float dt) {
   if (in.jump && playerGrounded) {
     playerVel.y = scene.player.jumpSpeed;
     playerGrounded = false;
+    soundEvents.push_back(SoundEvent{"jump", p.pos, 1.0f});
   }
   if (!playerGrounded) {
     playerVel.y += scene.player.gravity * dt;
@@ -221,6 +223,7 @@ void Game::step(const InputState& inRaw, float dt) {
         e.active = false;
         collected++;
         events.push_back(CollectEvent{e.def.id, frame, time});
+        soundEvents.push_back(SoundEvent{"collect", e.pos, 1.0f});
         shakeTime_ = kShakeDuration;
       }
     }
@@ -237,12 +240,14 @@ void Game::step(const InputState& inRaw, float dt) {
     if (inside != e.triggerInside) {
       e.triggerInside = inside;
       triggerEvents.push_back(TriggerEvent{e.def.id, inside ? "enter" : "exit", frame, time});
+      if (inside) soundEvents.push_back(SoundEvent{"trigger", e.pos, 0.8f});
     }
   }
 
   if (!cleared && totalOrbs > 0 && collected >= totalOrbs) {
     cleared = true;
     framesSinceClear = 0;
+    soundEvents.push_back(SoundEvent{"clear", p.pos, 1.0f});
   } else if (cleared) {
     framesSinceClear++;
   }

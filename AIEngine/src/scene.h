@@ -1,4 +1,5 @@
 #pragma once
+#include "audio.h"
 #include "hud.h"
 #include "vecmath.h"
 #include <string>
@@ -85,6 +86,7 @@ struct SceneDef {
   PlayerCfg player;
   RenderCfg render;
   HudCfg hud;
+  AudioCfg audio;
   std::vector<EntityDef> entities;
 };
 

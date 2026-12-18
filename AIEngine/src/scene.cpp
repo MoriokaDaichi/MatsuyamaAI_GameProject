@@ -129,6 +129,29 @@ void saveScene(const SceneDef& s, const std::string& path) {
     r.set("hud", hj);
   }
 
+  if (!s.audio.bgm.clip.empty() || !s.audio.sfx.empty()) {
+    Json aj = Json::makeObject();
+    aj.set("master", num(s.audio.master));
+    if (!s.audio.bgm.clip.empty()) {
+      Json bj = Json::makeObject();
+      bj.set("clip", Json::makeString(s.audio.bgm.clip));
+      bj.set("volume", num(s.audio.bgm.volume));
+      bj.set("fade", num(s.audio.bgm.fade));
+      aj.set("bgm", bj);
+    }
+    if (!s.audio.sfx.empty()) {
+      Json sj = Json::makeObject();
+      for (const AudioSfxDef& sf : s.audio.sfx) {
+        Json so = Json::makeObject();
+        so.set("clip", Json::makeString(sf.clip));
+        so.set("volume", num(sf.volume));
+        sj.set(sf.name, so);
+      }
+      aj.set("sfx", sj);
+    }
+    r.set("audio", aj);
+  }
+
   Json ents = Json::makeArray();
   for (const EntityDef& e : s.entities) {
     Json ej = Json::makeObject();
@@ -287,6 +310,39 @@ SceneDef loadScene(const std::string& path) {
     s.render.ambient = readVec3(c, "ambient", s.render.ambient);
     s.render.sunDir = readVec3(c, "sunDir", s.render.sunDir);
     s.render.fogDensity = readNum(c, "fogDensity", s.render.fogDensity);
+  }
+
+  if (root.has("audio")) {
+    const Json& aj = root.at("audio");
+    if (!aj.isObject()) throw std::runtime_error("scene: 'audio' must be an object");
+    s.audio.master = readNum(aj, "master", s.audio.master);
+    if (aj.has("bgm")) {
+      const Json& b = aj.at("bgm");
+      if (!b.isObject()) throw std::runtime_error("scene: 'audio.bgm' must be an object");
+      if (b.has("clip")) {
+        if (!b.at("clip").isString()) throw std::runtime_error("scene: 'audio.bgm.clip' must be a string");
+        s.audio.bgm.clip = b.at("clip").string("");
+      }
+      s.audio.bgm.volume = readNum(b, "volume", s.audio.bgm.volume);
+      s.audio.bgm.fade = readNum(b, "fade", s.audio.bgm.fade);
+    }
+    if (aj.has("sfx")) {
+      const Json& sf = aj.at("sfx");
+      if (!sf.isObject()) throw std::runtime_error("scene: 'audio.sfx' must be an object");
+      for (const auto& kv : sf.objectValue) {
+        if (!kv.second.isObject())
+          throw std::runtime_error("scene: 'audio.sfx." + kv.first + "' must be an object");
+        AudioSfxDef d;
+        d.name = kv.first;
+        if (kv.second.has("clip")) {
+          if (!kv.second.at("clip").isString())
+            throw std::runtime_error("scene: 'audio.sfx." + kv.first + ".clip' must be a string");
+          d.clip = kv.second.at("clip").string("");
+        }
+        d.volume = readNum(kv.second, "volume", d.volume);
+        s.audio.sfx.push_back(std::move(d));
+      }
+    }
   }
 
   if (root.has("hud")) {

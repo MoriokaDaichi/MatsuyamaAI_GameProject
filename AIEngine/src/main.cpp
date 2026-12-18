@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "audio.h"
 #include "bot.h"
 #include "game.h"
 #include "input.h"
@@ -250,6 +251,15 @@ static int runPlay(const SceneDef& def) {
   game.load(def);
   Localization loc;
   loc.load("ja", "");
+  AudioEngine audio;
+  if (audio.init()) {
+    audio.setConfig(def.audio);
+    audio.setVolumes(1.0f, 1.0f, 1.0f);
+    audio.startBgm();
+  } else {
+    std::cout << "[play] audio device unavailable - running silent\n";
+  }
+  size_t soundCursor = 0;
   std::cout << "[play] " << def.name << " - WASD/Arrows: move  Space: jump  R: reset  Esc: quit\n";
   std::cout << "[play] window opened (" << win.width() << "x" << win.height() << ")\n";
 
@@ -270,11 +280,15 @@ static int runPlay(const SceneDef& def) {
     const bool r = kd('R') || pad.start;
     if ((r && !prevR) || (pad.start && !prevStart)) {
       game.reset();
+      soundCursor = 0;
       std::cout << "[play] reset\n";
     }
     prevR = r;
     prevStart = pad.start;
     game.step(in, kFixedDt);
+    for (; soundCursor < game.soundEvents.size(); ++soundCursor)
+      audio.playEvent(game.soundEvents[soundCursor], game.camera.eye);
+    audio.update(kFixedDt);
     game.buildDrawList(items);
     HudFrameInput hud;
     hud.cfg = &game.scene.hud;
@@ -282,6 +296,7 @@ static int runPlay(const SceneDef& def) {
     hud.loc = &loc;
     rend.render(game.camera, def.render, items, nullptr, &hud);
   }
+  audio.shutdown();
   rend.shutdown();
   win.destroy();
   std::cout << "[play] exit\n";
@@ -295,6 +310,13 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
   game.load(def);
   Localization loc;
   loc.load("ja", "");
+  AudioEngine audio;
+  if (audio.init()) {
+    audio.setConfig(game.scene.audio);
+    audio.setVolumes(1.0f, 1.0f, 1.0f);
+    audio.startBgm();
+  }
+  size_t soundCursor = 0;
   const bool useScript = !opt.input.empty();
   InputScript script;
   if (useScript) script = loadInputScript(opt.input);
@@ -341,6 +363,9 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
     }
     if (record) recorded.push_back(in);
     game.step(in, kFixedDt);
+    for (; soundCursor < game.soundEvents.size(); ++soundCursor)
+      audio.playEvent(game.soundEvents[soundCursor], game.camera.eye);
+    audio.update(kFixedDt);
     pt.afterStep(game, kFixedDt);
     if (logFile.is_open() &&
         (game.frame % opt.logEvery == 0 || (game.cleared && game.framesSinceClear == 1))) {
@@ -370,6 +395,7 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
     rend.render(game.camera, game.scene.render, items, takeShot ? shotW.c_str() : nullptr, &hud);
     if (finishing) break;
   }
+  audio.shutdown();
   rend.shutdown();
   win.destroy();
   if (aborted) std::cout << "[watch] closed before finishing at frame " << game.frame << "\n";

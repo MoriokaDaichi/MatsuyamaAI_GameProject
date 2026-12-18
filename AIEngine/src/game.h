@@ -105,6 +105,7 @@ struct Game {
   std::vector<CollectEvent> events;
   std::vector<TriggerEvent> triggerEvents;
   std::vector<ContactEvent> contactEvents;
+  std::vector<SoundEvent> soundEvents;  // deterministic audio cues (played by runtime/Studio, exported in reports)
 
   void load(const SceneDef& def);
   void reset();
