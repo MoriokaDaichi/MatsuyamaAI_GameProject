@@ -21,12 +21,12 @@
 
 ## ビルドと検証（変更したら必ず実行）
 ```bat
-cd C:\Users\01264021\Projects\AIEngine
+cd /d <リポジトリの場所>\AIEngine   :: 例: D:\Project\MatsuyamaAI_GameProject\AIEngine（各自の環境に合わせる）
 tools\build.bat                     :: ビルド → build\bin\AIEngine.exe と AIEngineStudio.exe（shaders/ scenes/ も exe 隣へコピー）
 tools\playtest.bat                  :: 自動テスト（greedy PASS / 決定論一致 / idle FAIL）
 build\bin\AIEngine.exe sim --bot greedy --report reports\t.json --log reports\t.jsonl
 build\bin\AIEngine.exe watch --bot greedy --shots shots\check --shot-every 90 --report reports\w.json
-tools\studio.bat                    :: Studio をリポジトリルートから起動（build\bin\AIEngineStudio.exe --scene なし）
+tools\studio.bat                    :: Studio を AIEngine/ から起動（build\bin\AIEngineStudio.exe --scene なし）
 ```
 - 画面を見るときは `watch --shots` で出た PNG（`shots\check\final.png` など）を画像として読む。
 - **Studio 自身の画面確認**: `AIEngineStudio.exe` は Win32 GUI サブシステム（コンソールなし）。AI が確認するときは PrintWindow（`PW_RENDERFULLCONTENT=2`）でウィンドウを PNG キャプチャして読む。`CopyFromScreen` は DPI 仮想化と前面ウィンドウの影響を受けるので非推奨。UI 映え（レイアウト崩れ・文字化け）は必ずスクショで確認する。

@@ -24,7 +24,7 @@ TODO: タイトル・ジャンル・コンセプトを書く
 
 ### ビルドとテスト
 
-必要なもの: Windows 10/11、Visual Studio 18 Community（C++ ワークロード。CMake・Ninja 同梱）
+必要なもの: Windows 10/11、Visual Studio（C++ ワークロード。CMake・Ninja 同梱。エディション・バージョンは問わず `tools\build.bat` が自動検出）
 
 ```bat
 cd AIEngine

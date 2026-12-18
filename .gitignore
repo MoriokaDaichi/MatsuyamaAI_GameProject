@@ -49,6 +49,9 @@ MinSizeRel/
 *.blend1
 imgui.ini
 
+# AIEngine Studio の AIメモ（ローカルメモ。場所は AIEngine/ai_notes.json など）
+ai_notes.json
+
 # AI ツールのローカル設定（共有したいルールは CLAUDE.md / AGENTS.md に書いてコミットする）
 .claude/settings.local.json
 .agent/
