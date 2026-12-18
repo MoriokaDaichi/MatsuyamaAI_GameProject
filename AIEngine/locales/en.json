@@ -1,0 +1,10 @@
+{
+  "hud.remaining": "ORBS {remaining} / {total}",
+  "hud.time": "TIME {time}",
+  "hud.controls": "WASD / Arrows: Move   Space: Jump   Q / E: Camera   R: Reset   P: Pause",
+  "hud.cleared": "CLEAR!  {time}s",
+  "hud.restart": "Press R to retry",
+  "hud.paused": "PAUSED  (Press P to resume)",
+  "hud.title": "Collector Playground",
+  "hud.titleStart": "Press Space / Enter to start"
+}

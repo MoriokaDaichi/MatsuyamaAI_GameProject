@@ -48,12 +48,15 @@ public:
 
   Vec3 bodyPosition(int handle) const;
   Vec3 bodyLinearVelocity(int handle) const;
+  // Restores a rigid body transform / velocity (used when loading a save game).
+  void bodySetPosition(int handle, const Vec3& pos, const Vec3& velocity);
 
   // Kinematic character controller (sphere shape). Collides with static geometry only.
   int addCharacter(const Vec3& pos, float radius);
   void characterSetLinearVelocity(int character, const Vec3& velocity);
   void characterStep(int character, float dt, float gravityY);
   Vec3 characterPosition(int character) const;
+  void characterSetPosition(int character, const Vec3& pos);
   bool characterSupported(int character) const;
 
   // Ray cast (direction is normalized internally). Returns true when something is hit within maxDist.

@@ -19,26 +19,30 @@
 |---|---|
 | **ネイティブ 3D 描画** | Win32 ウィンドウ + Direct3D 12（追加の描画ライブラリなし）。透視カメラ、深度バッファ、メッシュ描画、グリッド床、フォグ、リムライト。**シャドウマップ（2048²・PCF 3×3）**、**PNG テクスチャ**、**glTF/GLB 静的モデル**（複数プリミティブ・ノード変換・baseColor 係数/テクスチャ）、グラデーション空（星・太陽グロー）、リニアライティング、フィルミックトーンマップ＋ガンマ補正 |
 | **メッシュ** | `sphere` / `cube` / `plane` / `diamond` を手続き生成（テクスチャ UV 付き）＋ glTF/GLB 静的モデル |
-| **シーン** | `scenes/collector.json`（テキスト JSON）。カメラリグ、プレイヤー、ライティング、エンティティ、コンポーネントを定義 |
+| **シーン** | `scenes/collector.json`（テキスト JSON）。カメラリグ、プレイヤー、ライティング、HUD、サウンド、ゲームフロー、エンティティ、コンポーネントを定義 |
 | **物理（Jolt Physics 5.7.0）** | 60Hz 固定ステップ・決定論的（シングルスレッド JobSystem）。プレイヤーは `CharacterVirtual`（球・不可視のアリーナ境界壁）、動く球は動的剛体、床・壁・`solid` エンティティ（立方体→静的箱コライダー）は静的ボックス。`PhysicsWorld::raycast()`（静的のみ指定可）、Jolt `ContactListener` による接触 begin/end イベント、球トリガー（`trigger`）の enter/exit イベント |
 | **カメラリグ** | `camera.mode`: `follow`（固定追従・既定）/ `thirdPerson`（yaw/pitch・Jolt レイキャストによる壁補正 `wallAvoid`）/ `firstPerson`（自機メッシュ非表示）/ `orbit`（周回）。`lookX/lookY` 入力（Q/E・右スティック）で回転、収集時に決定論的シェイク |
+| **HUD / 2D UI キット** | シーン JSON の `"hud": { "widgets": [...] }` で `text` / `rect` / `bar` を定義。D3D12 の専用 2D パス（`HudVSMain` / `HudPSMain`）＋ GDI でラスタライズする日本語グリフアトラスで描画。テンプレート `{collected}` `{remaining}` `{total}` `{time}` `{frame}`、表示条件 `always` / `playing` / `cleared` / `notCleared` / `paused` / `title`、`textKey` で `locales/<lang>.json` を参照。`watch` スクショ・手動プレイ・Studio ビューポートで同じ描画 |
+| **サウンド（XAudio2）** | Windows 標準 XAudio2 で WAV（16bit PCM）を再生。シーン `"audio"` で BGM（ループ・フェード/クロスフェード）と効果音（`collect` / `jump` / `clear` / `trigger`、カメラ基準の 3D 距離減衰）を定義。`Game::step` は決定論的な `soundEvents` を出力し、`sim` レポートに記録（音はシミュレーション状態に影響しない）。デバイスなしでも無音で動作 |
+| **設定 / キーコンフィグ / セーブ** | `settings.json`（音量・言語・キー割当）、`saves/slot1.json`（プレイヤー位置・取得済み結晶・トリガー・動く球を JSON で保存/復元。手動プレイは F5/F9、CLI は `--load-save` / `--save-state`、Studio「設定」タブからも操作） |
+| **ローカライズ / ゲームフロー** | `locales/ja.json`・`locales/en.json` のキー→文字列テーブル（HUD の `textKey`）。手動プレイはタイトル（`flow.titleScreen`: Space/Enter でスタート）→ プレイ → クリア → R リトライ、P でポーズ。手動プレイ・`watch` は 60Hz 実時間ペーシング |
 | **コンポーネント** | `transform`, `color/emissive`, `grid`, `solid`（静的箱コライダー）, `body`（動く球）, `collectible`, `trigger`（球トリガー）, `motion`（回転・上下） |
 | **ゲームルール（デモ）** | 9 個の結晶を集めるとクリア。`R` でリセット |
-| **手動プレイ** | `AIEngine.exe` 起動 → ウィンドウ表示。WASD/矢印: 移動、Space: ジャンプ、Q/E: カメラ回転、R: リセット、Esc: 終了。ゲームパッド（XInput）: 左スティック移動 / 右スティックカメラ / A ジャンプ / Start リセット |
+| **手動プレイ** | `AIEngine.exe` 起動 → タイトル画面 → Space/Enter でスタート。WASD/矢印: 移動、Space: ジャンプ、Q/E: カメラ回転、P: ポーズ、R: リセット、F5: セーブ、F9: ロード、Esc: 終了。ゲームパッド（XInput）: 左スティック移動 / 右スティックカメラ / A ジャンプ / Start リセット。キー割当・音量は `settings.json`（Studio「設定」タブで編集） |
 | **可視オートプレイ** | `AIEngine.exe watch` — AI ボットが実際にプレイする様子をウィンドウで表示 |
 | **ヘッドレス自動テスト** | `AIEngine.exe sim` — ウィンドウも GPU も使わず高速に自動プレイし、合否とレポートを出力（トリガー/接触イベントも JSON に記録） |
 | **入力スクリプト** | `--record-input <file>` で適用した全入力フレームを JSON 保存、`--input <file>` でボットの代わりに再生（同一 `stateHash` をビット一致で再現） |
 | **ボット** | `greedy`（最寄り結晶へ）/ `idle`（何もしない・異常系確認用）/ `wander`（決定論的ランダム移動） |
 | **スクリーンショット** | `watch --shots <dir>` で PNG 自動保存（WIC 使用）。AI が画像を読んで見た目を確認できる |
 | **状態ログ / レポート** | JSONL の時系列ログ、合否チェック付き JSON レポート、軌跡ハッシュによる決定論検証 |
-| **AIEngine Studio（GUI）** | ヒエラルキー / ビューポート / インスペクター / コンテンツ / プレイテスト / リプレイ / コンソール / AIメモ。再生・一時停止・1コマ送り、編集→JSON 保存、外部変更のライブリロード、ヘッドレス自動プレイ実行（下記）。コンテンツは PNG 画像プレビュー対応（WIC→D3D12 テクスチャ・キャッシュ）、インスペクターでテクスチャ/モデルパス・カメラリグ・`solid`/`trigger` を編集可能。**コライダー可視化**（黄=固体箱 / 水=動的球 / 紫=トリガー / 緑=プレイヤー）、**リプレイタブ**（入力の録画・保存・読込・フレームスライダーでコマ送りスクラブ・リプレイ再生） |
+| **AIEngine Studio（GUI）** | ヒエラルキー / ビューポート / インスペクター / コンテンツ / プレイテスト / リプレイ / 設定 / コンソール / AIメモ。再生・一時停止・1コマ送り、編集→JSON 保存、外部変更のライブリロード、ヘッドレス自動プレイ実行（下記）。コンテンツは PNG 画像プレビュー対応、インスペクターでテクスチャ/モデルパス・カメラリグ・`solid`/`trigger`・HUD/サウンド/フロー設定を編集可能。**コライダー可視化**、**リプレイタブ**（録画・再生・コマ送りスクラブ）、**設定タブ**（音量・言語・キー割当・セーブ/ロード）、HUD プレビュー（ワイヤーフレーム/バッジは HUD 表示中は非表示） |
 
-### まだ無いもの（Sprint 3 以降で追加予定）
-- 汎用の状態機械・タイマー・スポーン・シーン遷移（現状は結晶収集クリア＋トリガー/接触イベントまで）、カプセル/メッシュ/複合コライダー、キーコンフィグ UI（キーボード/ゲームパッドの割当は固定）
+### まだ無いもの（Sprint 4 以降で追加予定）
+- インタラクティブ UI キット（ボタン/メニュー操作・UI イベント）と OGG 音源（音は WAV のみ）、音の左右パンニング（現状は距離減衰のみ）
+- 汎用の状態機械・タイマー・スポーン・シーン遷移（現状は結晶収集クリア＋トリガー/接触イベント・タイトル/ポーズ/クリアまで）、カプセル/メッシュ/複合コライダー
 - スキンメッシュアニメーション・モーフターゲット、PBR メタリック/ラフネス・IBL、SSAO/ブルーム/FXAA などのポストプロセス、パーティクル・透過描画
 - ランタイムの可変解像度・フルスクリーン、インスタンシング/LOD（Studio のウィンドウはリサイズ対応）
-- テキスト/HUD/UI・サウンド・セーブ・設定・ローカライズ
-- Studio：ギズモ操作、マテリアル/アセットサムネイルの一覧表示、音/UI 調整、MCP サーバー、変更レビュー画面
+- Studio：ギズモ操作、マテリアル/アセットサムネイルの一覧表示、MCP サーバー、変更レビュー画面
 - Steamworks 連携、配布用パッケージング、CI
 
 ---
@@ -82,9 +86,9 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 
 | コマンド | 説明 |
 |---|---|
-| `AIEngine.exe [play] [--scene <file>]` | 手動プレイ。WASD/矢印: 移動、Space: ジャンプ、Q/E: カメラ回転、R: リセット、Esc: 終了。ゲームパッド対応（左スティック / 右スティック / A / Start） |
-| `AIEngine.exe watch [options]` | 可視オートプレイ。`--bot`, `--frames`, `--shots <dir>`, `--shot-every <n>`, `--report`, `--log`, `--log-every`, `--input`, `--record-input` |
-| `AIEngine.exe sim [options]` | ヘッドレス自動テスト。`--shots` 以外は watch と同じ。合格で終了コード 0、不合格で 1 |
+| `AIEngine.exe [play] [--scene <file>] [--lang <ja\|en>] [--load-save <file>]` | 手動プレイ。タイトル画面 → Space/Enter でスタート。WASD/矢印: 移動、Space: ジャンプ、Q/E: カメラ回転、P: ポーズ、R: リセット、F5: セーブ、F9: ロード、Esc: 終了。ゲームパッド対応（左スティック / 右スティック / A / Start） |
+| `AIEngine.exe watch [options]` | 可視オートプレイ（60Hz 実時間）。`--bot`, `--frames`, `--shots <dir>`, `--shot-every <n>`, `--report`, `--log`, `--log-every`, `--input`, `--record-input`, `--lang`, `--load-save`, `--save-state` |
+| `AIEngine.exe sim [options]` | ヘッドレス自動テスト（最速・決定論的）。`--shots` 以外は watch と同じ。合格で終了コード 0、不合格で 1 |
 | `AIEngine.exe --help` | 使い方 |
 
 - `--bot <greedy|idle|wander>`（既定: `greedy`）
@@ -93,6 +97,9 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - `--record-input <file>` … 実際に `Game::step` へ渡した入力を毎フレーム JSON に保存（`watch` / `sim`）
 - `--input <file>` … 保存済み入力スクリプトをボットの代わりに再生（`watch` / `sim`）。例:
   `AIEngine.exe sim --bot greedy --record-input reports\greedy_input.json` → `AIEngine.exe sim --input reports\greedy_input.json`（同じ `stateHash` になる）
+- `--lang <ja|en>` … HUD 文言の言語を上書き（既定は `settings.json` の `language`、無ければ `ja`）
+- `--load-save <file>` … セーブファイル（例: `saves/slot1.json`）の状態から再開して実行（`play` / `watch` / `sim`）
+- `--save-state <file>` … 実行終了時のシミュレーション状態をセーブファイルとして書き出し（`watch` / `sim`）。再開テストや AI の途中検証に使う
 
 ### 物理・カメラ・トリガー・入力リプレイ（Sprint 2）
 
@@ -102,6 +109,16 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - **入力スクリプト JSON**: `{"version":1,"scene":"...","frameCount":N,"frames":[[x,z,jump(0|1),lookX,lookY], ...]}`。`Json::dump` の `%.9g` により float を完全往復でき、再生はビット一致します。
 - **Studio「リプレイ」タブ**: 録画開始 → 手動/ボットで再生 → 録画停止して保存（`replays/studio_replay.json`、git 対象外）→「再生にリプレイ入力を使う」を ON にして再生、またはスライダー・前後ボタンで任意フレームまで再計算して一時停止（コマ送り確認）。「コライダーを表示」でビューポートにワイヤーフレームを重ねます（黄=固体箱 / 水=動的球 / 紫=トリガー / 緑=プレイヤー）。
 - **インスペクター**: カメラ設定（モード・yaw/pitch/eyeHeight/wallAvoid/orbitSpeed）、物理学（動く球・固体コライダー・トリガーと半径）を編集して JSON に保存できます。
+
+### HUD・サウンド・設定・セーブ・フロー（Sprint 3）
+
+- **HUD JSON**: シーンに `"hud": { "widgets": [ ... ] }` を追加。ウィジェットは `type`（`text` / `rect` / `bar`）、`anchor`（`topLeft` `topCenter` `topRight` `center` `bottomLeft` `bottomCenter` `bottomRight`）、`pos` `[x,y]`（アンカー基準・1280×720 基準のピクセル。`size` は `rect`/`bar`）、`text`（テンプレート。`{collected}` `{remaining}` `{total}` `{time}` `{frame}` を展開）、`textKey`（`locales/<lang>.json` のキー。無ければ `text` を使用）、`fontSize`、`align`（`left`/`center`/`right`）、`color` / `background`（`[r,g,b,a]` 0..1）、`value` / `max`（`bar` のトークン名）、`visible`（`always` / `playing` / `cleared` / `notCleared` / `paused` / `title`）、`shadow`。描画は `HudGpu`（D3D12 2D パス）＋ `FontAtlas`（GDI で日本語グリフを 1024² アトラスへオンデマンド生成）で、`SceneGpu::record(..., const HudFrameInput* hud)` から 3D の後に重ねて描画します。Studio はチェックボックス「HUDを表示」でプレビューを切替できます。
+- **サウンド**: シーンに `"audio": { "master": 0.85, "bgm": {"clip":"assets/sounds/bgm.wav","volume":0.3,"fade":1.0}, "sfx": { "collect": {"clip":"...","volume":0.75}, ... } }` を追加。クリップは 16bit PCM の WAV（`assets/sounds/` にサンプル同梱：`collect` / `jump` / `clear` / `trigger` / `bgm`）。`Game::step` は `SoundEvent{name,pos,volume}` を `Game::soundEvents` に追加し、`sim` / `watch` のレポート JSON の `soundEvents` に記録します（決定論・`stateHash` に影響なし）。ランタイム / Studio の再生時は XAudio2 で距離減衰付き再生、`AudioEngine::startBgm()/stopBgm()` でフェード/クロスフェードします。デバイスが無い環境では無音で続行します。
+- **ローカライズ**: `locales/ja.json` / `locales/en.json` はフラットな `{ "key": "text" }` JSON。`Localization::tr(key, fallback)` で解決。言語は `settings.json` の `language` か起動時 `--lang` で切替（Studio は「設定」タブ）。
+- **設定（`settings.json`・git 対象外）**: `masterVolume` / `bgmVolume` / `sfxVolume`（0..1）、`language`、`keys`（`forward` `back` `left` `right` `jump` `camLeft` `camRight` `reset` `pause` `save` `load` に対する `"W"` `"Space"` `"F5"` などの VK 名）。ランタイム起動時と Studio 起動時に読み込み、Studio「設定」タブで編集すると保存されます。
+- **セーブ（`saves/slot1.json`・git 対象外）**: `{ "version":1, "scene":"<scene name>", "savedAt":"...", "state": {...} }`。`Game::saveStateJson()` がプレイヤー位置/速度/向き/接地/カメラ yaw・pitch、取得済み結晶 ID、進入中トリガー ID、動く球の位置/速度、フレーム/時刻/クリア状態を保存し、`Game::loadStateJson()` が物理世界を作り直して復元します。再開後も同じ入力列なら同じ結果になることを確認済み（frame 250 から再開して未中断実行と同じ frame 628・同最終位置）。
+- **ゲームフロー**: `"flow": { "titleScreen": true }` で手動プレイ開始時にタイトル画面（`visible:"title"` の HUD）を表示。Space/Enter/ゲームパッド A/Start で開始、P でポーズ（`visible:"paused"`）、R でリセット、クリア後は `visible:"cleared"` の HUD。`watch` / `sim` / Studio 再生はタイトル無しでそのまま開始します。
+- **実時間ペーシング**: `play` / `watch` と Studio 再生は 1/60 秒刻みの実時間 60Hz にペーシングするようにしました（Present がブロックしない環境で 9 倍速になっていたのを修正）。`sim` は従来どおり最速です。
 
 ### エディタ GUI（`AIEngineStudio.exe`）
 
@@ -128,9 +145,11 @@ build\bin\AIEngineStudio.exe [--scene <file>]
 │ ・[P][C][D] 印   │ ・停止中=エディタカメラ、再生中=ゲームカメラ │   (カメラ/プレイヤー/  │
 │               │                                 │   レンダー)          │
 ├───────────────┴─────────────────────────────────┴───────────────────┤
-│ [コンテンツ] [プレイテスト] [コンソール] [AIメモ]                          │
+│ [コンテンツ] [プレイテスト] [リプレイ] [設定] [コンソール] [AIメモ]          │
 │  コンテンツ : scenes / shaders / shots / reports の一覧・プレビュー       │
-│  プレイテスト : ボット選択 → ヘッドレス実行 → 合否チェック・収集イベント表   │
+│  プレイテスト : ボット選択 → ヘッドレス実行 → 合否チェック・イベント表      │
+│  リプレイ : 入力の録画・リプレイ再生・コマ送りスクラブ・HUD/コライダー表示    │
+│  設定   : 音量・言語・キー割当（settings.json）・セーブ/ロード・フロー説明   │
 │  コンソール : 操作ログ・エラー（色分け）                                 │
 │  AIメモ   : 気づいた点を書いて保存 → ai_notes.json に追記（AI が読む）     │
 ├─────────────────────────────────────────────────────────────────────┤
@@ -149,9 +168,11 @@ build\bin\AIEngineStudio.exe [--scene <file>]
 | ツールバー | **保存 (Ctrl+S)** | インスペクターでの編集をシーン JSON に書き戻す（`*` が未保存マーク） |
 | ビューポート（停止中） | 右ドラッグ / 中ドラッグ / ホイール / ダブルクリック | 回転 / 平行移動 / ズーム / 選択中のエンティティに注視 |
 | ヒエラルキー | クリック / ダブルクリック / ＋追加・複製・削除 | 選択 / カメラ注視 / エンティティ操作（`player` は削除不可） |
-| インスペクター | 各ウィジェット | メッシュ・位置・スケール・色・発光・グリッド床・物理（動く球）・コレクティブル・モーション・シーン設定を即時反映 |
+| インスペクター | 各ウィジェット | メッシュ・位置・スケール・色・発光・グリッド床・物理（動く球/固体/トリガー）・コレクティブル・モーション・シーン設定（カメラ/プレイヤー/レンダー/サウンド/フロー）を即時反映 |
 | コンテンツ | カテゴリ選択 → ファイル選択 | テキスト系はプレビュー表示、シーンは「このシーンを開く」で切替 |
-| プレイテスト | ボット・最大フレーム → 自動プレイを実行 | 現在のシーン内容でヘッドレス実行し、合否・チェック・収集イベントを表示。`reports/studio_playtest.json` に保存 |
+| プレイテスト | ボット・最大フレーム → 自動プレイを実行 | 現在のシーン内容でヘッドレス実行し、合否・チェック・収集イベント・トリガー/接触/サウンド件数を表示。`reports/studio_playtest.json` に保存 |
+| リプレイ | 録画開始/停止・読込・スライダー・前後ボタン・表示切替 | 入力の録画（`replays/studio_replay.json`）・リプレイ再生・任意フレームへの再計算スクラブ。「HUDを表示」「コライダーを表示」切替 |
+| 設定 | 音量スライダー・言語・キー割当・スロット1セーブ/ロード | `settings.json` を即時反映＆自動保存（git 対象外）。言語を変えると HUD の `textKey` が切替。`saves/slot1.json` へ保存/一時停止状態で復元 |
 | コンソール | 色付きログ | 起動・保存・ライブリロード・テスト結果・エラー |
 | AIメモ | テキスト入力 → メモを保存 | `ai_notes.json` に追記（シーン・エンティティ・時刻つき）。AI への修正依頼に使う |
 
@@ -184,6 +205,9 @@ tools\playtest.bat
   "frames": 628, "simSeconds": 10.466, "cleared": true, "clearedFrame": 583, "clearedTime": 9.716,
   "collectibles": { "collected": 9, "total": 9 },
   "events": [ { "orb": "orb_01", "frame": 38, "time": 0.6333 } ],
+  "triggerEvents": [ { "entity": "robot", "phase": "enter", "frame": 79, "time": 1.3 } ],
+  "contactEvents": [ { "entityA": "world", "entityB": "bouncer_03", "phase": "begin", "frame": 34, "time": 0.55 } ],
+  "soundEvents": [ { "name": "collect", "pos": [ -6.5, 1.0, 6.5 ], "volume": 1.0 } ],
   "distanceTraveled": 65.91,
   "metrics": {
     "maxAbsX": 10.5, "maxAbsZ": 10.158, "minPlayerY": 0.5, "maxPlayerY": 0.5,
@@ -230,6 +254,8 @@ AIEngine/
 ├─ scenes/collector.json                 ← デモシーン（テキスト JSON）
 ├─ assets/textures/crate.png             ← サンプルテクスチャ（木箱）
 ├─ assets/models/robot.glb               ← サンプル glTF モデル（Blender 4.5 で生成）
+├─ assets/sounds/*.wav                   ← サンプル効果音・BGM（16bit PCM: collect/jump/clear/trigger/bgm）
+├─ locales/ja.json / en.json             ← ローカライズ文字列テーブル（HUD の textKey 用）
 ├─ third_party/imgui/                    ← Dear ImGui（MIT、docking ブランチ 59cd7ca、必要ファイルのみ）
 ├─ third_party/cgltf/                    ← cgltf（MIT、glTF/GLB パーサの単一ヘッダ）
 ├─ third_party/JoltPhysics/              ← Jolt Physics 5.7.0（MIT、Jolt/ と Build/ のみ vendoring）
@@ -243,9 +269,16 @@ AIEngine/
 │  ├─ game.h/.cpp                        ← 決定論的シミュレーション（Game::step）。描画に非依存
 │  ├─ bot.h/.cpp                         ← ボット（Bot）、計測・チェック（Playtest）、ヘッドレス実行ヘルパ
 │  ├─ input.h/.cpp                       ← 入力スクリプト（録画/再生 JSON）・XInput ゲームパッド（動的ロード）
+│  ├─ hud.h                              ← HUD ウィジェット定義・HudContext・HudFrameInput
+│  ├─ font_atlas.h/.cpp                  ← GDI による日本語グリフアトラス（1024² RGBA、オンデマンド生成）
+│  ├─ hud_gpu.h/.cpp                     ← HUD 2D 描画パス（HudVSMain/HudPSMain、アルファブレンド、頂点リング）
+│  ├─ localization.h/.cpp                ← locales/<lang>.json の読み込みと tr()
+│  ├─ audio.h/.cpp                       ← XAudio2 音声エンジン（WAV 読み込み・BGM フェード・3D 距離減衰）
+│  ├─ settings.h/.cpp                    ← settings.json（音量・言語・キー割当）と VK 名変換
+│  ├─ savegame.h/.cpp                    ← セーブファイル（saves/slot1.json）の書き出し・読み込み
 │  ├─ scene.h/.cpp                       ← scene JSON の読み込み・検証・書き出し（saveScene）
 │  ├─ json.h/.cpp                        ← 最小 JSON パーサ/シリアライザ（キー順保持）
-│  ├─ scene_gpu.h/.cpp                   ← D3D12 シーン描画（影・テクスチャ・モデル・空。ランタイムと Studio で共有）
+│  ├─ scene_gpu.h/.cpp                   ← D3D12 シーン描画（影・テクスチャ・モデル・空・HUD。ランタイムと Studio で共有）
 │  ├─ gltf_loader.h/.cpp                 ← glTF/GLB 静的モデルの CPU ローダ（cgltf 使用）
 │  ├─ physics.h/.cpp                     ← Jolt Physics ラッパー（剛体・キャラクター・レイキャスト）
 │  ├─ renderer.h/.cpp                    ← ランタイム用レンダラ（スワップチェーン・Present・PNG 読み戻し）
@@ -256,6 +289,8 @@ AIEngine/
 ├─ build/bin/AIEngineStudio.exe          ← Studio（git 対象外）
 ├─ reports/                              ← レポート/ログ（git 対象外）
 ├─ replays/                              ← Studio の録画入力スクリプト（git 対象外）
+├─ saves/                                ← セーブファイル（git 対象外）
+├─ settings.json                         ← ユーザー設定（git 対象外、無ければ既定値）
 └─ shots/                                ← スクリーンショット（git 対象外）
 ```
 
@@ -284,5 +319,5 @@ AIEngine/
 | **Sprint 0** | 共通コアライブラリ化（`aie_core`）、`SceneGpu` 分離、**AIEngine Studio**（ヒエラルキー / ビューポート / インスペクター / 再生・停止・一時停止・1コマ送り / コンテンツ / プレイテストハブ / コンソール / AIメモ）、シーン書き出し、ライブリロード | 完了 |
 | **Sprint 1** | 描画・アセットのコア：シャドウマップ（PCF）、PNG テクスチャ、glTF/GLB 静的モデル（cgltf）、グラデーション空（星・太陽グロー）、リニアライティング＋フィルミックトーンマップ＋ガンマ、サンプルアセット（木箱テクスチャ・Blender 製ロボット GLB）、Studio の PNG プレビュー・テクスチャ/モデルパス編集 | コア完了（スキニング/モーフ、PBR メタリック/IBL、SSAO/ブルーム/FXAA、パーティクル、可変解像度/フルスクリーン、インスタンシング/LOD、ギズモは次スプリント以降） |
 | **Sprint 2** | 物理・ゲームプレイ全部：Jolt Physics、キャラクターコントローラ、レイキャスト・衝突イベント、カメラリグ、ゲームパッド・アクションマップ、状態機械・トリガー・タイマー・スポーン、シーン遷移、入力スクリプト録画/再生。Studio：コライダー可視化・編集、リプレイのコマ送り | コア完了（Jolt 統合・PhysicsWorld・キャラクターコントローラ・動く球/床/壁/固体箱コライダー・接触/トリガーイベント・カメラリグ4種＋壁補正＋シェイク・XInput ゲームパッド・入力スクリプト録画/再生・Studio コライダー可視化/リプレイタブ/インスペクター編集。汎用状態機械・タイマー・スポーン・シーン遷移、カプセル/メッシュコライダー、キーコンフィグ UI、ギズモは次スプリント以降） |
-| **Sprint 3** | UI・音・セーブ全部：フォント/HUD（日本語）、UI キット、WAV/OGG・3D サウンド・BGM クロスフェード・ミキサー、ローカライズ、セーブ、設定、キーコンフィグ。Studio：音調整、UI プレビュー | 予定 |
+| **Sprint 3** | UI・音・セーブ全部：フォント/HUD（日本語）、UI キット、WAV/OGG・3D サウンド・BGM クロスフェード・ミキサー、ローカライズ、セーブ、設定、キーコンフィグ。Studio：音調整、UI プレビュー | コア完了（HUD 2D パス＋GDI 日本語アトラス＋JSON hud 定義、XAudio2 WAV 再生・BGM フェード/クロスフェード・3D 距離減衰・`soundEvents`、settings.json・音量/言語/キー割当・Studio 設定タブ、saves/slot1.json セーブ/復元・F5/F9・CLI `--load-save/--save-state`、ja/en ローカライズ、タイトル/ポーズ/クリアのフロー、60Hz 実時間ペーシング。OGG 音源、ボタン等のインタラクティブ UI、パンニングは次スプリント以降） |
 | **Sprint 4** | 公開・AI ループ全部：MCP サーバー、ホットリロード完全版、デバッグオーバーレイ、動画/GIF 記録、シーン検証コマンド、CI、配布用パッケージング、クラッシュログ、Steamworks 差し込み口、AI レビュー＋画像比較。Studio：変更レビュー、承認待ちキュー | 予定 |

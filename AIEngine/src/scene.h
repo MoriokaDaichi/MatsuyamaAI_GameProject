@@ -1,4 +1,6 @@
 #pragma once
+#include "audio.h"
+#include "hud.h"
 #include "vecmath.h"
 #include <string>
 #include <vector>
@@ -80,9 +82,12 @@ struct SceneDef {
   std::string name;
   float arenaHalf = 13.0f;
   int seed = 1;
+  bool titleScreen = false;  // interactive play starts on a title screen (HUD widgets with visible="title")
   CameraCfg camera;
   PlayerCfg player;
   RenderCfg render;
+  HudCfg hud;
+  AudioCfg audio;
   std::vector<EntityDef> entities;
 };
 

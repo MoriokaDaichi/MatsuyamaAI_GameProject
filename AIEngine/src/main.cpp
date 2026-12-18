@@ -2,21 +2,27 @@
 #include <objbase.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <thread>
 #include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
 
+#include "audio.h"
 #include "bot.h"
 #include "game.h"
 #include "input.h"
 #include "json.h"
+#include "localization.h"
 #include "platform_win32.h"
 #include "renderer.h"
+#include "savegame.h"
 #include "scene.h"
+#include "settings.h"
 
 namespace fs = std::filesystem;
 
@@ -33,6 +39,9 @@ struct Options {
   int logEvery = 30;
   std::string input;        // replay a recorded input script instead of a bot policy
   std::string recordInput;  // save every applied InputState frame to a JSON input script
+  std::string lang;         // override settings.json language ("ja" / "en")
+  std::string loadSave;     // load a saves/*.json save file before running
+  std::string saveState;    // write the final Game state as a save file after the run
 };
 
 static const char* usageText() {
@@ -40,10 +49,12 @@ static const char* usageText() {
       "AIEngine - AI-first native Windows 3D engine (Phase 0 demo)\n"
       "\n"
       "USAGE\n"
-      "  AIEngine.exe [play] [--scene <file>]\n"
+      "  AIEngine.exe [play] [--scene <file>] [--lang <ja|en>]\n"
       "      Opens a window for manual play.\n"
       "      WASD / Arrow keys: move   Space: jump   Q / E: turn camera (thirdPerson / firstPerson)\n"
-      "      R: reset   Esc: quit   Gamepad: left stick move, right stick camera, A jump, Start reset\n"
+      "      P: pause   R: reset   F5: save   F9: load   Esc: quit\n"
+      "      Gamepad: left stick move, right stick camera, A jump, Start reset\n"
+      "      Key bindings and volumes are read from settings.json (cwd / exe folder), editable in Studio.\n"
       "\n"
       "  AIEngine.exe watch [options]\n"
       "      Opens a window and lets an AI bot play visibly. Exits when the run is over.\n"
@@ -56,6 +67,9 @@ static const char* usageText() {
       "      --log-every <n>              log interval in frames (default: 30)\n"
       "      --input <file>               replay a recorded input script instead of a bot policy\n"
       "      --record-input <file>        save every applied input frame as a JSON input script\n"
+      "      --lang <ja|en>               UI / HUD language (default: settings.json or ja)\n"
+      "      --load-save <file>           resume from a save file (saves/slot1.json) before running\n"
+      "      --save-state <file>          write the final game state as a save file after the run\n"
       "\n"
       "  AIEngine.exe sim [options]\n"
       "      Headless deterministic playtest (no window, no GPU). Same options as watch,\n"
@@ -138,6 +152,12 @@ static Options parseArgs(int argc, char** argv, std::string& err, bool& hasErr) 
         o.input = need("--input");
       } else if (a == "--record-input") {
         o.recordInput = need("--record-input");
+      } else if (a == "--lang") {
+        o.lang = need("--lang");
+      } else if (a == "--load-save") {
+        o.loadSave = need("--load-save");
+      } else if (a == "--save-state") {
+        o.saveState = need("--save-state");
       } else {
         throw std::runtime_error("unknown option '" + a + "'");
       }
@@ -175,6 +195,16 @@ static std::string pad5(int v) {
   char b[16];
   std::snprintf(b, sizeof(b), "%05d", v);
   return std::string(b);
+}
+
+// Caps manual play and watch to real-time 60 Hz. Present(1, 0) does not always block in windowed flip mode
+// (occluded / DWM composition), which previously made the simulation run several times faster than real time.
+static void paceFrame(std::chrono::steady_clock::time_point& nextFrame) {
+  using clock = std::chrono::steady_clock;
+  nextFrame += std::chrono::microseconds(16667);
+  const clock::time_point now = clock::now();
+  if (nextFrame > now) std::this_thread::sleep_for(nextFrame - now);
+  else nextFrame = now;
 }
 
 static void appendLog(std::ofstream& f, const Game& game, const InputState& in) {
@@ -238,43 +268,137 @@ static bool finishPlaytest(const Options& opt, const Game& game, const Playtest&
 
 // ------------------------------------------------------------------- play
 
-static int runPlay(const SceneDef& def) {
+static int runPlay(const Options& opt, const SceneDef& def) {
+  const Settings settings = loadSettings("settings.json");
+  const std::string lang = opt.lang.empty() ? settings.language : opt.lang;
   std::string err;
   Window win;
-  if (!win.create(L"AIEngine - 手動プレイ  [WASD/矢印:移動  Space:ジャンプ  R:リセット  Esc:終了]", 1280, 720, err))
+  if (!win.create(L"AIEngine - 手動プレイ  [WASD/矢印:移動  Space:ジャンプ  P:ポーズ  R:リセット  F5:セーブ  F9:ロード  Esc:終了]",
+                  1280, 720, err))
     throw std::runtime_error("window: " + err);
   Renderer rend;
   rend.init(win.hwnd(), win.width(), win.height(), resolveAsset("shaders/basic.hlsl"));
   Game game;
   game.load(def);
-  std::cout << "[play] " << def.name << " - WASD/Arrows: move  Space: jump  R: reset  Esc: quit\n";
-  std::cout << "[play] window opened (" << win.width() << "x" << win.height() << ")\n";
+  Localization loc;
+  loc.load(lang, "");
+  AudioEngine audio;
+  if (audio.init()) {
+    audio.setConfig(def.audio);
+    audio.setVolumes(settings.masterVolume, settings.bgmVolume, settings.sfxVolume);
+    audio.startBgm();
+  } else {
+    std::cout << "[play] audio device unavailable - running silent\n";
+  }
+  size_t soundCursor = 0;
+  std::cout << "[play] " << def.name << " - WASD/Arrows: move  Space: jump  P: pause  R: reset  F5: save  F9: load  Esc: quit\n";
+  std::cout << "[play] window opened (" << win.width() << "x" << win.height() << ")  lang=" << lang
+            << "  settings: " << settings.masterVolume << "/" << settings.bgmVolume << "/" << settings.sfxVolume << "\n";
+
+  // Key bindings come from settings.json (editable in Studio's 設定 tab).
+  const int vkFwd = keyNameToVk(settings.keyForward);
+  const int vkBack = keyNameToVk(settings.keyBack);
+  const int vkLeft = keyNameToVk(settings.keyLeft);
+  const int vkRight = keyNameToVk(settings.keyRight);
+  const int vkJump = keyNameToVk(settings.keyJump);
+  const int vkCamL = keyNameToVk(settings.keyCamLeft);
+  const int vkCamR = keyNameToVk(settings.keyCamRight);
+  const int vkReset = keyNameToVk(settings.keyReset);
+  const int vkPause = keyNameToVk(settings.keyPause);
+  const int vkSave = keyNameToVk(settings.keySave);
+  const int vkLoad = keyNameToVk(settings.keyLoad);
 
   std::vector<DrawItem> items;
   items.reserve(64);
   bool prevR = false;
-  bool prevStart = false;
-  auto kd = [&](int vk) { return win.keyDown(vk); };
+  bool prevPause = false;
+  bool prevSave = false;
+  bool prevLoad = false;
+  bool prevStartHeld = false;
+  bool paused = false;
+  bool title = def.titleScreen;
+  if (!opt.loadSave.empty()) {
+    std::string loadErr;
+    if (!readSaveFile(opt.loadSave, game, loadErr)) throw std::runtime_error("load-save failed: " + loadErr);
+    title = false;
+    std::cout << "[play] loaded save: " << opt.loadSave << "\n";
+  }
+  auto kd = [&](int vk) { return vk != 0 && win.keyDown(vk); };
+  auto nextFrame = std::chrono::steady_clock::now();
   while (win.pump()) {
-    if (kd(VK_ESCAPE)) break;
-    InputState in;
-    in.x = ((kd('D') || kd(VK_RIGHT)) ? 1.0f : 0.0f) - ((kd('A') || kd(VK_LEFT)) ? 1.0f : 0.0f);
-    in.z = ((kd('S') || kd(VK_DOWN)) ? 1.0f : 0.0f) - ((kd('W') || kd(VK_UP)) ? 1.0f : 0.0f);
-    in.jump = kd(VK_SPACE);
-    in.lookX = (kd('E') ? 1.0f : 0.0f) - (kd('Q') ? 1.0f : 0.0f);
+    if (win.keyDown(VK_ESCAPE)) break;
     const GamepadState pad = pollGamepad();
-    mergeGamepad(in, pad);
-    const bool r = kd('R') || pad.start;
-    if ((r && !prevR) || (pad.start && !prevStart)) {
+
+    // Title screen: any confirm input (Space / Enter / gamepad A / Start) starts the run.
+    const bool startHeld = win.keyDown(VK_SPACE) || win.keyDown(VK_RETURN) || pad.jump || pad.start;
+    if (title && startHeld && !prevStartHeld) {
+      title = false;
+      paused = false;
+      prevStartHeld = true;
+      std::cout << "[play] start\n";
+    } else {
+      prevStartHeld = startHeld;
+    }
+
+    const bool r = kd(vkReset) || pad.start;
+    if (!title && (r && !prevR)) {
       game.reset();
+      soundCursor = 0;
+      paused = false;
+      title = false;
       std::cout << "[play] reset\n";
     }
     prevR = r;
-    prevStart = pad.start;
-    game.step(in, kFixedDt);
+
+    const bool p = kd(vkPause);
+    if (!title && p && !prevPause) {
+      paused = !paused;
+      std::cout << (paused ? "[play] paused\n" : "[play] resumed\n");
+    }
+    prevPause = p;
+
+    const bool saveNow = kd(vkSave);
+    if (!title && saveNow && !prevSave) {
+      if (writeSaveFile("saves/slot1.json", game)) std::cout << "[play] saved saves/slot1.json (frame " << game.frame << ")\n";
+      else std::cout << "[play] save failed\n";
+    }
+    prevSave = saveNow;
+    const bool loadNow = kd(vkLoad);
+    if (!title && loadNow && !prevLoad) {
+      std::string loadErr;
+      if (readSaveFile("saves/slot1.json", game, loadErr)) {
+        soundCursor = 0;
+        paused = false;
+        std::cout << "[play] loaded saves/slot1.json (frame " << game.frame << ")\n";
+      } else {
+        std::cout << "[play] load failed: " << loadErr << "\n";
+      }
+    }
+    prevLoad = loadNow;
+
+    if (!title && !paused) {
+      InputState in;
+      in.x = (kd(vkRight) ? 1.0f : 0.0f) - (kd(vkLeft) ? 1.0f : 0.0f);
+      in.z = (kd(vkBack) ? 1.0f : 0.0f) - (kd(vkFwd) ? 1.0f : 0.0f);
+      in.jump = kd(vkJump);
+      in.lookX = (kd(vkCamR) ? 1.0f : 0.0f) - (kd(vkCamL) ? 1.0f : 0.0f);
+      mergeGamepad(in, pad);
+      game.step(in, kFixedDt);
+      for (; soundCursor < game.soundEvents.size(); ++soundCursor)
+        audio.playEvent(game.soundEvents[soundCursor], game.camera.eye);
+    }
+    audio.update(kFixedDt);
     game.buildDrawList(items);
-    rend.render(game.camera, def.render, items, nullptr);
+    HudFrameInput hud;
+    hud.cfg = &game.scene.hud;
+    hud.ctx = game.hudContext();
+    hud.ctx.paused = paused;
+    hud.ctx.title = title;
+    hud.loc = &loc;
+    rend.render(game.camera, def.render, items, nullptr, &hud);
+    paceFrame(nextFrame);
   }
+  audio.shutdown();
   rend.shutdown();
   win.destroy();
   std::cout << "[play] exit\n";
@@ -286,6 +410,21 @@ static int runPlay(const SceneDef& def) {
 static int runWatch(const Options& opt, const SceneDef& def, const std::string& scenePath) {
   Game game;
   game.load(def);
+  const Settings settings = loadSettings("settings.json");
+  const std::string lang = opt.lang.empty() ? settings.language : opt.lang;
+  if (!opt.loadSave.empty()) {
+    std::string loadErr;
+    if (!readSaveFile(opt.loadSave, game, loadErr)) throw std::runtime_error("load-save failed: " + loadErr);
+  }
+  Localization loc;
+  loc.load(lang, "");
+  AudioEngine audio;
+  if (audio.init()) {
+    audio.setConfig(game.scene.audio);
+    audio.setVolumes(settings.masterVolume, settings.bgmVolume, settings.sfxVolume);
+    audio.startBgm();
+  }
+  size_t soundCursor = 0;
   const bool useScript = !opt.input.empty();
   InputScript script;
   if (useScript) script = loadInputScript(opt.input);
@@ -319,6 +458,7 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
   std::vector<DrawItem> items;
   items.reserve(64);
   bool aborted = false;
+  auto nextFrame = std::chrono::steady_clock::now();
   while (true) {
     if (!win.pump()) { aborted = true; break; }
     if (win.keyDown(VK_ESCAPE)) { aborted = true; break; }
@@ -332,6 +472,9 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
     }
     if (record) recorded.push_back(in);
     game.step(in, kFixedDt);
+    for (; soundCursor < game.soundEvents.size(); ++soundCursor)
+      audio.playEvent(game.soundEvents[soundCursor], game.camera.eye);
+    audio.update(kFixedDt);
     pt.afterStep(game, kFixedDt);
     if (logFile.is_open() &&
         (game.frame % opt.logEvery == 0 || (game.cleared && game.framesSinceClear == 1))) {
@@ -354,15 +497,25 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
       if (std::find(shots.begin(), shots.end(), rec) == shots.end()) shots.push_back(rec);
     }
     game.buildDrawList(items);
-    rend.render(game.camera, game.scene.render, items, takeShot ? shotW.c_str() : nullptr);
+    HudFrameInput hud;
+    hud.cfg = &game.scene.hud;
+    hud.ctx = game.hudContext();
+    hud.loc = &loc;
+    rend.render(game.camera, game.scene.render, items, takeShot ? shotW.c_str() : nullptr, &hud);
     if (finishing) break;
+    paceFrame(nextFrame);
   }
+  audio.shutdown();
   rend.shutdown();
   win.destroy();
   if (aborted) std::cout << "[watch] closed before finishing at frame " << game.frame << "\n";
   if (record) {
     saveInputScript(opt.recordInput, def.name, recorded);
     std::cout << "[record] " << opt.recordInput << " (" << recorded.size() << " frames)\n";
+  }
+  if (!opt.saveState.empty()) {
+    if (!writeSaveFile(opt.saveState, game)) throw std::runtime_error("cannot write save file: " + opt.saveState);
+    std::cout << "[save] " << opt.saveState << " (frame " << game.frame << ")\n";
   }
   const bool ok = finishPlaytest(opt, game, pt, scenePath, shots);
   if (aborted) return 1;
@@ -374,6 +527,10 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
 static int runSim(const Options& opt, const SceneDef& def, const std::string& scenePath) {
   Game game;
   game.load(def);
+  if (!opt.loadSave.empty()) {
+    std::string loadErr;
+    if (!readSaveFile(opt.loadSave, game, loadErr)) throw std::runtime_error("load-save failed: " + loadErr);
+  }
   const bool useScript = !opt.input.empty();
   InputScript script;
   if (useScript) script = loadInputScript(opt.input);
@@ -414,6 +571,10 @@ static int runSim(const Options& opt, const SceneDef& def, const std::string& sc
     saveInputScript(opt.recordInput, def.name, recorded);
     std::cout << "[record] " << opt.recordInput << " (" << recorded.size() << " frames)\n";
   }
+  if (!opt.saveState.empty()) {
+    if (!writeSaveFile(opt.saveState, game)) throw std::runtime_error("cannot write save file: " + opt.saveState);
+    std::cout << "[save] " << opt.saveState << " (frame " << game.frame << ")\n";
+  }
   finishPlaytest(opt, game, pt, scenePath, {});
   return pt.passed(game) ? 0 : 1;
 }
@@ -443,8 +604,8 @@ int main(int argc, char** argv) {
   try {
     const std::string scenePath = resolveAsset(opt.scene);
     const SceneDef def = loadScene(scenePath);
-        if (opt.cmd == "play") {
-      rc = runPlay(def);
+    if (opt.cmd == "play") {
+      rc = runPlay(opt, def);
     } else if (opt.cmd == "sim") {
       rc = runSim(opt, def, scenePath);
     } else {

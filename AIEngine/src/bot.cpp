@@ -237,6 +237,17 @@ Json Playtest::toJson(const Game& game, const std::string& scenePath, const std:
     cev.push(eo);
   }
   r.set("contactEvents", cev);
+
+  // Sprint 3: deterministic audio cues emitted by the simulation (name / position / volume).
+  Json sev = Json::makeArray();
+  for (const SoundEvent& e : game.soundEvents) {
+    Json eo = Json::makeObject();
+    eo.set("name", Json::makeString(e.name));
+    eo.set("pos", jVec3(e.pos));
+    eo.set("volume", Json::makeNumber(e.volume));
+    sev.push(eo);
+  }
+  r.set("soundEvents", sev);
   r.set("distanceTraveled", Json::makeNumber(distance));
 
   char hashBuf[32];

@@ -16,6 +16,8 @@
 #include <stdexcept>
 
 #include "gltf_loader.h"
+#include "hud_gpu.h"
+#include "font_atlas.h"
 
 using Microsoft::WRL::ComPtr;
 using namespace DirectX;
@@ -334,6 +336,8 @@ std::vector<float> makeSphere(int stacks, int slices) {
 // SceneGpu
 // ============================================================================
 
+SceneGpu::SceneGpu() = default;
+
 SceneGpu::~SceneGpu() {
   try {
     shutdown();
@@ -368,6 +372,14 @@ std::vector<std::string> SceneGpu::takeAssetMessages() {
 
 void SceneGpu::shutdown() {
   initialized_ = false;
+  if (hudGpu_) {
+    hudGpu_->shutdown();
+    hudGpu_.reset();
+  }
+  if (fontAtlas_) {
+    fontAtlas_->shutdown();
+    fontAtlas_.reset();
+  }
   if (frameCbMapped_ && frameCB_) {
     frameCB_->Unmap(0, nullptr);
     frameCbMapped_ = nullptr;
@@ -689,6 +701,7 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
   queue_ = queue;
   width_ = width;
   height_ = height;
+  shaderPath_ = shaderPath;
   textures_.clear();
   models_.clear();
   modelIndex_.clear();
@@ -949,12 +962,19 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
   }
 
   createMeshes();
+
+  // HUD / 2D UI pass (own pipeline + CPU glyph atlas) sharing the same offscreen target.
+  hudGpu_ = std::make_unique<HudGpu>();
+  hudGpu_->init(device_.Get(), queue_.Get(), shaderPath);
+  fontAtlas_ = std::make_unique<FontAtlas>();
+  fontAtlas_->init();
+
   state_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   initialized_ = true;
 }
 
 void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, const RenderCfg& rc,
-                      const std::vector<DrawItem>& items) {
+                      const std::vector<DrawItem>& items, const HudFrameInput* hud) {
   if (!initialized_) throw std::runtime_error("SceneGpu not initialized");
 
   // ------------------------------------------------------------ Camera + sun matrices
@@ -1143,6 +1163,11 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     const MeshGPU& mesh = meshes_[static_cast<int>(kind)];
     cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
     cmd->DrawInstanced(mesh.count, 1, 0, 0);
+  }
+
+  // ------------------------------------------------------------ HUD / 2D UI pass (alpha blended on top)
+  if (hud && hud->cfg && !hud->cfg->widgets.empty() && hudGpu_ && hudGpu_->initialized() && fontAtlas_) {
+    hudGpu_->draw(cmd, width_, height_, rtv, *hud, *fontAtlas_);
   }
 
   D3D12_RESOURCE_BARRIER b = makeTransition(offscreen_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,

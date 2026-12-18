@@ -1,4 +1,5 @@
 #pragma once
+#include "json.h"
 #include "physics.h"
 #include "scene.h"
 
@@ -105,6 +106,7 @@ struct Game {
   std::vector<CollectEvent> events;
   std::vector<TriggerEvent> triggerEvents;
   std::vector<ContactEvent> contactEvents;
+  std::vector<SoundEvent> soundEvents;  // deterministic audio cues (played by runtime/Studio, exported in reports)
 
   void load(const SceneDef& def);
   void reset();
@@ -113,6 +115,11 @@ struct Game {
   Vec3 playerPos() const { return entities[playerIndex].pos; }
   float cameraYaw() const { return camYawRad_; }
   float cameraPitch() const { return camPitchRad_; }
+  HudContext hudContext() const;
+
+  // Save / restore the full deterministic simulation state (player, collected orbs, trigger state, dynamic bodies).
+  Json saveStateJson() const;
+  bool loadStateJson(const Json& j, std::string* errOut = nullptr);
   int nearestOrbIndex() const;   // -1 if none active
   float nearestOrbDist() const;  // horizontal distance, 1e9 when none active
 
