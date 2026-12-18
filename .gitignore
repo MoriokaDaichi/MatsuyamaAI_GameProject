@@ -18,6 +18,7 @@ enc_temp_folder/
 
 # C++ ビルド成果物
 [Bb]uild/
+!AIEngine/third_party/JoltPhysics/Build/
 [Oo]ut/
 [Bb]in/
 x64/
