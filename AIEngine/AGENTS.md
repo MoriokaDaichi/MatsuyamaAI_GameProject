@@ -65,7 +65,18 @@ tools\studio.bat                    :: Studio をリポジトリルートから�
 4. README / `llms.txt` / AGENTS.md のうち関係するものを更新。
 5. コミットメッセージは「何を」「なぜ」を 1 行で。
 
-## 現在の状態と次の候補（Sprint 1 以降）
-- 完了: Phase 0（D3D12 描画・決定論的 sim・ボット自動テスト・レポート・スクショ読み戻し）、Sprint 0（コアライブラリ化・`SceneGpu` 分離・AIEngine Studio・シーン書き出し・ライブリロード・AIメモ・ヘッドレス実行ヘルパ）
-- 次（Sprint 1）: glTF/GLB 読み込み（スケルトン・モーフ）、テクスチャ（WIC）、PBR＋IBL、シャドウマップ、トーンマップ/MSAA/SSAO/ブルーム、スカイボックス、パーティクル、透過、可変解像度・リサイズ・フルスクリーン・HDR、インスタンシング・カリング・LOD、Blender 自動変換。Studio：アセットサムネイル・インポート、マテリアル/ライティング調整、ギズモ操作
-- その後: Sprint 2（Jolt、キャラクターコントローラ、カメラリグ、入力、状態機械、リプレイ）、Sprint 3（HUD/UI、音、セーブ、設定、ローカライズ）、Sprint 4（MCP、ホットリロード完全版、動画/GIF、検証コマンド、CI、パッケージング、Steamworks、変更レビュー）
+## 現在の状態と次の候補（Sprint 3 以降）
+- 完了: Phase 0（D3D12 描画・決定論的 sim・ボット自動テスト・レポート・スクショ読み戻し）、Sprint 0（コアライブラリ化・`SceneGpu` 分離・AIEngine Studio・シーン書き出し・ライブリロード・AIメモ・ヘッドレス実行ヘルパ）、Sprint 1 コア（シャドウマップ・PNG テクスチャ・glTF/GLB 静的モデル・空・トーンマップ・PNG プレビュー）、Sprint 2 コア（Jolt 物理・各種コライダー・キャラクターコントローラ・接触/トリガーイベント・カメラリグ4種・XInput ゲームパッド・入力スクリプト録画/再生・Studio コライダー可視化/リプレイタブ）
+- 次（Sprint 3）: HUD/UI（日本語フォント・UI キット）、音（WAV/OGG・3D サウンド・BGM・ミキサー）、セーブ、設定、キーコンフィグ、ローカライズ、Studio の音/UI 調整。Sprint 2 からの持ち越し: 汎用状態機械・タイマー・スポーン・シーン遷移、カプセル/メッシュ/複合コライダー、Studio ギズモ、キーコンフィグ UI
+- その後: Sprint 4（MCP、ホットリロード完全版、動画/GIF、検証コマンド、CI、パッケージング、Steamworks、変更レビュー）
+
+## Sprint 2 メモ（Jolt Physics）
+- `third_party/JoltPhysics/` に Jolt 5.7.0（MIT）を vendoring（Jolt/ と Build/ のみ）。CMake で `add_subdirectory(... EXCLUDE_FROM_ALL)` し、Jolt 静的ライブラリを `aie_core` にリンク。Jolt ターゲットのコンパイル定義（JPH_DEBUG_RENDERER 等）はディレクトリ伝播するので、Jolt ヘッダを include する側も必ず同じ定義でコンパイルされる（CMake 経由でビルドすること）。
+- **Jolt 初期化順**: `JPH::RegisterDefaultAllocator()` → `JPH::Factory::sInstance = new JPH::Factory()` → `JPH::RegisterTypes()`（`src/physics.cpp` の static ラムダで 1 回だけ）。これを飛ばすと `RegisterTypes()` でクラッシュする。
+- `PhysicsWorld`（`src/physics.h/.cpp`）: シングルスレッド JobSystem（`JobSystemSingleThreaded`）で決定論を維持。ObjectLayer は 0=NON_MOVING（床・壁）、1=MOVING（動的剛体）。`init(arenaHalf, worldGravityY)` が床（上位面 y=0）と不可視の境界壁（中心 ±(arenaHalf+0.5)）を作る。`addStaticBox/addDynamicSphere/addDynamicBox/addCharacter/characterStep/raycast` を提供。
+- `Game` は `PhysicsWorld physics_`（move-only）・`playerCharacter_`・`entityBody_` を所有。`Game::reset()` で物理世界を作り直す。`Game` はコピー不可・ムーブ可（`main.cpp` の runWatch/runSim は `SceneDef` から `Game` を作り直す）。プレイヤーは CharacterVirtual（球半径 playerRadius、静的レイヤのみと衝突＝動く球は透過）。動く球は Jolt 動的球（restitution/friction/velocity）で、`step` ごとに位置・速度を読み戻す。
+- プレイヤーの入力速度計算（加減速）は維持し、`characterSetLinearVelocity` → `characterStep` → 位置読み戻し（アリーナ境界で安全クランプ）→ `physics_.step(dt)`。平地では旧実装と同じ軌跡になり、`stateHash f3dd4c07d56f5920` を維持している。
+- **コライダー / イベント**: `solid` は `scale*0.5` の静的箱（userData = エンティティ番号、world は `kWorldUserData`）。`trigger` は球トリガーで `Game::triggerEvents` に enter/exit を記録。Jolt の `ContactCollector` が接触 begin/end を集め、`Game::contactEvents` に entityA/B（world 含む）と phase を記録（毎ステップ `takeContactEvents()` で drain）。レポート JSON の `triggerEvents` / `contactEvents` に出力。`ContactCollector` はシングルスレッド JobSystem 前提でロックなしに push しているので、マルチスレッド化するなら要ロック。
+- **カメラリグ**: `CameraCfg.mode` = `follow`（既定・旧来の固定追従）/ `thirdPerson`（yawDeg・pitchDeg・distance・`wallAvoid` の Jolt 静的レイキャストで壁の手前へ）/ `firstPerson`（`eyeHeight`・自機メッシュ非表示）/ `orbit`（`distance`=半径・`height`・`orbitSpeedDeg`）。`thirdPerson`/`firstPerson` は `InputState::lookX/lookY` で yaw/pitch を更新し、移動入力をカメラ基準へ回転（yaw=0 では世界軸と同一）。収集で 0.25 秒の決定論的シェイク。既定 `follow` とボット入力（look=0）では `stateHash` 不変。
+- **入力 / リプレイ**: `src/input.h/.cpp` の `InputScript`（`{"version":1,"scene":"...","frameCount":N,"frames":[[x,z,jump(0|1),lookX,lookY],...]}`）を `saveInputScript` / `loadInputScript` で JSON 保存・読込。`Json::dump` は `%.9g` なので float が完全往復し、`--record-input` → `--input` で `stateHash` がビット一致する。`pollGamepad()` は XInput を `LoadLibraryW` で動的ロード（xinput.lib 不要）、`mergeGamepad()` でキーボード入力に合成。CLI `play` は Q/E カメラ回転＋ゲームパッド対応。
+- **Studio**: 下パネル「リプレイ」タブ（`drawReplayTab`）で録画→`replays/studio_replay.json`（git 対象外）保存→読込→「再生にリプレイ入力を使う」→再生、スライダー/前後ボタンは `applyReplayToFrame()` でフレーム 0 から再計算して一時停止（`playMode=2`）。`stepSimulation(st, manualAllowed, recordFrame)` はリプレイ時 `replayFrames[replayFrame]` を適用し、再生中は録画フレームを `recordFrames` に追記。`showColliders` で `drawColliderOverlay()` が RH LookAt/Perspective でワイヤーフレーム（黄=固体箱・水=動的球・紫=トリガー・緑=プレイヤー）をビューポートに重ねる。インスペクターでカメラリグ・`solid`・`trigger` を編集可能。`applyReplayToFrame` は必ず `playMode=2` にする点に注意。

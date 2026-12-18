@@ -1,6 +1,9 @@
 build/
+# Jolt's vendored CMake folder is source, not a build output (Windows ignores case, so build/ would hide it).
+!third_party/JoltPhysics/Build/
 reports/
 shots/
+replays/
 out/
 *.pdb
 *.ilk

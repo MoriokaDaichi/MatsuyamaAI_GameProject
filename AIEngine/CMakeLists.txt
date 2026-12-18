@@ -22,22 +22,35 @@ target_include_directories(imgui PUBLIC third_party/imgui third_party/imgui/back
 target_compile_options(imgui PRIVATE /w /utf-8 /EHsc /MP)
 target_compile_definitions(imgui PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 
+# ---------------------------------------------------------------- Jolt Physics (vendored, MIT)
+# Only the Jolt library target is built (Jolt's CMakeLists disables its apps when included as a subdirectory).
+set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
+set(GENERATE_DEBUG_SYMBOLS OFF CACHE BOOL "" FORCE)
+set(ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
+set(JPH_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(OVERRIDE_CXX_FLAGS OFF CACHE BOOL "" FORCE)
+set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/JoltPhysics/Build third_party/JoltPhysics/Build/bin EXCLUDE_FROM_ALL)
+
 # ---------------------------------------------------------------- Core engine library (shared by runtime + Studio)
 add_library(aie_core STATIC
   src/json.cpp
   src/scene.cpp
   src/game.cpp
+  src/input.cpp
   src/bot.cpp
   src/platform_win32.cpp
   src/png.cpp
   src/gltf_loader.cpp
+  src/physics.cpp
   src/scene_gpu.cpp
   src/renderer.cpp
 )
-target_include_directories(aie_core PUBLIC src PRIVATE third_party/cgltf)
+target_include_directories(aie_core PUBLIC src PRIVATE third_party/cgltf third_party/JoltPhysics)
 target_compile_options(aie_core PRIVATE /W4 /permissive- /utf-8 /EHsc /MP)
 target_compile_definitions(aie_core PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
-target_link_libraries(aie_core PUBLIC d3d12 dxgi d3dcompiler windowscodecs ole32 user32 gdi32)
+target_link_libraries(aie_core PUBLIC d3d12 dxgi d3dcompiler windowscodecs ole32 user32 gdi32 Jolt)
 
 # ---------------------------------------------------------------- Runtime executable (play / watch / sim)
 add_executable(AIEngine src/main.cpp)

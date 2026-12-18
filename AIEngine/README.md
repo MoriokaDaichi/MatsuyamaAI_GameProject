@@ -18,25 +18,27 @@
 | 機能 | 内容 |
 |---|---|
 | **ネイティブ 3D 描画** | Win32 ウィンドウ + Direct3D 12（追加の描画ライブラリなし）。透視カメラ、深度バッファ、メッシュ描画、グリッド床、フォグ、リムライト。**シャドウマップ（2048²・PCF 3×3）**、**PNG テクスチャ**、**glTF/GLB 静的モデル**（複数プリミティブ・ノード変換・baseColor 係数/テクスチャ）、グラデーション空（星・太陽グロー）、リニアライティング、フィルミックトーンマップ＋ガンマ補正 |
-| **メッシュ** | `sphere` / `cube` / `plane` / `diamond` を手続き生成（次スプリントで glTF 読み込みに拡張予定） |
-| **シーン** | `scenes/collector.json`（テキスト JSON）。カメラ、プレイヤー、ライティング、エンティティ、コンポーネントを定義 |
-| **シミュレーション** | 60Hz 固定ステップ・決定論的。プレイヤー移動（加減速・境界クランプ）、ジャンプ、偽物理の球バウンサー |
-| **コンポーネント** | `transform`, `color/emissive`, `grid`, `body`（動く球）, `collectible`, `motion`（回転・上下） |
+| **メッシュ** | `sphere` / `cube` / `plane` / `diamond` を手続き生成（テクスチャ UV 付き）＋ glTF/GLB 静的モデル |
+| **シーン** | `scenes/collector.json`（テキスト JSON）。カメラリグ、プレイヤー、ライティング、エンティティ、コンポーネントを定義 |
+| **物理（Jolt Physics 5.7.0）** | 60Hz 固定ステップ・決定論的（シングルスレッド JobSystem）。プレイヤーは `CharacterVirtual`（球・不可視のアリーナ境界壁）、動く球は動的剛体、床・壁・`solid` エンティティ（立方体→静的箱コライダー）は静的ボックス。`PhysicsWorld::raycast()`（静的のみ指定可）、Jolt `ContactListener` による接触 begin/end イベント、球トリガー（`trigger`）の enter/exit イベント |
+| **カメラリグ** | `camera.mode`: `follow`（固定追従・既定）/ `thirdPerson`（yaw/pitch・Jolt レイキャストによる壁補正 `wallAvoid`）/ `firstPerson`（自機メッシュ非表示）/ `orbit`（周回）。`lookX/lookY` 入力（Q/E・右スティック）で回転、収集時に決定論的シェイク |
+| **コンポーネント** | `transform`, `color/emissive`, `grid`, `solid`（静的箱コライダー）, `body`（動く球）, `collectible`, `trigger`（球トリガー）, `motion`（回転・上下） |
 | **ゲームルール（デモ）** | 9 個の結晶を集めるとクリア。`R` でリセット |
-| **手動プレイ** | `AIEngine.exe` 起動 → ウィンドウ表示。WASD/矢印: 移動、Space: ジャンプ、R: リセット、Esc: 終了 |
+| **手動プレイ** | `AIEngine.exe` 起動 → ウィンドウ表示。WASD/矢印: 移動、Space: ジャンプ、Q/E: カメラ回転、R: リセット、Esc: 終了。ゲームパッド（XInput）: 左スティック移動 / 右スティックカメラ / A ジャンプ / Start リセット |
 | **可視オートプレイ** | `AIEngine.exe watch` — AI ボットが実際にプレイする様子をウィンドウで表示 |
-| **ヘッドレス自動テスト** | `AIEngine.exe sim` — ウィンドウも GPU も使わず高速に自動プレイし、合否とレポートを出力 |
+| **ヘッドレス自動テスト** | `AIEngine.exe sim` — ウィンドウも GPU も使わず高速に自動プレイし、合否とレポートを出力（トリガー/接触イベントも JSON に記録） |
+| **入力スクリプト** | `--record-input <file>` で適用した全入力フレームを JSON 保存、`--input <file>` でボットの代わりに再生（同一 `stateHash` をビット一致で再現） |
 | **ボット** | `greedy`（最寄り結晶へ）/ `idle`（何もしない・異常系確認用）/ `wander`（決定論的ランダム移動） |
 | **スクリーンショット** | `watch --shots <dir>` で PNG 自動保存（WIC 使用）。AI が画像を読んで見た目を確認できる |
 | **状態ログ / レポート** | JSONL の時系列ログ、合否チェック付き JSON レポート、軌跡ハッシュによる決定論検証 |
-| **AIEngine Studio（GUI）** | ヒエラルキー / ビューポート / インスペクター / コンテンツ / プレイテスト / コンソール / AIメモ。再生・一時停止・1コマ送り、編集→JSON 保存、外部変更のライブリロード、ヘッドレス自動プレイ実行（下記）。コンテンツは PNG 画像プレビュー対応（WIC→D3D12 テクスチャ・キャッシュ）、インスペクターでテクスチャ/モデルパスを編集可能 |
+| **AIEngine Studio（GUI）** | ヒエラルキー / ビューポート / インスペクター / コンテンツ / プレイテスト / リプレイ / コンソール / AIメモ。再生・一時停止・1コマ送り、編集→JSON 保存、外部変更のライブリロード、ヘッドレス自動プレイ実行（下記）。コンテンツは PNG 画像プレビュー対応（WIC→D3D12 テクスチャ・キャッシュ）、インスペクターでテクスチャ/モデルパス・カメラリグ・`solid`/`trigger` を編集可能。**コライダー可視化**（黄=固体箱 / 水=動的球 / 紫=トリガー / 緑=プレイヤー）、**リプレイタブ**（入力の録画・保存・読込・フレームスライダーでコマ送りスクラブ・リプレイ再生） |
 
-### まだ無いもの（Sprint 2 以降で追加予定）
-- 物理エンジン（Jolt 予定）・当たり判定の一般化（今は球と床のみ）
+### まだ無いもの（Sprint 3 以降で追加予定）
+- 汎用の状態機械・タイマー・スポーン・シーン遷移（現状は結晶収集クリア＋トリガー/接触イベントまで）、カプセル/メッシュ/複合コライダー、キーコンフィグ UI（キーボード/ゲームパッドの割当は固定）
 - スキンメッシュアニメーション・モーフターゲット、PBR メタリック/ラフネス・IBL、SSAO/ブルーム/FXAA などのポストプロセス、パーティクル・透過描画
 - ランタイムの可変解像度・フルスクリーン、インスタンシング/LOD（Studio のウィンドウはリサイズ対応）
-- テキスト/HUD/UI・サウンド・ゲームパッド・セーブ・設定・ローカライズ
-- Studio：ギズモ操作、マテリアル/アセットサムネイルの一覧表示、コライダー表示、リプレイのコマ送り、音/UI 調整、MCP サーバー、変更レビュー画面
+- テキスト/HUD/UI・サウンド・セーブ・設定・ローカライズ
+- Studio：ギズモ操作、マテリアル/アセットサムネイルの一覧表示、音/UI 調整、MCP サーバー、変更レビュー画面
 - Steamworks 連携、配布用パッケージング、CI
 
 ---
@@ -45,12 +47,12 @@
 
 - Windows 10/11（Direct3D 12 対応 GPU）
 - Visual Studio 18 Community（MSVC v14.52、CMake、Ninja 同梱）— この PC は確認済み
-- 外部ライブラリは **Dear ImGui（MIT、必要ファイルのみ vendoring：`third_party/imgui/`）** のみ。それ以外は Windows SDK のみでビルド可能
+- 外部ライブラリは vendoring 済みのみ：**Dear ImGui（MIT）**、**cgltf（MIT）**、**Jolt Physics 5.7.0（MIT）**（`third_party/` 以下）。それ以外は Windows SDK のみでビルド可能
 
 ## ビルド
 
 ```bat
-cd C:\Users\01264021\Projects\AIEngine
+cd <clone先>\AIEngine
 tools\build.bat
 ```
 
@@ -80,14 +82,26 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 
 | コマンド | 説明 |
 |---|---|
-| `AIEngine.exe [play] [--scene <file>]` | 手動プレイ。WASD/矢印: 移動、Space: ジャンプ、R: リセット、Esc: 終了 |
-| `AIEngine.exe watch [options]` | 可視オートプレイ。`--bot`, `--frames`, `--shots <dir>`, `--shot-every <n>`, `--report`, `--log`, `--log-every` |
+| `AIEngine.exe [play] [--scene <file>]` | 手動プレイ。WASD/矢印: 移動、Space: ジャンプ、Q/E: カメラ回転、R: リセット、Esc: 終了。ゲームパッド対応（左スティック / 右スティック / A / Start） |
+| `AIEngine.exe watch [options]` | 可視オートプレイ。`--bot`, `--frames`, `--shots <dir>`, `--shot-every <n>`, `--report`, `--log`, `--log-every`, `--input`, `--record-input` |
 | `AIEngine.exe sim [options]` | ヘッドレス自動テスト。`--shots` 以外は watch と同じ。合格で終了コード 0、不合格で 1 |
 | `AIEngine.exe --help` | 使い方 |
 
 - `--bot <greedy|idle|wander>`（既定: `greedy`）
 - `--frames <n>`（既定: 3600 = 60 秒）。クリア後 45 フレーム経過でも終了
 - `--scene <file>`（既定: exe 隣の `scenes/collector.json`。相対パスは exe のフォルダ → カレントの順に解決）
+- `--record-input <file>` … 実際に `Game::step` へ渡した入力を毎フレーム JSON に保存（`watch` / `sim`）
+- `--input <file>` … 保存済み入力スクリプトをボットの代わりに再生（`watch` / `sim`）。例:
+  `AIEngine.exe sim --bot greedy --record-input reports\greedy_input.json` → `AIEngine.exe sim --input reports\greedy_input.json`（同じ `stateHash` になる）
+
+### 物理・カメラ・トリガー・入力リプレイ（Sprint 2）
+
+- **コライダー**: `"solid": true` を付けたエンティティは `scale * 0.5` の静的ボックスコライダーになります（立方体メッシュ想定）。`"body"` を持つエンティティは半径 `radius` の動的球。床と不可視のアリーナ境界壁は `PhysicsWorld::init()` が自動作成します。
+- **トリガー / 接触イベント**: `"trigger": { "radius": 2.5 }` を付けたエンティティは球トリガーとなり、プレイヤーが進入/離脱すると `triggerEvents`（`enter` / `exit`）が発生します。動的剛体や固体コライダー同士の接触は Jolt の `ContactListener` から `contactEvents`（`begin` / `end`、`entityA` / `entityB`、world = 床・壁）として記録されます。両方とも `sim` / `watch` のレポート JSON に含まれます。
+- **カメラリグ**: シーン JSON の `camera.mode` で `follow`（既定・従来の固定追従）/ `thirdPerson` / `firstPerson` / `orbit` を選択。`thirdPerson` / `firstPerson` は `yawDeg`・`pitchDeg` を使い、再生中の `lookX/lookY` 入力（Q/E・右スティック）で回転します（入力はカメラ基準の移動に変換）。`thirdPerson` は `wallAvoid`（既定 true）で Jolt レイキャストにより壁の手前へカメラを引き寄せます。`firstPerson` は `eyeHeight`、`orbit` は `orbitSpeedDeg` を使用。どのモードでもシミュレーション結果（`stateHash`）は変わりません（入力が同じ場合）。
+- **入力スクリプト JSON**: `{"version":1,"scene":"...","frameCount":N,"frames":[[x,z,jump(0|1),lookX,lookY], ...]}`。`Json::dump` の `%.9g` により float を完全往復でき、再生はビット一致します。
+- **Studio「リプレイ」タブ**: 録画開始 → 手動/ボットで再生 → 録画停止して保存（`replays/studio_replay.json`、git 対象外）→「再生にリプレイ入力を使う」を ON にして再生、またはスライダー・前後ボタンで任意フレームまで再計算して一時停止（コマ送り確認）。「コライダーを表示」でビューポートにワイヤーフレームを重ねます（黄=固体箱 / 水=動的球 / 紫=トリガー / 緑=プレイヤー）。
+- **インスペクター**: カメラ設定（モード・yaw/pitch/eyeHeight/wallAvoid/orbitSpeed）、物理学（動く球・固体コライダー・トリガーと半径）を編集して JSON に保存できます。
 
 ### エディタ GUI（`AIEngineStudio.exe`）
 
@@ -218,6 +232,7 @@ AIEngine/
 ├─ assets/models/robot.glb               ← サンプル glTF モデル（Blender 4.5 で生成）
 ├─ third_party/imgui/                    ← Dear ImGui（MIT、docking ブランチ 59cd7ca、必要ファイルのみ）
 ├─ third_party/cgltf/                    ← cgltf（MIT、glTF/GLB パーサの単一ヘッダ）
+├─ third_party/JoltPhysics/              ← Jolt Physics 5.7.0（MIT、Jolt/ と Build/ のみ vendoring）
 ├─ tools/build.bat                       ← ビルド（ランタイム + Studio）
 ├─ tools/studio.bat                      ← Studio をリポジトリルートから起動
 ├─ tools/playtest.bat                    ← 自動テスト
@@ -227,10 +242,12 @@ AIEngine/
 │  ├─ studio.cpp                         ← AIEngine Studio（ImGui + D3D12 の GUI）
 │  ├─ game.h/.cpp                        ← 決定論的シミュレーション（Game::step）。描画に非依存
 │  ├─ bot.h/.cpp                         ← ボット（Bot）、計測・チェック（Playtest）、ヘッドレス実行ヘルパ
+│  ├─ input.h/.cpp                       ← 入力スクリプト（録画/再生 JSON）・XInput ゲームパッド（動的ロード）
 │  ├─ scene.h/.cpp                       ← scene JSON の読み込み・検証・書き出し（saveScene）
 │  ├─ json.h/.cpp                        ← 最小 JSON パーサ/シリアライザ（キー順保持）
 │  ├─ scene_gpu.h/.cpp                   ← D3D12 シーン描画（影・テクスチャ・モデル・空。ランタイムと Studio で共有）
 │  ├─ gltf_loader.h/.cpp                 ← glTF/GLB 静的モデルの CPU ローダ（cgltf 使用）
+│  ├─ physics.h/.cpp                     ← Jolt Physics ラッパー（剛体・キャラクター・レイキャスト）
 │  ├─ renderer.h/.cpp                    ← ランタイム用レンダラ（スワップチェーン・Present・PNG 読み戻し）
 │  ├─ platform_win32.h/.cpp              ← Win32 ウィンドウ・キーボード入力
 │  ├─ png.h/.cpp                         ← WIC による PNG 保存
@@ -238,6 +255,7 @@ AIEngine/
 ├─ build/bin/AIEngine.exe                ← ランタイム（git 対象外）
 ├─ build/bin/AIEngineStudio.exe          ← Studio（git 対象外）
 ├─ reports/                              ← レポート/ログ（git 対象外）
+├─ replays/                              ← Studio の録画入力スクリプト（git 対象外）
 └─ shots/                                ← スクリーンショット（git 対象外）
 ```
 
@@ -265,6 +283,6 @@ AIEngine/
 | **Phase 0** | ネイティブ D3D12 描画、テキストシーン、決定論的 60Hz、可視/ヘッドレス実行、ボット自動テスト、スクショ読み戻し、JSON レポート | 完了 |
 | **Sprint 0** | 共通コアライブラリ化（`aie_core`）、`SceneGpu` 分離、**AIEngine Studio**（ヒエラルキー / ビューポート / インスペクター / 再生・停止・一時停止・1コマ送り / コンテンツ / プレイテストハブ / コンソール / AIメモ）、シーン書き出し、ライブリロード | 完了 |
 | **Sprint 1** | 描画・アセットのコア：シャドウマップ（PCF）、PNG テクスチャ、glTF/GLB 静的モデル（cgltf）、グラデーション空（星・太陽グロー）、リニアライティング＋フィルミックトーンマップ＋ガンマ、サンプルアセット（木箱テクスチャ・Blender 製ロボット GLB）、Studio の PNG プレビュー・テクスチャ/モデルパス編集 | コア完了（スキニング/モーフ、PBR メタリック/IBL、SSAO/ブルーム/FXAA、パーティクル、可変解像度/フルスクリーン、インスタンシング/LOD、ギズモは次スプリント以降） |
-| **Sprint 2** | 物理・ゲームプレイ全部：Jolt Physics、キャラクターコントローラ、レイキャスト・衝突イベント、カメラリグ、ゲームパッド・アクションマップ、状態機械・トリガー・タイマー・スポーン、シーン遷移、入力スクリプト録画/再生。Studio：コライダー可視化・編集、リプレイのコマ送り | 予定 |
+| **Sprint 2** | 物理・ゲームプレイ全部：Jolt Physics、キャラクターコントローラ、レイキャスト・衝突イベント、カメラリグ、ゲームパッド・アクションマップ、状態機械・トリガー・タイマー・スポーン、シーン遷移、入力スクリプト録画/再生。Studio：コライダー可視化・編集、リプレイのコマ送り | コア完了（Jolt 統合・PhysicsWorld・キャラクターコントローラ・動く球/床/壁/固体箱コライダー・接触/トリガーイベント・カメラリグ4種＋壁補正＋シェイク・XInput ゲームパッド・入力スクリプト録画/再生・Studio コライダー可視化/リプレイタブ/インスペクター編集。汎用状態機械・タイマー・スポーン・シーン遷移、カプセル/メッシュコライダー、キーコンフィグ UI、ギズモは次スプリント以降） |
 | **Sprint 3** | UI・音・セーブ全部：フォント/HUD（日本語）、UI キット、WAV/OGG・3D サウンド・BGM クロスフェード・ミキサー、ローカライズ、セーブ、設定、キーコンフィグ。Studio：音調整、UI プレビュー | 予定 |
 | **Sprint 4** | 公開・AI ループ全部：MCP サーバー、ホットリロード完全版、デバッグオーバーレイ、動画/GIF 記録、シーン検証コマンド、CI、配布用パッケージング、クラッシュログ、Steamworks 差し込み口、AI レビュー＋画像比較。Studio：変更レビュー、承認待ちキュー | 予定 |

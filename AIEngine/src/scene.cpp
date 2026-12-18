@@ -1,4 +1,4 @@
-﻿#include "scene.h"
+#include "scene.h"
 
 #include "json.h"
 
@@ -54,11 +54,17 @@ void saveScene(const SceneDef& s, const std::string& path) {
   r.set("seed", Json::makeNumber(s.seed));
 
   Json c = Json::makeObject();
+  c.set("mode", Json::makeString(s.camera.mode));
   c.set("distance", num(s.camera.distance));
   c.set("height", num(s.camera.height));
   c.set("lookY", num(s.camera.lookY));
   c.set("lookZ", num(s.camera.lookZ));
   c.set("fovDeg", num(s.camera.fovDeg));
+  if (s.camera.yawDeg != 0.0f) c.set("yawDeg", num(s.camera.yawDeg));
+  if (s.camera.pitchDeg != 18.0f) c.set("pitchDeg", num(s.camera.pitchDeg));
+  if (s.camera.eyeHeight != 1.0f) c.set("eyeHeight", num(s.camera.eyeHeight));
+  if (!s.camera.wallAvoid) c.set("wallAvoid", Json::makeBool(false));
+  if (s.camera.orbitSpeedDeg != 9.0f) c.set("orbitSpeedDeg", num(s.camera.orbitSpeedDeg));
   r.set("camera", c);
 
   Json p = Json::makeObject();
@@ -92,6 +98,7 @@ void saveScene(const SceneDef& s, const std::string& path) {
     ej.set("color", vec3Json(e.color));
     ej.set("emissive", vec3Json(e.emissive));
     if (e.grid) ej.set("grid", Json::makeBool(true));
+    if (e.solid) ej.set("solid", Json::makeBool(true));
     if (e.dynamic) {
       Json b = Json::makeObject();
       b.set("radius", num(e.radius));
@@ -104,6 +111,11 @@ void saveScene(const SceneDef& s, const std::string& path) {
       Json cc = Json::makeObject();
       cc.set("radius", num(e.collectRadius));
       ej.set("collectible", cc);
+    }
+    if (e.trigger) {
+      Json tr = Json::makeObject();
+      tr.set("radius", num(e.triggerRadius));
+      ej.set("trigger", tr);
     }
     if (e.bobAmp != 0.0f || e.bobFreq != 0.0f || e.spinSpeed != 0.0f) {
       Json m = Json::makeObject();
@@ -160,14 +172,27 @@ SceneDef loadScene(const std::string& path) {
   s.seed = (int)readNum(root, "seed", (float)s.seed);
 
   if (root.has("camera")) {
-    const Json& c = root.at("camera");
-    if (!c.isObject()) throw std::runtime_error("scene: 'camera' must be an object");
-    s.camera.distance = readNum(c, "distance", s.camera.distance);
-    s.camera.height = readNum(c, "height", s.camera.height);
-    s.camera.lookY = readNum(c, "lookY", s.camera.lookY);
-    s.camera.lookZ = readNum(c, "lookZ", s.camera.lookZ);
-    s.camera.fovDeg = readNum(c, "fovDeg", s.camera.fovDeg);
-  }
+      const Json& c = root.at("camera");
+      if (!c.isObject()) throw std::runtime_error("scene: 'camera' must be an object");
+      if (c.has("mode")) {
+        if (!c.at("mode").isString()) throw std::runtime_error("scene: 'camera.mode' must be a string");
+        s.camera.mode = c.at("mode").string("follow");
+        if (s.camera.mode != "follow" && s.camera.mode != "thirdPerson" && s.camera.mode != "firstPerson" &&
+            s.camera.mode != "orbit")
+          throw std::runtime_error("scene: unknown camera mode '" + s.camera.mode +
+                                   "' (expected follow, thirdPerson, firstPerson or orbit)");
+      }
+      s.camera.distance = readNum(c, "distance", s.camera.distance);
+      s.camera.height = readNum(c, "height", s.camera.height);
+      s.camera.lookY = readNum(c, "lookY", s.camera.lookY);
+      s.camera.lookZ = readNum(c, "lookZ", s.camera.lookZ);
+      s.camera.fovDeg = readNum(c, "fovDeg", s.camera.fovDeg);
+      s.camera.yawDeg = readNum(c, "yawDeg", s.camera.yawDeg);
+      s.camera.pitchDeg = readNum(c, "pitchDeg", s.camera.pitchDeg);
+      s.camera.eyeHeight = readNum(c, "eyeHeight", s.camera.eyeHeight);
+      if (c.has("wallAvoid")) s.camera.wallAvoid = c.at("wallAvoid").boolean(true);
+      s.camera.orbitSpeedDeg = readNum(c, "orbitSpeedDeg", s.camera.orbitSpeedDeg);
+    }
 
   if (root.has("player")) {
     const Json& c = root.at("player");
@@ -224,6 +249,7 @@ SceneDef loadScene(const std::string& path) {
     e.color = readVec3(ej, "color", e.color);
     e.emissive = readVec3(ej, "emissive", e.emissive);
     if (ej.has("grid")) e.grid = ej.at("grid").boolean(false);
+    if (ej.has("solid")) e.solid = ej.at("solid").boolean(false);
 
     if (ej.has("body")) {
       const Json& b = ej.at("body");
@@ -252,9 +278,21 @@ SceneDef loadScene(const std::string& path) {
       e.spinSpeed = readNum(m, "spin", 0.0f);
     }
 
+    if (ej.has("trigger")) {
+      const Json& tr = ej.at("trigger");
+      if (!tr.isObject()) throw std::runtime_error("scene: entity '" + e.id + "' trigger must be an object");
+      e.trigger = true;
+      e.triggerRadius = readNum(tr, "radius", e.triggerRadius);
+      if (e.triggerRadius <= 0.0f) throw std::runtime_error("scene: entity '" + e.id + "' trigger radius must be > 0");
+    }
+
     s.entities.push_back(std::move(e));
   }
 
   if (s.entities.empty()) throw std::runtime_error("scene: 'entities' is empty");
+  for (const EntityDef& e : s.entities) {
+    if (e.id == "player" && e.collectible)
+      throw std::runtime_error("scene: entity 'player' cannot be a collectible (remove its 'collectible' block)");
+  }
   return s;
 }
