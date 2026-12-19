@@ -6,6 +6,7 @@ shots/
 replays/
 saves/
 settings.json
+dist/
 out/
 *.pdb
 *.ilk

@@ -37,6 +37,12 @@ add_subdirectory(third_party/JoltPhysics/Build third_party/JoltPhysics/Build/bin
 add_library(aie_core STATIC
   src/json.cpp
   src/scene.cpp
+  src/validate.cpp
+  src/image_diff.cpp
+  src/crashlog.cpp
+  src/gif.cpp
+  src/steam_bridge.cpp
+  src/mcp_server.cpp
   src/game.cpp
   src/input.cpp
   src/bot.cpp

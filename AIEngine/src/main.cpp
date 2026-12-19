@@ -14,15 +14,22 @@
 
 #include "audio.h"
 #include "bot.h"
+#include "crashlog.h"
 #include "game.h"
+#include "gif.h"
+#include "image_diff.h"
 #include "input.h"
 #include "json.h"
 #include "localization.h"
+#include "mcp_server.h"
 #include "platform_win32.h"
+#include "png.h"
 #include "renderer.h"
 #include "savegame.h"
 #include "scene.h"
 #include "settings.h"
+#include "steam_bridge.h"
+#include "validate.h"
 
 namespace fs = std::filesystem;
 
@@ -42,6 +49,16 @@ struct Options {
   std::string lang;         // override settings.json language ("ja" / "en")
   std::string loadSave;     // load a saves/*.json save file before running
   std::string saveState;    // write the final Game state as a save file after the run
+  // validate / image-diff / developer options
+  bool strict = false;           // validate: treat warnings as failure
+  std::vector<std::string> positional;  // image-diff: <a.png> <b.png>
+  std::string diffOut;           // image-diff: write amplified diff PNG
+  double threshold = 2.5;        // image-diff: max allowed meanAbsDiff (0..255)
+  bool crashTest = false;        // developer: trigger a deliberate crash (verifies crash handler)
+  // debug overlay / GIF recording (play & watch)
+  bool overlay = false;          // start with the F3 debug overlay visible
+  std::string gif;               // record an animated GIF to this file
+  int gifFps = 20;               // GIF capture rate (1..60)
 };
 
 static const char* usageText() {
@@ -52,7 +69,9 @@ static const char* usageText() {
       "  AIEngine.exe [play] [--scene <file>] [--lang <ja|en>]\n"
       "      Opens a window for manual play.\n"
       "      WASD / Arrow keys: move   Space: jump   Q / E: turn camera (thirdPerson / firstPerson)\n"
-      "      P: pause   R: reset   F5: save   F9: load   Esc: quit\n"
+      "      P: pause   R: reset   F5: save   F9: load   F3: debug overlay   Esc: quit\n"
+      "      --overlay                    start with the debug overlay visible\n"
+      "      --gif <file> [--gif-fps <n>] record the session as an animated GIF (320x180, default 20 fps)\n"
       "      Gamepad: left stick move, right stick camera, A jump, Start reset\n"
       "      Key bindings and volumes are read from settings.json (cwd / exe folder), editable in Studio.\n"
       "\n"
@@ -70,10 +89,25 @@ static const char* usageText() {
       "      --lang <ja|en>               UI / HUD language (default: settings.json or ja)\n"
       "      --load-save <file>           resume from a save file (saves/slot1.json) before running\n"
       "      --save-state <file>          write the final game state as a save file after the run\n"
+      "      --overlay                    start with the debug overlay visible (F3 toggles)\n"
+      "      --gif <file> [--gif-fps <n>] record an animated GIF (320x180, default 20 fps)\n"
       "\n"
       "  AIEngine.exe sim [options]\n"
       "      Headless deterministic playtest (no window, no GPU). Same options as watch,\n"
       "      except --shots. Exit code 0 = passed, 1 = failed.\n"
+      "\n"
+      "  AIEngine.exe validate [--scene <file>] [--strict] [--report <file>]\n"
+      "      Validates a scene JSON: entity rules, HUD tokens / localization keys, audio WAV clips,\n"
+      "      texture/model asset references, reachability warnings. Exit 0 = valid, 1 = errors\n"
+      "      (--strict also fails on warnings).\n"
+      "\n"
+      "  AIEngine.exe image-diff <a.png> <b.png> [--threshold <mean>] [--report <file>] [--diff <out.png>]\n"
+      "      Compares two screenshots pixel by pixel (meanAbsDiff, rmse, changed ratio, changed bbox).\n"
+      "      Exit 0 when meanAbsDiff <= threshold (default 2.5 on a 0..255 scale), 1 otherwise.\n"
+      "\n"
+      "  AIEngine.exe mcp\n"
+      "      Runs a Model Context Protocol server over stdin/stdout (JSON-RPC 2.0, newline-delimited).\n"
+      "      Tools: validate_scene, run_playtest, capture_screenshot, image_diff, read_scene.\n"
       "\n"
       "  AIEngine.exe --help\n"
       "\n"
@@ -84,7 +118,9 @@ static const char* usageText() {
       "  AIEngine.exe\n"
       "  AIEngine.exe watch --bot greedy --shots shots --shot-every 60 --report reports/watch_report.json\n"
       "  AIEngine.exe sim --bot greedy --report reports/sim_greedy.json --log reports/sim_greedy.jsonl\n"
-      "  AIEngine.exe sim --bot idle --frames 300 --report reports/sim_idle.json\n";
+      "  AIEngine.exe sim --bot idle --frames 300 --report reports/sim_idle.json\n"
+      "  AIEngine.exe validate --scene scenes/collector.json --report reports/validate.json\n"
+      "  AIEngine.exe image-diff shots/a/final.png shots/b/final.png --diff reports/diff.png\n";
 }
 
 static bool parseIntArg(const std::string& s, int& out) {
@@ -114,8 +150,9 @@ static Options parseArgs(int argc, char** argv, std::string& err, bool& hasErr) 
     return o;
   }
   if (o.cmd == "autoplay") o.cmd = "watch";
-  if (o.cmd != "play" && o.cmd != "watch" && o.cmd != "sim") {
-    err = "unknown command '" + o.cmd + "' (expected play, watch or sim)";
+  if (o.cmd != "play" && o.cmd != "watch" && o.cmd != "sim" && o.cmd != "validate" && o.cmd != "image-diff" &&
+      o.cmd != "mcp") {
+    err = "unknown command '" + o.cmd + "' (expected play, watch, sim, validate, image-diff or mcp)";
     hasErr = true;
     return o;
   }
@@ -158,6 +195,30 @@ static Options parseArgs(int argc, char** argv, std::string& err, bool& hasErr) 
         o.loadSave = need("--load-save");
       } else if (a == "--save-state") {
         o.saveState = need("--save-state");
+      } else if (a == "--strict") {
+        o.strict = true;
+      } else if (a == "--diff") {
+        o.diffOut = need("--diff");
+      } else if (a == "--threshold") {
+        const std::string v = need("--threshold");
+        try {
+          size_t pos = 0;
+          o.threshold = std::stod(v, &pos);
+          if (pos != v.size() || o.threshold < 0.0) throw std::runtime_error("bad threshold");
+        } catch (...) {
+          throw std::runtime_error("--threshold must be a non-negative number");
+        }
+      } else if (a == "--crash-test") {
+        o.crashTest = true;
+      } else if (a == "--overlay") {
+        o.overlay = true;
+      } else if (a == "--gif") {
+        o.gif = need("--gif");
+      } else if (a == "--gif-fps") {
+        if (!parseIntArg(need("--gif-fps"), o.gifFps) || o.gifFps < 1 || o.gifFps > 60)
+          throw std::runtime_error("--gif-fps must be an integer in 1..60");
+      } else if (!a.empty() && a[0] != '-' && o.cmd == "image-diff" && o.positional.size() < 2) {
+        o.positional.push_back(a);
       } else {
         throw std::runtime_error("unknown option '" + a + "'");
       }
@@ -268,6 +329,32 @@ static bool finishPlaytest(const Options& opt, const Game& game, const Playtest&
 
 // ------------------------------------------------------------------- play
 
+static void buildDebugLines(std::vector<std::string>& lines, const Game& game, double fps, bool paused, bool title,
+                            const std::string& extra) {
+  lines.clear();
+  char buf[224];
+  const Vec3 p = game.playerPos();
+  std::snprintf(buf, sizeof(buf), "DEBUG  FPS %5.1f  frame %d  t=%.2fs%s%s", fps, game.frame, game.time,
+                paused ? "  [PAUSED]" : "", title ? "  [TITLE]" : "");
+  lines.push_back(buf);
+  std::snprintf(buf, sizeof(buf), "player pos (%.2f, %.2f, %.2f)", static_cast<double>(p.x), static_cast<double>(p.y),
+                static_cast<double>(p.z));
+  lines.push_back(buf);
+  std::snprintf(buf, sizeof(buf), "vel (%.2f, %.2f, %.2f)  grounded %s", static_cast<double>(game.playerVel.x),
+                static_cast<double>(game.playerVel.y), static_cast<double>(game.playerVel.z),
+                game.playerGrounded ? "true" : "false");
+  lines.push_back(buf);
+  std::snprintf(buf, sizeof(buf), "orbs %d/%d  cleared %s  triggers %d  contacts %d  sounds %d", game.collected,
+                game.totalOrbs, game.cleared ? "true" : "false", static_cast<int>(game.triggerEvents.size()),
+                static_cast<int>(game.contactEvents.size()), static_cast<int>(game.soundEvents.size()));
+  lines.push_back(buf);
+  std::snprintf(buf, sizeof(buf), "camera %s  yaw %.0f  pitch %.0f  fov %.0f", game.scene.camera.mode.c_str(),
+                static_cast<double>(game.cameraYaw() * 57.29578f), static_cast<double>(game.cameraPitch() * 57.29578f),
+                static_cast<double>(game.camera.fovDeg));
+  lines.push_back(buf);
+  lines.push_back(extra);
+}
+
 static int runPlay(const Options& opt, const SceneDef& def) {
   const Settings settings = loadSettings("settings.json");
   const std::string lang = opt.lang.empty() ? settings.language : opt.lang;
@@ -291,7 +378,17 @@ static int runPlay(const Options& opt, const SceneDef& def) {
     std::cout << "[play] audio device unavailable - running silent\n";
   }
   size_t soundCursor = 0;
-  std::cout << "[play] " << def.name << " - WASD/Arrows: move  Space: jump  P: pause  R: reset  F5: save  F9: load  Esc: quit\n";
+  SteamBridge steam;
+  const bool steamOn = steam.init();
+  std::cout << "[steam] " << steam.status() << "\n";
+  GifRecorder gifRec;
+  if (!opt.gif.empty()) {
+    if (gifRec.begin(opt.gif, 320, 180, opt.gifFps))
+      std::cout << "[gif] recording " << opt.gif << " (320x180 @ " << gifRec.fps() << " fps)\n";
+    else
+      std::cerr << "[gif] " << gifRec.lastError() << "\n";
+  }
+  std::cout << "[play] " << def.name << " - WASD/Arrows: move  Space: jump  P: pause  R: reset  F5: save  F9: load  F3: debug  Esc: quit\n";
   std::cout << "[play] window opened (" << win.width() << "x" << win.height() << ")  lang=" << lang
             << "  settings: " << settings.masterVolume << "/" << settings.bgmVolume << "/" << settings.sfxVolume << "\n";
 
@@ -315,8 +412,17 @@ static int runPlay(const Options& opt, const SceneDef& def) {
   bool prevSave = false;
   bool prevLoad = false;
   bool prevStartHeld = false;
+  bool prevF3 = false;
+  bool overlayOn = opt.overlay;
   bool paused = false;
   bool title = def.titleScreen;
+  bool steamFirstOrb = false;
+  bool steamCleared = false;
+  auto lastFrameT = std::chrono::steady_clock::now();
+  double fpsSmooth = 60.0;
+  int playFrame = 0;
+  std::vector<std::string> debugLines;
+  std::vector<uint8_t> grabBuf;
   if (!opt.loadSave.empty()) {
     std::string loadErr;
     if (!readSaveFile(opt.loadSave, game, loadErr)) throw std::runtime_error("load-save failed: " + loadErr);
@@ -328,6 +434,16 @@ static int runPlay(const Options& opt, const SceneDef& def) {
   while (win.pump()) {
     if (win.keyDown(VK_ESCAPE)) break;
     const GamepadState pad = pollGamepad();
+    {
+      const auto frameNow = std::chrono::steady_clock::now();
+      const double frameDt = std::chrono::duration<double>(frameNow - lastFrameT).count();
+      lastFrameT = frameNow;
+      if (frameDt > 0.0001) fpsSmooth += (1.0 / frameDt - fpsSmooth) * 0.06;
+      playFrame++;
+      const bool f3 = win.keyDown(VK_F3);
+      if (f3 && !prevF3) overlayOn = !overlayOn;
+      prevF3 = f3;
+    }
 
     // Title screen: any confirm input (Space / Enter / gamepad A / Start) starts the run.
     const bool startHeld = win.keyDown(VK_SPACE) || win.keyDown(VK_RETURN) || pad.jump || pad.start;
@@ -386,7 +502,18 @@ static int runPlay(const Options& opt, const SceneDef& def) {
       game.step(in, kFixedDt);
       for (; soundCursor < game.soundEvents.size(); ++soundCursor)
         audio.playEvent(game.soundEvents[soundCursor], game.camera.eye);
+      if (steamOn) {
+        if (!steamFirstOrb && game.collected > 0) {
+          steamFirstOrb = true;
+          if (steam.unlockAchievement("ACH_FIRST_ORB")) std::cout << "[steam] achievement ACH_FIRST_ORB\n";
+        }
+        if (!steamCleared && game.cleared) {
+          steamCleared = true;
+          if (steam.unlockAchievement("ACH_COLLECTOR_CLEAR")) std::cout << "[steam] achievement ACH_COLLECTOR_CLEAR\n";
+        }
+      }
     }
+    if (steamOn) steam.runCallbacks();
     audio.update(kFixedDt);
     game.buildDrawList(items);
     HudFrameInput hud;
@@ -395,9 +522,26 @@ static int runPlay(const Options& opt, const SceneDef& def) {
     hud.ctx.paused = paused;
     hud.ctx.title = title;
     hud.loc = &loc;
-    rend.render(game.camera, def.render, items, nullptr, &hud);
+    if (overlayOn) {
+      const std::string extra = "mode play  audio voices " + std::to_string(audio.activeVoiceCount()) +
+                                (steamOn ? "  steam on" : "  steam off") + (gifRec.active() ? "  gif REC" : "");
+      buildDebugLines(debugLines, game, fpsSmooth, paused, title, extra);
+      hud.debugLines = &debugLines;
+    }
+    const int gifEvery = std::max(1, 60 / std::max(1, opt.gifFps));
+    const bool grab = gifRec.active() && (playFrame % gifEvery) == 0;
+    rend.render(game.camera, def.render, items, nullptr, &hud, grab ? &grabBuf : nullptr, 320, 180);
+    if (grab) gifRec.addFrameBgra(grabBuf.data(), 320, 180);
     paceFrame(nextFrame);
   }
+  if (gifRec.active()) {
+    if (gifRec.finish())
+      std::cout << "[gif] wrote " << opt.gif << " (" << gifRec.frameCount() << " frames, " << gifRec.width() << "x"
+                << gifRec.height() << " @ " << gifRec.fps() << " fps" << (gifRec.capped() ? ", capped" : "") << ")\n";
+    else
+      std::cerr << "[gif] " << gifRec.lastError() << "\n";
+  }
+  steam.shutdown();
   audio.shutdown();
   rend.shutdown();
   win.destroy();
@@ -425,6 +569,16 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
     audio.startBgm();
   }
   size_t soundCursor = 0;
+  SteamBridge steam;
+  const bool steamOn = steam.init();
+  std::cout << "[steam] " << steam.status() << "\n";
+  GifRecorder gifRec;
+  if (!opt.gif.empty()) {
+    if (gifRec.begin(opt.gif, 320, 180, opt.gifFps))
+      std::cout << "[gif] recording " << opt.gif << " (320x180 @ " << gifRec.fps() << " fps)\n";
+    else
+      std::cerr << "[gif] " << gifRec.lastError() << "\n";
+  }
   const bool useScript = !opt.input.empty();
   InputScript script;
   if (useScript) script = loadInputScript(opt.input);
@@ -459,9 +613,27 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
   items.reserve(64);
   bool aborted = false;
   auto nextFrame = std::chrono::steady_clock::now();
+  auto lastFrameT = std::chrono::steady_clock::now();
+  double fpsSmooth = 60.0;
+  bool overlayOn = opt.overlay;
+  bool prevF3 = false;
+  bool steamFirstOrb = false;
+  bool steamCleared = false;
+  std::vector<std::string> debugLines;
+  std::vector<uint8_t> grabBuf;
+  const int gifEvery = std::max(1, 60 / std::max(1, opt.gifFps));
   while (true) {
     if (!win.pump()) { aborted = true; break; }
     if (win.keyDown(VK_ESCAPE)) { aborted = true; break; }
+    {
+      const auto frameNow = std::chrono::steady_clock::now();
+      const double frameDt = std::chrono::duration<double>(frameNow - lastFrameT).count();
+      lastFrameT = frameNow;
+      if (frameDt > 0.0001) fpsSmooth += (1.0 / frameDt - fpsSmooth) * 0.06;
+      const bool f3 = win.keyDown(VK_F3);
+      if (f3 && !prevF3) overlayOn = !overlayOn;
+      prevF3 = f3;
+    }
 
     InputState in;
     if (useScript) {
@@ -474,6 +646,17 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
     game.step(in, kFixedDt);
     for (; soundCursor < game.soundEvents.size(); ++soundCursor)
       audio.playEvent(game.soundEvents[soundCursor], game.camera.eye);
+    if (steamOn) {
+      if (!steamFirstOrb && game.collected > 0) {
+        steamFirstOrb = true;
+        if (steam.unlockAchievement("ACH_FIRST_ORB")) std::cout << "[steam] achievement ACH_FIRST_ORB\n";
+      }
+      if (!steamCleared && game.cleared) {
+        steamCleared = true;
+        if (steam.unlockAchievement("ACH_COLLECTOR_CLEAR")) std::cout << "[steam] achievement ACH_COLLECTOR_CLEAR\n";
+      }
+      steam.runCallbacks();
+    }
     audio.update(kFixedDt);
     pt.afterStep(game, kFixedDt);
     if (logFile.is_open() &&
@@ -501,10 +684,28 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
     hud.cfg = &game.scene.hud;
     hud.ctx = game.hudContext();
     hud.loc = &loc;
-    rend.render(game.camera, game.scene.render, items, takeShot ? shotW.c_str() : nullptr, &hud);
+    if (overlayOn) {
+      const std::string extra = "mode watch  bot " + bot.name() + "  audio voices " +
+                                std::to_string(audio.activeVoiceCount()) + (steamOn ? "  steam on" : "  steam off") +
+                                (gifRec.active() ? "  gif REC" : "");
+      buildDebugLines(debugLines, game, fpsSmooth, false, false, extra);
+      hud.debugLines = &debugLines;
+    }
+    const bool grab = gifRec.active() && ((game.frame % gifEvery) == 0 || finishing);
+    rend.render(game.camera, game.scene.render, items, takeShot ? shotW.c_str() : nullptr, &hud,
+                grab ? &grabBuf : nullptr, 320, 180);
+    if (grab) gifRec.addFrameBgra(grabBuf.data(), 320, 180);
     if (finishing) break;
     paceFrame(nextFrame);
   }
+  if (gifRec.active()) {
+    if (gifRec.finish())
+      std::cout << "[gif] wrote " << opt.gif << " (" << gifRec.frameCount() << " frames, " << gifRec.width() << "x"
+                << gifRec.height() << " @ " << gifRec.fps() << " fps" << (gifRec.capped() ? ", capped" : "") << ")\n";
+    else
+      std::cerr << "[gif] " << gifRec.lastError() << "\n";
+  }
+  steam.shutdown();
   audio.shutdown();
   rend.shutdown();
   win.destroy();
@@ -579,11 +780,89 @@ static int runSim(const Options& opt, const SceneDef& def, const std::string& sc
   return pt.passed(game) ? 0 : 1;
 }
 
+// ----------------------------------------------------------- validate / diff
+
+static std::wstring utf8ToWide(const std::string& s) {
+  if (s.empty()) return std::wstring();
+  const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+  std::wstring w(static_cast<size_t>(n), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+  return w;
+}
+
+static int runValidate(const Options& opt, const SceneDef& def, const std::string& scenePath, const std::string& rootDir) {
+  const ValidationResult res = validateScene(def, rootDir);
+  for (const ValidationIssue& is : res.issues) {
+    std::cout << (is.severity == "error" ? "[error] " : "[warn]  ") << is.message << "\n";
+  }
+  const bool pass = res.valid() && (!opt.strict || res.warningCount == 0);
+  const Json rep = res.toJson(scenePath, def.name, opt.strict);
+  if (!opt.report.empty()) {
+    ensureParentDir(opt.report);
+    std::ofstream f(fs::path(opt.report), std::ios::binary | std::ios::trunc);
+    if (!f) throw std::runtime_error("cannot write report: " + opt.report);
+    f << rep.dump(2) << "\n";
+  }
+  std::cout << "[validate] " << (pass ? "PASS" : "FAIL") << " scene=\"" << def.name << "\" entities=" << res.entityCount
+            << " collectibles=" << res.collectibleCount << " triggers=" << res.triggerCount << " solids=" << res.solidCount
+            << " dynamics=" << res.dynamicCount << " hud=" << res.hudWidgetCount << " sfx=" << res.sfxCount
+            << " errors=" << res.errorCount << " warnings=" << res.warningCount << " strict=" << (opt.strict ? "true" : "false")
+            << "\n";
+  if (!opt.report.empty()) std::cout << "[report] " << opt.report << "\n";
+  return pass ? 0 : 1;
+}
+
+static int runImageDiff(const Options& opt) {
+  if (opt.positional.size() < 2) throw std::runtime_error("image-diff requires two image paths: image-diff <a.png> <b.png>");
+  const std::string& pathA = opt.positional[0];
+  const std::string& pathB = opt.positional[1];
+  std::vector<uint8_t> a;
+  std::vector<uint8_t> b;
+  int wa = 0, ha = 0, wb = 0, hb = 0;
+  std::string err;
+  if (!readPngBgra(pathA, a, wa, ha, err)) throw std::runtime_error("image-diff: " + pathA + ": " + err);
+  if (!readPngBgra(pathB, b, wb, hb, err)) throw std::runtime_error("image-diff: " + pathB + ": " + err);
+  const ImageDiffResult r = compareImagesBgra(a.data(), wa, ha, b.data(), wb, hb, 16);
+  if (!opt.diffOut.empty() && r.sameSize) {
+    std::vector<uint8_t> diffImg;
+    if (buildDiffImageBgra(a.data(), b.data(), wa, ha, 4, diffImg)) {
+      ensureParentDir(opt.diffOut);
+      std::string werr;
+      if (!writePngBgra(utf8ToWide(opt.diffOut), diffImg.data(), wa, ha, wa * 4, werr))
+        throw std::runtime_error("cannot write diff image: " + werr);
+    }
+  }
+  const Json rep = imageDiffToJson(pathA, pathB, r, opt.threshold);
+  const bool pass = rep.at("passed").boolean(false);
+  if (!opt.report.empty()) {
+    ensureParentDir(opt.report);
+    std::ofstream f(fs::path(opt.report), std::ios::binary | std::ios::trunc);
+    if (!f) throw std::runtime_error("cannot write report: " + opt.report);
+    f << rep.dump(2) << "\n";
+  }
+  char buf[512];
+  if (r.sameSize) {
+    std::snprintf(buf, sizeof(buf),
+                  "[image-diff] %s %dx%d meanAbsDiff=%.4f rmse=%.4f similarity=%.6f changed=%.3f%% (%d px) "
+                  "bbox=[%d,%d,%d,%d] threshold=%.3f\n",
+                  pass ? "PASS" : "FAIL", r.widthA, r.heightA, r.meanAbsDiff, r.rmse, r.similarity,
+                  r.changedRatio * 100.0, r.diffPixels, r.bboxX0, r.bboxY0, r.bboxX1, r.bboxY1, opt.threshold);
+  } else {
+    std::snprintf(buf, sizeof(buf), "[image-diff] FAIL size mismatch %dx%d vs %dx%d\n", r.widthA, r.heightA, r.widthB,
+                  r.heightB);
+  }
+  std::cout << buf;
+  if (!opt.report.empty()) std::cout << "[report] " << opt.report << "\n";
+  if (!opt.diffOut.empty()) std::cout << "[diff] " << opt.diffOut << "\n";
+  return pass ? 0 : 1;
+}
+
 // ------------------------------------------------------------------- main
 
 int main(int argc, char** argv) {
   SetConsoleOutputCP(CP_UTF8);
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  installCrashHandler("AIEngine");
   CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   std::string argErr;
@@ -599,17 +878,40 @@ int main(int argc, char** argv) {
     CoUninitialize();
     return 0;
   }
+  if (opt.crashTest) {
+    std::cerr << "[crash-test] triggering a deliberate access violation (expect a reports/crash_AIEngine_*.txt)...\n";
+    std::cerr.flush();
+    triggerTestCrash();
+    return 1;
+  }
 
   int rc = 0;
   try {
-    const std::string scenePath = resolveAsset(opt.scene);
-    const SceneDef def = loadScene(scenePath);
-    if (opt.cmd == "play") {
-      rc = runPlay(opt, def);
-    } else if (opt.cmd == "sim") {
-      rc = runSim(opt, def, scenePath);
+    if (opt.cmd == "mcp") {
+      rc = runMcpServer();
+    } else if (opt.cmd == "image-diff") {
+      rc = runImageDiff(opt);
     } else {
-      rc = runWatch(opt, def, scenePath);
+      std::error_code ec;
+      std::string scenePath;
+      // `validate` prefers the scene path as given (cwd-relative) so it checks the source scene being edited.
+      if (opt.cmd == "validate" && !opt.scene.empty() && fs::exists(fs::path(opt.scene), ec)) scenePath = opt.scene;
+      else scenePath = resolveAsset(opt.scene);
+      const SceneDef def = loadScene(scenePath);
+      if (opt.cmd == "validate") {
+        std::string rootDir;
+        const fs::path sp(scenePath);
+        if (sp.has_parent_path() && sp.parent_path().filename() == "scenes" && sp.parent_path().has_parent_path())
+          rootDir = sp.parent_path().parent_path().string();
+        else rootDir = fs::current_path(ec).string();
+        rc = runValidate(opt, def, scenePath, rootDir);
+      } else if (opt.cmd == "play") {
+        rc = runPlay(opt, def);
+      } else if (opt.cmd == "sim") {
+        rc = runSim(opt, def, scenePath);
+      } else {
+        rc = runWatch(opt, def, scenePath);
+      }
     }
   } catch (const std::exception& e) {
     std::cerr << "[error] " << e.what() << "\n";

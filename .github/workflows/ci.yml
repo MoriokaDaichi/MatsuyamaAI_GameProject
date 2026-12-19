@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: AIEngine
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (Release)
+        shell: cmd
+        run: tools\build.bat
+
+      - name: Validate collector scene (strict)
+        shell: cmd
+        run: build\bin\AIEngine.exe validate --scene scenes\collector.json --strict --report reports\validate.json
+
+      - name: Headless playtest (greedy PASS / determinism / idle FAIL)
+        shell: cmd
+        run: tools\playtest.bat
+
+      - name: Record greedy inputs
+        shell: cmd
+        run: build\bin\AIEngine.exe sim --bot greedy --record-input reports\greedy_input.json --report reports\record_report.json
+
+      - name: Replay greedy inputs (must match stateHash)
+        shell: cmd
+        run: build\bin\AIEngine.exe sim --input reports\greedy_input.json --report reports\replay_report.json
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aiengine-reports
+          path: AIEngine/reports/
