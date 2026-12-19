@@ -33,3 +33,4 @@ if not errorlevel 1 (
 )
 
 echo [test] ALL OK
+exit /b 0
