@@ -116,16 +116,21 @@ void saveScene(const SceneDef& s, const std::string& path) {
       }
       if (!w.text.empty()) wj.set("text", Json::makeString(w.text));
       if (!w.textKey.empty()) wj.set("textKey", Json::makeString(w.textKey));
-      if (w.type == "text") {
+      if (w.type == "text" || w.type == "button") {
         wj.set("fontSize", num(w.fontSize));
         wj.set("align", Json::makeString(w.align));
         if (!w.shadow) wj.set("shadow", Json::makeBool(false));
       }
       wj.set("color", color4Json(w.color));
-      if (w.type != "text") wj.set("background", color4Json(w.background));
+      if (w.type == "rect" || w.type == "bar") wj.set("background", color4Json(w.background));
       if (w.type == "bar") {
         wj.set("value", Json::makeString(w.value));
         wj.set("max", Json::makeString(w.max));
+      }
+      if (w.type == "button") {
+        wj.set("action", Json::makeString(w.action));
+        wj.set("textColor", color4Json(w.textColor));
+        wj.set("hoverColor", color4Json(w.hoverColor));
       }
       if (w.visible != "always") wj.set("visible", Json::makeString(w.visible));
       wa.push(wj);
@@ -375,8 +380,8 @@ SceneDef loadScene(const std::string& path) {
         if (!wj.at("type").isString()) throw std::runtime_error(where + "'type' must be a string");
         w.type = wj.at("type").string("text");
       }
-      if (w.type != "text" && w.type != "rect" && w.type != "bar")
-        throw std::runtime_error(where + "unknown type '" + w.type + "' (expected text, rect or bar)");
+      if (w.type != "text" && w.type != "rect" && w.type != "bar" && w.type != "button")
+        throw std::runtime_error(where + "unknown type '" + w.type + "' (expected text, rect, bar or button)");
       if (wj.has("anchor")) {
         if (!wj.at("anchor").isString()) throw std::runtime_error(where + "'anchor' must be a string");
         w.anchor = wj.at("anchor").string("topLeft");
@@ -413,6 +418,19 @@ SceneDef loadScene(const std::string& path) {
       }
       w.color = readColor4(wj, "color", w.color);
       w.background = readColor4(wj, "background", w.background);
+      w.textColor = readColor4(wj, "textColor", w.textColor);
+      w.hoverColor = readColor4(wj, "hoverColor", w.hoverColor);
+      if (wj.has("action")) {
+        if (!wj.at("action").isString()) throw std::runtime_error(where + "'action' must be a string");
+        w.action = wj.at("action").string("");
+      }
+      if (w.type == "button") {
+        const bool knownAction = w.action == "start" || w.action == "pause" || w.action == "resume" ||
+                                 w.action == "restart" || w.action == "quit" || w.action == "save" || w.action == "load";
+        if (!knownAction)
+          throw std::runtime_error(where + "button has unknown action '" + w.action +
+                                   "' (expected start, pause, resume, restart, quit, save or load)");
+      }
       if (wj.has("value")) {
         if (!wj.at("value").isString()) throw std::runtime_error(where + "'value' must be a string");
         w.value = wj.at("value").string("collected");
@@ -431,8 +449,8 @@ SceneDef loadScene(const std::string& path) {
       if (wj.has("shadow")) w.shadow = wj.at("shadow").boolean(true);
       if (w.type != "text" && (w.width <= 0.0f || w.height <= 0.0f))
         throw std::runtime_error(where + "size must be positive");
-      if (w.type == "text" && w.text.empty() && w.textKey.empty())
-        throw std::runtime_error(where + "text widget needs 'text' or 'textKey'");
+      if ((w.type == "text" || w.type == "button") && w.text.empty() && w.textKey.empty())
+        throw std::runtime_error(where + "text/button widget needs 'text' or 'textKey'");
       s.hud.widgets.push_back(std::move(w));
     }
   }

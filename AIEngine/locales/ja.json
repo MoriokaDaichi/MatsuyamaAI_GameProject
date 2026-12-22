@@ -6,5 +6,10 @@
   "hud.restart": "R でリトライ",
   "hud.paused": "一時停止  (P で再開)",
   "hud.title": "Collector Playground",
-  "hud.titleStart": "Space / Enter でスタート"
+  "hud.titleStart": "Space / Enter / クリックでスタート",
+  "hud.start": "スタート",
+  "hud.resume": "再開",
+  "hud.reset": "リセット",
+  "hud.retry": "もう一度",
+  "hud.quit": "終了"
 }

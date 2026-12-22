@@ -253,7 +253,15 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
       if (!isKnownToken(w.value)) addError(out, where + ": unknown bar 'value' token '" + w.value + "'");
       if (!isKnownToken(w.max)) addError(out, where + ": unknown bar 'max' token '" + w.max + "'");
     }
-    if (w.type == "text" && w.textKey.empty() && w.text.empty()) addError(out, where + ": text is empty");
+    if ((w.type == "text" || w.type == "button") && w.textKey.empty() && w.text.empty())
+      addError(out, where + ": text is empty");
+    if (w.type == "button") {
+      const bool knownAction = w.action == "start" || w.action == "pause" || w.action == "resume" ||
+                               w.action == "restart" || w.action == "quit" || w.action == "save" || w.action == "load";
+      if (!knownAction) addError(out, where + ": button has unknown action '" + w.action + "'");
+      if (w.visible == "always")
+        addWarning(out, where + ": button is visible in all states (visible=\"always\"); usually it should be tied to a screen such as title/paused/cleared");
+    }
     (void)base;
   }
   // Resolve every textKey against the locales that exist (missing -> warning, or error when no fallback text).

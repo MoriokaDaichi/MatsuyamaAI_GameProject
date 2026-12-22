@@ -141,6 +141,17 @@ void appendQuad(std::vector<HudVertex>& out, float x0, float y0, float x1, float
   out.push_back(e);
 }
 
+void anchorPoint(const std::string& anchor, float width, float height, float& ax, float& ay) {
+  ax = 0.0f;
+  ay = 0.0f;
+  if (anchor == "topCenter") ax = width * 0.5f;
+  else if (anchor == "topRight") ax = width;
+  else if (anchor == "center") { ax = width * 0.5f; ay = height * 0.5f; }
+  else if (anchor == "bottomLeft") ay = height;
+  else if (anchor == "bottomCenter") { ax = width * 0.5f; ay = height; }
+  else if (anchor == "bottomRight") { ax = width; ay = height; }
+}
+
 void buildHudVertices(const HudFrameInput& hud, FontAtlas& atlas, float width, float height,
                       std::vector<HudVertex>& out) {
   const bool hasDebug = hud.debugLines && !hud.debugLines->empty();
@@ -178,20 +189,29 @@ void buildHudVertices(const HudFrameInput& hud, FontAtlas& atlas, float width, f
     drawRun(0.0f, 0.0f, color);
   };
   if (hud.cfg) {
-    for (const HudWidgetDef& w : hud.cfg->widgets) {
+    for (size_t wi = 0; wi < hud.cfg->widgets.size(); ++wi) {
+      const HudWidgetDef& w = hud.cfg->widgets[wi];
       if (!isVisible(w.visible, hud.ctx)) continue;
       float ax = 0.0f;
       float ay = 0.0f;
-      if (w.anchor == "topCenter") { ax = width * 0.5f; ay = 0.0f; }
-      else if (w.anchor == "topRight") { ax = width; ay = 0.0f; }
-      else if (w.anchor == "center") { ax = width * 0.5f; ay = height * 0.5f; }
-      else if (w.anchor == "bottomLeft") { ax = 0.0f; ay = height; }
-      else if (w.anchor == "bottomCenter") { ax = width * 0.5f; ay = height; }
-      else if (w.anchor == "bottomRight") { ax = width; ay = height; }
+      anchorPoint(w.anchor, width, height, ax, ay);
       const float x = ax + w.posX * s;
       const float y = ay + w.posY * s;
       if (w.type == "rect") {
         appendQuad(out, x, y, x + w.width * s, y + w.height * s, white0, white0, white1, white1, w.color);
+      } else if (w.type == "button") {
+        Color4 fill = w.color;
+        if (static_cast<int>(wi) == hud.hoveredWidget) fill = w.hoverColor;
+        if (static_cast<int>(wi) == hud.pressedWidget) {
+          fill.r *= 0.82f;
+          fill.g *= 0.82f;
+          fill.b *= 0.82f;
+        }
+        appendQuad(out, x, y, x + w.width * s, y + w.height * s, white0, white0, white1, white1, fill);
+        const std::string base = (hud.loc && !w.textKey.empty()) ? hud.loc->tr(w.textKey, w.text) : w.text;
+        const float labelY = y + (w.height * s - w.fontSize * s * 1.30f) * 0.5f;
+        drawText(x + w.width * s * 0.5f, labelY, expandTokens(base, hud.ctx), w.fontSize, "center", w.textColor,
+                 w.shadow);
       } else if (w.type == "bar") {
         appendQuad(out, x, y, x + w.width * s, y + w.height * s, white0, white0, white1, white1, w.background);
         const float mx = tokenNumber(w.max, hud.ctx);
@@ -222,6 +242,23 @@ void buildHudVertices(const HudFrameInput& hud, FontAtlas& atlas, float width, f
 }
 
 }  // namespace
+
+int hudHitTest(const HudFrameInput& hud, float mouseX, float mouseY, float width, float height) {
+  if (!hud.cfg || mouseX < 0.0f || mouseY < 0.0f || mouseX > width || mouseY > height) return -1;
+  const float s = height / kReferenceHeight;
+  for (size_t wi = 0; wi < hud.cfg->widgets.size(); ++wi) {
+    const HudWidgetDef& w = hud.cfg->widgets[wi];
+    if (w.type != "button" || !isVisible(w.visible, hud.ctx)) continue;
+    float ax = 0.0f;
+    float ay = 0.0f;
+    anchorPoint(w.anchor, width, height, ax, ay);
+    const float x = ax + w.posX * s;
+    const float y = ay + w.posY * s;
+    if (mouseX >= x && mouseX <= x + w.width * s && mouseY >= y && mouseY <= y + w.height * s)
+      return static_cast<int>(wi);
+  }
+  return -1;
+}
 
 HudGpu::~HudGpu() { shutdown(); }
 
