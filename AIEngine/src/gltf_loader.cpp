@@ -177,6 +177,8 @@ GltfModel loadGltfModel(const std::string& path) {
       if (prim.material != nullptr) {
         const cgltf_material& mat = *prim.material;
         for (int k = 0; k < 4; ++k) gp.baseColor[k] = mat.pbr_metallic_roughness.base_color_factor[k];
+        gp.metallic = mat.pbr_metallic_roughness.metallic_factor;
+        gp.roughness = mat.pbr_metallic_roughness.roughness_factor;
         gp.textureIndex = textureSourceForTexture(mat.pbr_metallic_roughness.base_color_texture.texture);
       }
       out.primitives.push_back(std::move(gp));

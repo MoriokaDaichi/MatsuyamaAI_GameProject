@@ -107,6 +107,24 @@ void saveScene(const SceneDef& s, const std::string& path) {
   rd.set("ambient", vec3Json(s.render.ambient));
   rd.set("sunDir", vec3Json(s.render.sunDir));
   rd.set("fogDensity", num(s.render.fogDensity));
+  if (!s.render.lights.empty()) {
+    Json la = Json::makeArray();
+    for (const LightDef& l : s.render.lights) {
+      Json lj = Json::makeObject();
+      lj.set("type", Json::makeString(l.type));
+      lj.set("pos", vec3Json(l.pos));
+      lj.set("color", vec3Json(l.color));
+      lj.set("intensity", num(l.intensity));
+      lj.set("range", num(l.range));
+      if (l.type == "spot") {
+        lj.set("dir", vec3Json(l.dir));
+        lj.set("innerConeDeg", num(l.innerConeDeg));
+        lj.set("outerConeDeg", num(l.outerConeDeg));
+      }
+      la.push(lj);
+    }
+    rd.set("lights", la);
+  }
   r.set("render", rd);
 
   if (!s.hud.widgets.empty()) {
@@ -187,6 +205,8 @@ void saveScene(const SceneDef& s, const std::string& path) {
     ej.set("transform", t);
     ej.set("color", vec3Json(e.color));
     ej.set("emissive", vec3Json(e.emissive));
+    if (e.metallic != 0.0f) ej.set("metallic", num(e.metallic));
+    if (e.roughness != 0.5f) ej.set("roughness", num(e.roughness));
     if (e.grid) ej.set("grid", Json::makeBool(true));
     if (e.solid) ej.set("solid", Json::makeBool(true));
     if (e.dynamic) {
@@ -393,6 +413,37 @@ SceneDef loadScene(const std::string& path) {
     s.render.ambient = readVec3(c, "ambient", s.render.ambient);
     s.render.sunDir = readVec3(c, "sunDir", s.render.sunDir);
     s.render.fogDensity = readNum(c, "fogDensity", s.render.fogDensity);
+    if (c.has("lights")) {
+      const Json& la = c.at("lights");
+      if (!la.isArray()) throw std::runtime_error("scene: 'render.lights' must be an array");
+      int li = 0;
+      for (const Json& lj : la.arrayValue) {
+        li++;
+        const std::string where = "scene: render.lights #" + std::to_string(li) + ": ";
+        if (!lj.isObject()) throw std::runtime_error(where + "must be an object");
+        LightDef l;
+        if (lj.has("type")) {
+          if (!lj.at("type").isString()) throw std::runtime_error(where + "'type' must be a string");
+          l.type = lj.at("type").string("point");
+          if (l.type != "point" && l.type != "spot")
+            throw std::runtime_error(where + "unknown type '" + l.type + "' (expected point or spot)");
+        }
+        l.pos = readVec3(lj, "pos", l.pos);
+        l.color = readVec3(lj, "color", l.color);
+        l.intensity = readNum(lj, "intensity", l.intensity);
+        l.range = readNum(lj, "range", l.range);
+        if (!(l.range > 0.0f)) throw std::runtime_error(where + "'range' must be > 0");
+        if (l.intensity < 0.0f) throw std::runtime_error(where + "'intensity' must be >= 0");
+        if (l.type == "spot") {
+          l.dir = readVec3(lj, "dir", l.dir);
+          l.innerConeDeg = readNum(lj, "innerConeDeg", l.innerConeDeg);
+          l.outerConeDeg = readNum(lj, "outerConeDeg", l.outerConeDeg);
+          if (l.innerConeDeg < 0.0f || l.outerConeDeg <= l.innerConeDeg || l.outerConeDeg > 89.0f)
+            throw std::runtime_error(where + "cones must satisfy 0 <= innerConeDeg < outerConeDeg <= 89");
+        }
+        s.render.lights.push_back(std::move(l));
+      }
+    }
   }
 
   if (root.has("audio")) {
@@ -556,6 +607,18 @@ SceneDef loadScene(const std::string& path) {
     }
     e.color = readVec3(ej, "color", e.color);
     e.emissive = readVec3(ej, "emissive", e.emissive);
+    if (ej.has("metallic")) {
+      if (!ej.at("metallic").isNumber()) throw std::runtime_error("scene: entity '" + e.id + "' metallic must be a number");
+      e.metallic = ej.at("metallic").f(0.0f);
+      if (e.metallic < 0.0f || e.metallic > 1.0f)
+        throw std::runtime_error("scene: entity '" + e.id + "' metallic must be in 0..1");
+    }
+    if (ej.has("roughness")) {
+      if (!ej.at("roughness").isNumber()) throw std::runtime_error("scene: entity '" + e.id + "' roughness must be a number");
+      e.roughness = ej.at("roughness").f(0.5f);
+      if (e.roughness < 0.0f || e.roughness > 1.0f)
+        throw std::runtime_error("scene: entity '" + e.id + "' roughness must be in 0..1");
+    }
     if (ej.has("grid")) e.grid = ej.at("grid").boolean(false);
     if (ej.has("solid")) e.solid = ej.at("solid").boolean(false);
 

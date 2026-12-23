@@ -33,10 +33,11 @@ constexpr float kShadowExtent = 26.0f;
 constexpr float kShadowDepthRange = 140.0f;
 constexpr float kShadowBias = 0.0012f;
 constexpr UINT kFrameSlots = 4;
-constexpr UINT kFrameCbFloats = 64;  // 256 bytes per slot
+constexpr UINT kFrameCbFloats = 192;  // 768 bytes per slot (frame + up to 8 lights)
 constexpr UINT kTextureSrvStart = 1; // SRV index 0 = shadow map, 1 = default white texture
 constexpr UINT kDefaultWhiteSrv = 1;
 constexpr UINT kMaxImageDim = 4096;
+constexpr int kMaxLights = kMaxSceneLights;
 
 struct FrameConstants {
   XMFLOAT4X4 viewProj;
@@ -46,6 +47,11 @@ struct FrameConstants {
   float ambient[4];
   float fogColor[4];
   float shadowParams[4]; // x: texel size, y: depth bias, z: normal offset, w: enabled
+  // Local scene lights (Sprint 7). Unused slots have lightPos[i].w == 0.
+  float lightPos[8][4];   // xyz world position, w range
+  float lightColor[8][4]; // rgb authored color, w intensity
+  float lightDir[8][4];   // xyz spot direction, w type (0 point, 1 spot)
+  float lightCone[8][4];  // x cos(outer), y cos(inner)
 };
 static_assert(sizeof(FrameConstants) <= kFrameCbFloats * sizeof(float), "FrameConstants must fit in one CB slot");
 
@@ -672,6 +678,8 @@ int SceneGpu::ensureModel(const std::string& relPath) {
     part.ibv.Format = DXGI_FORMAT_R32_UINT;
     part.indexCount = static_cast<UINT>(gp.indices.size());
     for (int k = 0; k < 4; ++k) part.baseColor[k] = gp.baseColor[k];
+    part.metallic = std::clamp(gp.metallic, 0.0f, 1.0f);
+    part.roughness = std::clamp(gp.roughness, 0.0f, 1.0f);
     part.texSrvIndex = (gp.textureIndex >= 0 && gp.textureIndex < static_cast<int>(texSrv.size())) ? texSrv[static_cast<size_t>(gp.textureIndex)]
                                                                                                    : kDefaultWhiteSrv;
     primitiveToPart[pi] = static_cast<int>(entry->parts.size());
@@ -790,7 +798,7 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
     shadowState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
   }
 
-  // ----- Frame constant buffer ring (root CBV, 4 x 256 bytes)
+  // ----- Frame constant buffer ring (root CBV, 4 x 768 bytes)
   {
     const UINT64 cbBytes = static_cast<UINT64>(kFrameSlots) * kFrameCbFloats * sizeof(float);
     D3D12_RESOURCE_DESC cbd = bufferDesc(cbBytes);
@@ -810,7 +818,7 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
 
   // ----- Root signature (v2):
   //   param0: root CBV b0 (Frame constants)
-  //   param1..3: root constants b1 (16) / b2 (4) / b3 (4)
+  //   param1..3: root constants b1 (16) / b2 (8: color + material) / b3 (4: emissive + flags)
   //   param4: descriptor table t0 (material texture)
   //   param5: descriptor table t1 (shadow map)
   //   static samplers s0 (linear wrap) / s1 (comparison, border white)
@@ -829,7 +837,7 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
     params[0].Descriptor.ShaderRegister = 0;
     params[0].Descriptor.RegisterSpace = 0;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    const UINT counts[3] = {16, 4, 4};
+    const UINT counts[3] = {16, 8, 4};
     for (int i = 0; i < 3; ++i) {
       params[1 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
       params[1 + i].Constants.ShaderRegister = static_cast<UINT>(1 + i);
@@ -1022,10 +1030,34 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     fc.shadowParams[1] = kShadowBias;
     fc.shadowParams[2] = 0.04f;
     fc.shadowParams[3] = 1.0f;
+    const float degToRad = 3.14159265358979323846f / 180.0f;
+    const int lightCount = std::min(static_cast<int>(rc.lights.size()), kMaxLights);
+    for (int i = 0; i < lightCount; ++i) {
+      const LightDef& l = rc.lights[static_cast<size_t>(i)];
+      if (l.intensity <= 0.0f || l.range <= 0.0f) continue;
+      fc.lightPos[i][0] = l.pos.x;
+      fc.lightPos[i][1] = l.pos.y;
+      fc.lightPos[i][2] = l.pos.z;
+      fc.lightPos[i][3] = l.range;
+      fc.lightColor[i][0] = l.color.x;
+      fc.lightColor[i][1] = l.color.y;
+      fc.lightColor[i][2] = l.color.z;
+      fc.lightColor[i][3] = l.intensity;
+      const bool spot = l.type == "spot";
+      const float dl = std::sqrt(l.dir.x * l.dir.x + l.dir.y * l.dir.y + l.dir.z * l.dir.z);
+      const float inv = dl > 1e-6f ? 1.0f / dl : 0.0f;
+      fc.lightDir[i][0] = l.dir.x * inv;
+      fc.lightDir[i][1] = l.dir.y * inv;
+      fc.lightDir[i][2] = l.dir.z * inv;
+      fc.lightDir[i][3] = spot ? 1.0f : 0.0f;
+      fc.lightCone[i][0] = std::cos(l.outerConeDeg * degToRad);
+      fc.lightCone[i][1] = std::cos(l.innerConeDeg * degToRad);
+    }
     std::memcpy(frameCbMapped_ + static_cast<size_t>(slot) * kFrameCbFloats, &fc, sizeof(FrameConstants));
   }
   const UINT usedSlot = (frameSlot_ - 1) % kFrameSlots;
-  const D3D12_GPU_VIRTUAL_ADDRESS cbAddr = frameCB_->GetGPUVirtualAddress() + static_cast<UINT64>(usedSlot) * 256;
+  const D3D12_GPU_VIRTUAL_ADDRESS cbAddr =
+      frameCB_->GetGPUVirtualAddress() + static_cast<UINT64>(usedSlot) * kFrameCbFloats * sizeof(float);
 
   auto entityMatrix = [](const DrawItem& it) {
     return XMMatrixScaling(it.scale.x, it.scale.y, it.scale.z) * XMMatrixRotationY(it.yaw) *
@@ -1132,9 +1164,10 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
           XMFLOAT4X4 mf;
           XMStoreFloat4x4(&mf, m);
           cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
-          const float col[4] = {part.baseColor[0] * it.color.x, part.baseColor[1] * it.color.y,
-                                part.baseColor[2] * it.color.z, 0.0f};
-          cmd->SetGraphicsRoot32BitConstants(2, 4, col, 0);
+          const float col[8] = {part.baseColor[0] * it.color.x, part.baseColor[1] * it.color.y,
+                                part.baseColor[2] * it.color.z, 0.0f,
+                                part.metallic, part.roughness, 0.0f, 0.0f};
+          cmd->SetGraphicsRoot32BitConstants(2, 8, col, 0);
           const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, 0.0f};
           cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);
           cmd->SetGraphicsRootDescriptorTable(4, srvGpu(part.texSrvIndex));
@@ -1152,8 +1185,8 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     XMFLOAT4X4 mf;
     XMStoreFloat4x4(&mf, entityMatrix(it));
     cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
-    const float col[4] = {color.x, color.y, color.z, 0.0f};
-    cmd->SetGraphicsRoot32BitConstants(2, 4, col, 0);
+    const float col[8] = {color.x, color.y, color.z, 0.0f, it.metallic, it.roughness, 0.0f, 0.0f};
+    cmd->SetGraphicsRoot32BitConstants(2, 8, col, 0);
     const float flags = it.grid ? 1.0f : 0.0f;
     const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, flags};
     cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);

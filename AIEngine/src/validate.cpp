@@ -129,6 +129,7 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
   out.entityCount = static_cast<int>(scene.entities.size());
   out.hudWidgetCount = static_cast<int>(scene.hud.widgets.size());
   out.sfxCount = static_cast<int>(scene.audio.sfx.size());
+  out.lightCount = static_cast<int>(scene.render.lights.size());
   for (const EntityDef& e : scene.entities) {
     if (e.collectible) out.collectibleCount++;
     if (e.trigger) out.triggerCount++;
@@ -155,6 +156,10 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
       addWarning(out, where + ": position is outside the arena (arenaHalf=" + std::to_string(scene.arenaHalf) + ")");
     if (e.pos.y < -0.5f) addWarning(out, where + ": position is below the floor (y=" + std::to_string(e.pos.y) + ")");
     if (e.dynamic && e.radius <= 0.0f) addError(out, where + ": dynamic body radius must be > 0");
+    if (e.metallic < 0.0f || e.metallic > 1.0f)
+      addError(out, where + ": metallic must be in 0..1 (got " + std::to_string(e.metallic) + ")");
+    if (e.roughness < 0.0f || e.roughness > 1.0f)
+      addError(out, where + ": roughness must be in 0..1 (got " + std::to_string(e.roughness) + ")");
     if (e.solid && e.mesh != MeshKind::Cube)
       addWarning(out, where + ": 'solid' uses a box collider sized by 'scale'; this mesh is not a cube");
     if (e.collectible) {
@@ -239,6 +244,31 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
     addWarning(out, "camera.fovDeg is unusual (" + std::to_string(scene.camera.fovDeg) + ")");
   if (scene.camera.mode == "thirdPerson" && scene.camera.distance <= 0.5f)
     addError(out, "camera.distance must be > 0.5 in thirdPerson mode");
+
+  // ------------------------------------------------------------ Lighting (Sprint 7 PBR)
+  if (static_cast<int>(scene.render.lights.size()) > kMaxSceneLights)
+    addError(out, "render.lights has " + std::to_string(scene.render.lights.size()) + " entries (max " +
+                      std::to_string(kMaxSceneLights) + "; extra lights are ignored by the renderer)");
+  for (size_t i = 0; i < scene.render.lights.size(); ++i) {
+    const LightDef& l = scene.render.lights[i];
+    const std::string where = "render.lights #" + std::to_string(i + 1) + " (" + l.type + ")";
+    if (l.type != "point" && l.type != "spot") addError(out, where + ": unknown type (expected point or spot)");
+    if (!(l.range > 0.0f)) addError(out, where + ": range must be > 0");
+    if (l.intensity < 0.0f) addError(out, where + ": intensity must be >= 0");
+    if (l.color.x < 0.0f || l.color.y < 0.0f || l.color.z < 0.0f || l.color.x > 1.0f || l.color.y > 1.0f ||
+        l.color.z > 1.0f)
+      addError(out, where + ": color components must be in 0..1");
+    if (l.type == "spot") {
+      if (l.innerConeDeg < 0.0f || l.outerConeDeg <= l.innerConeDeg || l.outerConeDeg > 89.0f)
+        addError(out, where + ": cones must satisfy 0 <= innerConeDeg < outerConeDeg <= 89");
+      const float dl = std::sqrt(l.dir.x * l.dir.x + l.dir.y * l.dir.y + l.dir.z * l.dir.z);
+      if (dl < 1e-4f) addError(out, where + ": direction vector must be non-zero");
+    }
+    if (std::fabs(l.pos.x) > scene.arenaHalf + l.range || std::fabs(l.pos.z) > scene.arenaHalf + l.range)
+      addWarning(out, where + ": position is far outside the arena");
+    if (l.intensity > 40.0f)
+      addWarning(out, where + ": intensity is very high (" + std::to_string(l.intensity) + ")");
+  }
 
   // ------------------------------------------------------------ HUD + localization
   std::vector<std::unordered_map<std::string, std::string>> locales;
@@ -376,6 +406,7 @@ Json ValidationResult::toJson(const std::string& scenePath, const std::string& s
   counts.set("dynamics", Json::makeNumber(dynamicCount));
   counts.set("hudWidgets", Json::makeNumber(hudWidgetCount));
   counts.set("sfx", Json::makeNumber(sfxCount));
+  counts.set("lights", Json::makeNumber(lightCount));
   j.set("counts", counts);
   Json arr = Json::makeArray();
   for (const ValidationIssue& is : issues) {

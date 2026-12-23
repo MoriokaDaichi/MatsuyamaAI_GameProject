@@ -23,6 +23,8 @@ struct GltfPrimitive {
   std::vector<GltfVertex> vertices;
   std::vector<uint32_t> indices;
   float baseColor[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+  float metallic = 0.0f;   // pbrMetallicRoughness.metallicFactor (default 0 if no material)
+  float roughness = 0.5f;  // pbrMetallicRoughness.roughnessFactor
   int textureIndex = -1;  // index into GltfModel::textures (-1 = no texture)
 };
 
