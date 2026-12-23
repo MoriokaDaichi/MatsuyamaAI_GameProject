@@ -50,6 +50,8 @@ public:
   Vec3 bodyLinearVelocity(int handle) const;
   // Restores a rigid body transform / velocity (used when loading a save game).
   void bodySetPosition(int handle, const Vec3& pos, const Vec3& velocity);
+  // Teleports a body without changing its velocity (static solid colliders moved by flow "spawn ... at").
+  void bodySetTransform(int handle, const Vec3& pos);
 
   // Kinematic character controller (sphere shape). Collides with static geometry only.
   int addCharacter(const Vec3& pos, float radius);

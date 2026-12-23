@@ -72,10 +72,25 @@ struct EntityDef {
   // spherical trigger volume: emits enter / exit events when the player enters the radius
   bool trigger = false;
   float triggerRadius = 1.5f;
+  // false = starts hidden/inactive (can be shown later with a flow "activate"/"spawn" event; saved as "active": false)
+  bool active = true;
   // motion (decorative)
   float bobAmp = 0.0f;
   float bobFreq = 0.0f;
   float spinSpeed = 0.0f;
+};
+
+// Declarative game-flow event (Sprint 6): when a deterministic condition fires, run an action on an entity.
+//   when:   "time:<seconds>" | "frame:<n>" | "collected:<n>" | "cleared"
+//           | "trigger:<entityId>:enter" | "trigger:<entityId>:exit"
+//   action: "activate" | "deactivate" (non-player only) | "spawn" (activate an initially inactive entity,
+//           optionally moving it to "at" and resetting its dynamic body / velocity)
+struct FlowEventDef {
+  std::string when;
+  std::string action;
+  std::string target;  // entity id
+  bool hasPos = false;
+  Vec3 pos{0.0f, 0.0f, 0.0f};
 };
 
 struct SceneDef {
@@ -83,6 +98,7 @@ struct SceneDef {
   float arenaHalf = 13.0f;
   int seed = 1;
   bool titleScreen = false;  // interactive play starts on a title screen (HUD widgets with visible="title")
+  std::vector<FlowEventDef> flowEvents;
   CameraCfg camera;
   PlayerCfg player;
   RenderCfg render;

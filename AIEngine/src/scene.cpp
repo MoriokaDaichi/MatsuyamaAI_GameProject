@@ -60,9 +60,21 @@ void saveScene(const SceneDef& s, const std::string& path) {
   r.set("name", Json::makeString(s.name));
   r.set("arenaHalf", num(s.arenaHalf));
   r.set("seed", Json::makeNumber(s.seed));
-  if (s.titleScreen) {
+  if (s.titleScreen || !s.flowEvents.empty()) {
     Json fj = Json::makeObject();
-    fj.set("titleScreen", Json::makeBool(true));
+    if (s.titleScreen) fj.set("titleScreen", Json::makeBool(true));
+    if (!s.flowEvents.empty()) {
+      Json ea = Json::makeArray();
+      for (const FlowEventDef& fe : s.flowEvents) {
+        Json ej = Json::makeObject();
+        ej.set("when", Json::makeString(fe.when));
+        ej.set("action", Json::makeString(fe.action));
+        ej.set("target", Json::makeString(fe.target));
+        if (fe.hasPos) ej.set("at", vec3Json(fe.pos));
+        ea.push(ej);
+      }
+      fj.set("events", ea);
+    }
     r.set("flow", fj);
   }
 
@@ -195,6 +207,7 @@ void saveScene(const SceneDef& s, const std::string& path) {
       tr.set("radius", num(e.triggerRadius));
       ej.set("trigger", tr);
     }
+    if (!e.active) ej.set("active", Json::makeBool(false));
     if (e.bobAmp != 0.0f || e.bobFreq != 0.0f || e.spinSpeed != 0.0f) {
       Json m = Json::makeObject();
       m.set("bobAmp", num(e.bobAmp));
@@ -281,6 +294,61 @@ SceneDef loadScene(const std::string& path) {
     const Json& fl = root.at("flow");
     if (!fl.isObject()) throw std::runtime_error("scene: 'flow' must be an object");
     if (fl.has("titleScreen")) s.titleScreen = fl.at("titleScreen").boolean(false);
+    if (fl.has("events")) {
+      const Json& arr = fl.at("events");
+      if (!arr.isArray()) throw std::runtime_error("scene: 'flow.events' must be an array");
+      int ei = 0;
+      for (const Json& fej : arr.arrayValue) {
+        ei++;
+        const std::string where = "scene: flow.events #" + std::to_string(ei) + ": ";
+        if (!fej.isObject()) throw std::runtime_error(where + "must be an object");
+        FlowEventDef fe;
+        if (!fej.has("when") || !fej.at("when").isString())
+          throw std::runtime_error(where + "'when' must be a string");
+        if (!fej.has("action") || !fej.at("action").isString())
+          throw std::runtime_error(where + "'action' must be a string");
+        if (!fej.has("target") || !fej.at("target").isString())
+          throw std::runtime_error(where + "'target' must be a string");
+        fe.when = fej.at("when").string("");
+        fe.action = fej.at("action").string("");
+        fe.target = fej.at("target").string("");
+        if (fe.target.empty()) throw std::runtime_error(where + "'target' must not be empty");
+        auto numericAfter = [&](const char* prefix, double& out) -> bool {
+          const std::string p(prefix);
+          if (fe.when.rfind(p, 0) != 0) return false;
+          const std::string num = fe.when.substr(p.size());
+          if (num.empty()) return false;
+          char* end = nullptr;
+          out = std::strtod(num.c_str(), &end);
+          return end != nullptr && *end == '\0' && std::isfinite(out) && out >= 0.0;
+        };
+        bool whenOk = false;
+        double num = 0.0;
+        if (fe.when == "cleared") {
+          whenOk = true;
+        } else if (numericAfter("time:", num) || numericAfter("frame:", num) || numericAfter("collected:", num)) {
+          whenOk = true;
+        } else if (fe.when.rfind("trigger:", 0) == 0) {
+          const size_t colon = fe.when.rfind(':');
+          if (colon != std::string::npos && colon > 8) {
+            const std::string id = fe.when.substr(8, colon - 8);
+            const std::string phase = fe.when.substr(colon + 1);
+            whenOk = !id.empty() && (phase == "enter" || phase == "exit");
+          }
+        }
+        if (!whenOk)
+          throw std::runtime_error(where + "unsupported 'when' expression '" + fe.when +
+                                   "' (expected cleared, time:<s>, frame:<n>, collected:<n>, trigger:<entityId>:enter|exit)");
+        if (fe.action != "activate" && fe.action != "deactivate" && fe.action != "spawn")
+          throw std::runtime_error(where + "unknown action '" + fe.action +
+                                   "' (expected activate, deactivate or spawn)");
+        if (fej.has("at")) {
+          fe.pos = readVec3(fej, "at", Vec3());
+          fe.hasPos = true;
+        }
+        s.flowEvents.push_back(std::move(fe));
+      }
+    }
   }
 
   if (root.has("camera")) {
@@ -524,6 +592,10 @@ SceneDef loadScene(const std::string& path) {
       e.trigger = true;
       e.triggerRadius = readNum(tr, "radius", e.triggerRadius);
       if (e.triggerRadius <= 0.0f) throw std::runtime_error("scene: entity '" + e.id + "' trigger radius must be > 0");
+    }
+    if (ej.has("active")) {
+      if (!ej.at("active").isBool()) throw std::runtime_error("scene: entity '" + e.id + "' active must be a boolean");
+      e.active = ej.at("active").boolean(true);
     }
 
     s.entities.push_back(std::move(e));

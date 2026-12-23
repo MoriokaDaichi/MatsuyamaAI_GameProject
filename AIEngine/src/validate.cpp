@@ -204,6 +204,36 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
   if (playerCount != 1) addError(out, "scene must contain exactly one entity with id 'player' (found " +
                                          std::to_string(playerCount) + ")");
   if (orbCount == 0) addWarning(out, "scene has no collectibles (clear condition can never be reached)");
+
+  // Flow events: target / trigger references and spawn sanity.
+  auto findDef = [&scene](const std::string& id) -> const EntityDef* {
+    for (const EntityDef& e : scene.entities) {
+      if (e.id == id) return &e;
+    }
+    return nullptr;
+  };
+  for (size_t fi = 0; fi < scene.flowEvents.size(); ++fi) {
+    const FlowEventDef& fe = scene.flowEvents[fi];
+    const std::string where = "flow.events #" + std::to_string(fi + 1);
+    const EntityDef* target = findDef(fe.target);
+    if (!target) addError(out, where + ": target entity not found: '" + fe.target + "'");
+    if (fe.action == "deactivate" && fe.target == "player")
+      addError(out, where + ": the player cannot be deactivated");
+    if (fe.action == "spawn" && target && target->active)
+      addWarning(out, where + ": spawn target '" + fe.target + "' is initially active (spawn only activates inactive entities)");
+    if (fe.when.rfind("trigger:", 0) == 0) {
+      const size_t colon = fe.when.rfind(':');
+      if (colon != std::string::npos && colon > 8) {
+        const std::string tid = fe.when.substr(8, colon - 8);
+        const EntityDef* trg = findDef(tid);
+        if (!trg) addError(out, where + ": trigger entity not found: '" + tid + "'");
+        else if (!trg->trigger) addError(out, where + ": trigger entity '" + tid + "' has no 'trigger' block");
+      }
+    }
+  }
+  for (const EntityDef& e : scene.entities) {
+    if (e.id == "player" && !e.active) addError(out, "entity 'player': the player must start active");
+  }
   if (scene.player.moveSpeed <= 0.0f) addError(out, "player.moveSpeed must be > 0");
   if (scene.camera.fovDeg < 10.0f || scene.camera.fovDeg > 150.0f)
     addWarning(out, "camera.fovDeg is unusual (" + std::to_string(scene.camera.fovDeg) + ")");

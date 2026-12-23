@@ -68,6 +68,7 @@ struct Entity {
   float yaw = 0.0f;
   float phase = 0.0f;
   bool active = true;
+  bool collected = false;     // collectible was picked up (distinct from "not active yet" initially-inactive pickups)
   bool triggerInside = false;
 };
 
@@ -107,6 +108,7 @@ struct Game {
   std::vector<TriggerEvent> triggerEvents;
   std::vector<ContactEvent> contactEvents;
   std::vector<SoundEvent> soundEvents;  // deterministic audio cues (played by runtime/Studio, exported in reports)
+  std::vector<bool> flowFired_;          // one-shot state for "time:/frame:/collected:/cleared" flow events
 
   void load(const SceneDef& def);
   void reset();
@@ -127,4 +129,7 @@ struct Game {
 
 private:
   void updateCamera(const InputState& in, float dt);
+  int findEntityIndex(const std::string& id) const;
+  // Evaluates declarative scene.flowEvents after triggers/collectibles/clear state for this step.
+  void updateFlowEvents(size_t triggersBefore);
 };

@@ -231,6 +231,12 @@ void PhysicsWorld::bodySetPosition(int handle, const Vec3& pos, const Vec3& velo
   bi.SetLinearVelocity(id, toJolt(velocity));
 }
 
+void PhysicsWorld::bodySetTransform(int handle, const Vec3& pos) {
+  if (!impl_ || handle < 0 || handle >= static_cast<int>(impl_->bodies.size())) return;
+  impl_->bodyInterface().SetPosition(impl_->bodies[static_cast<size_t>(handle)], JPH::RVec3(pos.x, pos.y, pos.z),
+                                     JPH::EActivation::DontActivate);
+}
+
 int PhysicsWorld::addCharacter(const Vec3& pos, float radius) {
   if (!impl_) return -1;
   JPH::Ref<JPH::CharacterVirtualSettings> settings = new JPH::CharacterVirtualSettings();

@@ -24,7 +24,8 @@
 | **カメラリグ** | `camera.mode`: `follow`（固定追従・既定）/ `thirdPerson`（yaw/pitch・Jolt レイキャストによる壁補正 `wallAvoid`）/ `firstPerson`（自機メッシュ非表示）/ `orbit`（周回）。`lookX/lookY` 入力（Q/E・右スティック）で回転、収集時に決定論的シェイク |
 | **HUD / 2D UI キット** | シーン JSON の `"hud": { "widgets": [...] }` で `text` / `rect` / `bar` / **`button`** を定義。D3D12 の専用 2D パス（`HudVSMain` / `HudPSMain`）＋ GDI でラスタライズする日本語グリフアトラスで描画。テンプレート `{collected}` `{remaining}` `{total}` `{time}` `{frame}`、表示条件 `always` / `playing` / `cleared` / `notCleared` / `paused` / `title`、`textKey` で `locales/<lang>.json` を参照。**button はマウスホバー・押下表示・クリックで `action`（start / pause / resume / restart / quit / save / load）を実行**（手動プレイ時）。`watch` スクショ・手動プレイ・Studio ビューポートで同じ描画 |
 | **サウンド（XAudio2）** | Windows 標準 XAudio2 で WAV（16bit PCM）を再生。シーン `"audio"` で BGM（ループ・フェード/クロスフェード）と効果音（`collect` / `jump` / `clear` / `trigger`、カメラ基準の 3D 距離減衰）を定義。`Game::step` は決定論的な `soundEvents` を出力し、`sim` レポートに記録（音はシミュレーション状態に影響しない）。デバイスなしでも無音で動作 |
-| **設定 / キーコンフィグ / セーブ** | `settings.json`（音量・言語・キー割当）、`saves/slot1.json`（プレイヤー位置・取得済み結晶・トリガー・動く球を JSON で保存/復元。手動プレイは F5/F9、CLI は `--load-save` / `--save-state`、Studio「設定」タブからも操作） |
+| **設定 / キーコンフィグ / セーブ** | `settings.json`（音量・言語・キー割当）、`saves/slot1.json`（プレイヤー位置・取得済み結晶・トリガー・動く球・**フローイベントの発火状態/アクティブ状態/移動済みエンティティ**を JSON で保存/復元。手動プレイは F5/F9、CLI は `--load-save` / `--save-state`、Studio「設定」タブからも操作） |
+| **フローイベント（Sprint 6）** | シーン JSON の `"flow": { "events": [...] }` で、**タイマー**（`time:<秒>` / `frame:<n>`）・**収集数**（`collected:<n>`）・**トリガー**（`trigger:<id>:enter|exit`）・**クリア**（`cleared`）を条件に、**`activate` / `deactivate` / `spawn`**（非アクティブエンティティの出現、`at:[x,y,z]` で位置指定可）を実行。エンティティは `"active": false` で初期非表示にできる。決定論的で `sim` / `watch` でも動作、`sim` レポートで検証可能 |
 | **ローカライズ / ゲームフロー** | `locales/ja.json`・`locales/en.json` のキー→文字列テーブル（HUD の `textKey`）。手動プレイはタイトル（`flow.titleScreen`: Space/Enter でスタート）→ プレイ → クリア → R リトライ、P でポーズ。手動プレイ・`watch` は 60Hz 実時間ペーシング |
 | **コンポーネント** | `transform`, `color/emissive`, `grid`, `solid`（静的箱コライダー）, `body`（動く球）, `collectible`, `trigger`（球トリガー）, `motion`（回転・上下） |
 | **ゲームルール（デモ）** | 9 個の結晶を集めるとクリア。`R` でリセット |
@@ -150,6 +151,16 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - **CI / パッケージング** — `.github/workflows/ci.yml` が windows-latest で **`portability_check.bat`** → build → `validate --strict` → `playtest.bat` → `--record-input` → `--input` 再実行を実行し、`AIEngine/reports/` を artifact に保存。`tools\package.bat`（または `tools\package.ps1 -Version x.y.z`）がビルド後に `dist\AIEngine-0.4.0-win64.zip` を作成（exe 2 本・shaders・scenes・assets・locales・docs・README・VERSION.txt）。
 - **移植性ガード** — `tools\portability_check.bat`（`portability_check.ps1`）が、開発 PC 固有の絶対パス（ユーザーフォルダ・個人ドライブ・開発ユーザー名など）・UTF-8 BOM・必須の vendored/ソースファイル（Jolt の `Build/CMakeLists.txt` 等）の欠落を検査します。再起動前に tracked ファイルのみのクリーンクローンで `build.bat`・`playtest.bat`・`validate --strict`・`watch` 描画がすべて成功することを確認済みです。
 - **Studio の仕上げ** — シェーダ `shaders/basic.hlsl` の mtime を 20 フレームごとに監視し、変更があれば `SceneGpu::init` でパイプラインを再構築してログに「シェーダを再読み込みしました」を出す（シーン JSON・テクスチャ/モデルに続きホットリロード完全版）。「レビュー」タブは `git status --short --branch` / `git diff --stat` / `git log --oneline -8` を読み取り専用で表示（180 フレームごと・更新ボタン、git は隠しウィンドウで実行）。
+
+### フローイベント（Sprint 6）
+
+- **シーン JSON**: `flow.events` に配列で記述します。各要素は `{ "when": "...", "action": "...", "target": "<entity id>", "at": [x,y,z] }`（`at` は `spawn` のとき省略可）。
+  - `when`: `"time:<秒>"` / `"frame:<n>"` / `"collected:<n>"` / `"cleared"` は一度だけ発火。`"trigger:<entityId>:enter"` / `"trigger:<entityId>:exit"` は該当トリガーイベントのたびに発火。
+  - `action`: `"activate"`（非アクティブ→表示）／`"deactivate"`（非表示。プレイヤーは不可）／`"spawn"`（非アクティブのエンティティを出現させ、`at` があればその位置へ移動。動く球は速度を初速に戻して Jolt ボディも移動、`solid` は静的コライダーも移動）。
+  - エンティティに `"active": false` を付けると初期状態で非表示（`spawn` / `activate` で出現）。コレクティブルを遅延出現させる例：`orb_09` に `"active": false`、`flow.events` に `{ "when": "time:1.0", "action": "spawn", "target": "orb_09", "at": [0, 1, 0] }`。
+- **決定論とセーブ**: フローイベントは `Game::step` 内で物理・収集・トリガー・クリア判定の後に評価され、一度きりの条件は `flowFired_` に記録されます。`saveStateJson()` は `flowFired`・`activeOverrides`（初期状態と異なる active）・`movedEntities`（`spawn ... at` で移動した非動的エンティティ）も保存し、`loadStateJson()` で復元します。フローで出現させたオブジェクトを含む状態からの再開も、未中断実行と同じ結果になることを確認済み（`time:1.0` で `orb_09` を中央にスポーン → frame 150 でセーブ → 再開して frame 669 / clearedFrame 624 / 最終位置が一致）。
+- **検証**: `validate` は存在しない `target`・存在しない/トリガーでない `trigger:` 参照・プレイヤーの `deactivate` を error、初期アクティブな対象への `spawn` を warning にします。
+- **制限**: `deactivate` は描画・収集・トリガーを止めますが、動く球の Jolt ボディは残ります（物理ごと消す用途は未対応）。`bobAmp` 付きコレクティブルは y が定義位置基準で上下します（`spawn ... at` の x/z は有効）。フローからのシーン遷移（`nextScene`）は未実装で、次スライス候補。
 
 ### エディタ GUI（`AIEngineStudio.exe`）
 
@@ -366,3 +377,4 @@ AIEngine/
 | **Sprint 3** | UI・音・セーブ全部：フォント/HUD（日本語）、UI キット、WAV/OGG・3D サウンド・BGM クロスフェード・ミキサー、ローカライズ、セーブ、設定、キーコンフィグ。Studio：音調整、UI プレビュー | コア完了（HUD 2D パス＋GDI 日本語アトラス＋JSON hud 定義、XAudio2 WAV 再生・BGM フェード/クロスフェード・3D 距離減衰・`soundEvents`、settings.json・音量/言語/キー割当・Studio 設定タブ、saves/slot1.json セーブ/復元・F5/F9・CLI `--load-save/--save-state`、ja/en ローカライズ、タイトル/ポーズ/クリアのフロー、60Hz 実時間ペーシング。OGG 音源、ボタン等のインタラクティブ UI、パンニングは次スプリント以降） |
 | **Sprint 4** | 公開・AI ループ全部：MCP サーバー、ホットリロード完全版、デバッグオーバーレイ、動画/GIF 記録、シーン検証コマンド、CI、配布用パッケージング、クラッシュログ、Steamworks 差し込み口、AI レビュー＋画像比較。Studio：変更レビュー、承認待ちキュー | コア完了（`validate`・`image-diff`・`mcp`（5 ツール）・`--gif` 録画・F3 デバッグオーバーレイ・クラッシュレポート・Steamworks 動的ロード差し込み口・CI workflow・`tools\package.bat`・Studio シェーダーホットリロード/デバッグ情報/レビュータブ。動画（MP4/WebM）録画は GIF のみ、PR 承認待ちキューの直接連携は未実施） |
 | **Sprint 5（随時）** | インタラクティブ UI：HUD の `button` ウィジェット（ホバー/押下/クリック・action 実行）、ランタイムのマウス入力（`Window` のクライアント座標・押下位置保持）、タイトル/ポーズ/クリア画面のボタン化。移植性ガード `tools\portability_check.bat` と CI ステップ | コア完了（button の start/pause/resume/restart/quit/save/load、`play` でのクリック動作を確認。Studio ビューポート内のボタンクリックは対象外＝ツールバー操作） |
+| **Sprint 6（随時）** | 宣言的フローイベント：`flow.events`（`time:` / `frame:` / `collected:` / `trigger:<id>:enter|exit` / `cleared` → `activate` / `deactivate` / `spawn` + `at`）、初期非表示 `active:false`、セーブへのフロー状態保存 | コア完了（タイマー/トリガー/収集/クリアの各条件・validate 検査・セーブ再開一致を確認。`nextScene` によるシーン遷移・状態機械の明示的ステートは未実装） |
