@@ -52,6 +52,7 @@ struct FrameConstants {
   float lightColor[8][4]; // rgb authored color, w intensity
   float lightDir[8][4];   // xyz spot direction, w type (0 point, 1 spot)
   float lightCone[8][4];  // x cos(outer), y cos(inner)
+  float grade[4];         // x exposure, y saturation, z contrast, w unused (Sprint 13)
 };
 static_assert(sizeof(FrameConstants) <= kFrameCbFloats * sizeof(float), "FrameConstants must fit in one CB slot");
 
@@ -1212,6 +1213,10 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
       fc.lightCone[i][0] = std::cos(l.outerConeDeg * degToRad);
       fc.lightCone[i][1] = std::cos(l.innerConeDeg * degToRad);
     }
+    fc.grade[0] = std::clamp(rc.exposure, 0.1f, 4.0f);
+    fc.grade[1] = std::clamp(rc.saturation, 0.0f, 2.0f);
+    fc.grade[2] = std::clamp(rc.contrast, 0.5f, 2.0f);
+    fc.grade[3] = 1.0f;
     std::memcpy(frameCbMapped_ + static_cast<size_t>(slot) * kFrameCbFloats, &fc, sizeof(FrameConstants));
   }
   const UINT usedSlot = (frameSlot_ - 1) % kFrameSlots;

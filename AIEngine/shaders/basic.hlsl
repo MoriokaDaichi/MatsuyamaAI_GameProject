@@ -17,6 +17,7 @@ cbuffer Frame : register(b0)
     float4 gLightColor[8]; // rgb: authored color, w: intensity
     float4 gLightDir[8];   // xyz: normalized spot direction, w: type (0 point, 1 spot)
     float4 gLightCone[8];  // x: cos(outer), y: cos(inner)
+    float4 gGrade;         // x: exposure, y: saturation, z: contrast, w: unused (Sprint 13)
 };
 
 cbuffer Object : register(b1)
@@ -42,7 +43,6 @@ Texture2D gOrmMap : register(t4);      // R = AO, G = roughness, B = metallic
 SamplerState gSampler : register(s0);
 SamplerComparisonState gShadowSampler : register(s1);
 
-static const float kExposure = 1.0;
 static const float kGamma = 2.2;
 static const float kEmissiveGain = 1.15;
 
@@ -65,9 +65,13 @@ float3 toneMap(float3 x)
     return saturate(n / d);
 }
 
+// Exposure -> ACES-like tone map -> display gamma -> saturation (Rec.709 luma) -> contrast around display mid-gray 0.5.
 float3 grade(float3 linearColor)
 {
-    return toGamma(toneMap(linearColor * kExposure));
+    float3 c = toGamma(toneMap(linearColor * max(gGrade.x, 0.0001)));
+    float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
+    c = lerp(float3(luma, luma, luma), c, gGrade.y);
+    return saturate((c - 0.5) * gGrade.z + 0.5);
 }
 
 // 3x3 PCF shadow lookup: returns 0 (in shadow) .. 1 (lit).

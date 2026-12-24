@@ -59,6 +59,10 @@ struct RenderCfg {
   Vec3 ambient{0.28f, 0.32f, 0.42f};
   Vec3 sunDir{0.45f, 1.0f, 0.35f};
   float fogDensity = 0.012f;
+  // Color grading (Sprint 13), applied after ACES tone mapping and before gamma.
+  float exposure = 1.0f;    // linear exposure multiplier (0.1..4)
+  float saturation = 1.0f;  // 0 = grayscale, 1 = unchanged (0..2)
+  float contrast = 1.0f;    // 1 = unchanged (0.5..2), pivot 0.5
   // Post-processing (Sprint 9): final FXAA + lightweight bloom pass.
   bool fxaa = true;
   float bloom = 0.55f;           // 0 disables bloom
