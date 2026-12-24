@@ -142,15 +142,17 @@ private:
   UINT uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, int h, bool* outCreated = nullptr);
   UINT createWhiteTexture();
   // RelPath empty/not found/undecodable -> fallbackSrv. outOk (optional) reports whether a real texture was bound.
-  UINT ensureTexture(const std::string& relPath, UINT fallbackSrv = 1, bool* outOk = nullptr);
-  int ensureModel(const std::string& relPath);
+  UINT ensureTexture(const std::string& relPath, UINT fallbackSrv = 1, bool* outOk = nullptr,
+                     double* outNextCheck = nullptr);
+  int ensureModel(const std::string& relPath, double* outNextCheck = nullptr);
   // Sprint 23 (E): integer-handle fast paths (avoid per-draw string comparisons on cache hits).
   UINT ensureTextureId(int id, UINT fallbackSrv = 1, bool* outOk = nullptr);
   int ensureModelId(int id);
   struct TexIdCache { UINT srv = 1; bool ok = false; bool valid = false; double nextCheck = 0.0; };
   struct ModelIdCache { int index = -1; bool valid = false; double nextCheck = 0.0; };
-  std::vector<TexIdCache> texIdCache_;
-  std::vector<ModelIdCache> modelIdCache_;
+  std::unordered_map<uint64_t, TexIdCache> texIdCache_;  // key = (id << 32) | fallbackSrv
+  std::unordered_map<int, ModelIdCache> modelIdCache_;
+  void retireModelTextures(const std::string& modelPath);
   void runUploadCommands();
   void addAssetMessage(const std::string& msg);
 

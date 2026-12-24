@@ -580,6 +580,10 @@ UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, 
   if (w <= 0 || h <= 0) return kDefaultWhiteSrv;
   const UINT srvIndex = allocSrvIndex();
   if (srvIndex == 0) return kDefaultWhiteSrv;
+  auto fail = [&]() -> UINT {
+    freeSrvIndices_.push_back(srvIndex);
+    return kDefaultWhiteSrv;
+  };
   const UINT rowPitch = (static_cast<UINT>(w) * 4u + 255u) & ~255u;
   const UINT64 uploadSize = static_cast<UINT64>(rowPitch) * static_cast<UINT64>(h);
 
@@ -588,11 +592,11 @@ UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, 
   ComPtr<ID3D12Resource> upload;
   if (FAILED(device_->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &bufDesc, D3D12_RESOURCE_STATE_GENERIC_READ,
                                               nullptr, IID_PPV_ARGS(upload.GetAddressOf())))) {
-    return kDefaultWhiteSrv;
+    return fail();
   }
   uint8_t* dst = nullptr;
   D3D12_RANGE noRead{0, 0};
-  if (FAILED(upload->Map(0, &noRead, reinterpret_cast<void**>(&dst)))) return kDefaultWhiteSrv;
+  if (FAILED(upload->Map(0, &noRead, reinterpret_cast<void**>(&dst)))) return fail();
   for (int y = 0; y < h; ++y) {
     std::memcpy(dst + static_cast<size_t>(y) * rowPitch, pixels.data() + static_cast<size_t>(y) * w * 4,
                 static_cast<size_t>(w) * 4);
@@ -605,9 +609,9 @@ UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, 
   ComPtr<ID3D12Resource> tex;
   if (FAILED(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &texDesc, D3D12_RESOURCE_STATE_COPY_DEST,
                                               nullptr, IID_PPV_ARGS(tex.GetAddressOf())))) {
-    return kDefaultWhiteSrv;
+    return fail();
   }
-  if (FAILED(uploadAlloc_->Reset()) || FAILED(uploadCmd_->Reset(uploadAlloc_.Get(), nullptr))) return kDefaultWhiteSrv;
+  if (FAILED(uploadAlloc_->Reset()) || FAILED(uploadCmd_->Reset(uploadAlloc_.Get(), nullptr))) return fail();
   D3D12_TEXTURE_COPY_LOCATION srcLoc{};
   srcLoc.pResource = upload.Get();
   srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -628,7 +632,7 @@ UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, 
   barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
   barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
   uploadCmd_->ResourceBarrier(1, &barrier);
-  if (FAILED(uploadCmd_->Close())) return kDefaultWhiteSrv;
+  if (FAILED(uploadCmd_->Close())) return fail();
   runUploadCommands();
 
   D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
@@ -657,7 +661,7 @@ UINT SceneGpu::createWhiteTexture() {
   return srv;
 }
 
-UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool* outOk) {
+UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool* outOk, double* outNextCheck) {
   if (outOk) *outOk = false;
   if (relPath.empty()) return fallbackSrv;
   const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -665,6 +669,7 @@ UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool*
   // Sprint 23 (D): cached entries skip all disk checks until the 0.5s refresh deadline.
   for (const TexEntry& t : textures_) {
     if ((t.key == relPath || t.key == failKey) && t.nextCheck > nowSec) {
+      if (outNextCheck) *outNextCheck = t.nextCheck;
       if (t.key == relPath) {
         if (outOk) *outOk = true;
         return t.srvIndex;
@@ -673,6 +678,11 @@ UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool*
     }
   }
   const double nextCheck = nowSec + 0.5;
+  struct NextCheckGuard {
+    double* out;
+    double value;
+    ~NextCheckGuard() { if (out) *out = value; }
+  } nextCheckGuard{outNextCheck, nextCheck};
   auto removeOldTextureEntries = [&](const std::string& path) {
     for (size_t i = 0; i < textures_.size();) {
       const bool match = textures_[i].key == path || textures_[i].key.rfind(path + "|fallback=", 0) == 0;
@@ -691,6 +701,7 @@ UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool*
     for (TexEntry& t : textures_) {
       if (t.key == failKey && t.mtime == 0) {
         t.nextCheck = nextCheck;
+        if (outNextCheck) *outNextCheck = nextCheck;
         return fallbackSrv;
       }
     }
@@ -711,10 +722,12 @@ UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool*
     if (t.key == relPath && t.mtime == m) {
       t.nextCheck = nextCheck;
       if (outOk) *outOk = true;
+      if (outNextCheck) *outNextCheck = nextCheck;
       return t.srvIndex;
     }
     if (t.key == failKey && t.mtime == m) {
       t.nextCheck = nextCheck;
+      if (outNextCheck) *outNextCheck = nextCheck;
       return fallbackSrv;
     }
   }
@@ -753,22 +766,36 @@ UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool*
   return srv;
 }
 
+void SceneGpu::retireModelTextures(const std::string& modelPath) {
+  const std::string prefix = "<model:" + modelPath + ":";
+  for (size_t i = 0; i < textures_.size();) {
+    if (textures_[i].key.rfind(prefix, 0) == 0) {
+      retireTextureEntry(textures_[i]);
+      textures_.erase(textures_.begin() + static_cast<std::ptrdiff_t>(i));
+    } else {
+      ++i;
+    }
+  }
+}
+
 UINT SceneGpu::ensureTextureId(int id, UINT fallbackSrv, bool* outOk) {
   if (outOk) *outOk = false;
   if (id < 0) return fallbackSrv;
+  const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(id)) << 32) | static_cast<uint32_t>(fallbackSrv);
   const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-  if (id >= static_cast<int>(texIdCache_.size())) texIdCache_.resize(static_cast<size_t>(id) + 1);
-  TexIdCache& c = texIdCache_[static_cast<size_t>(id)];
-  if (c.valid && c.nextCheck > nowSec) {
-    if (outOk) *outOk = c.ok;
-    return c.srv;
+  auto it = texIdCache_.find(key);
+  if (it != texIdCache_.end() && it->second.valid && it->second.nextCheck > nowSec) {
+    if (outOk) *outOk = it->second.ok;
+    return it->second.srv;
   }
   bool ok = false;
-  const UINT srv = ensureTexture(textureAssetPath(id), fallbackSrv, &ok);
+  double nextCheck = nowSec + 0.5;
+  const UINT srv = ensureTexture(textureAssetPath(id), fallbackSrv, &ok, &nextCheck);
+  TexIdCache& c = texIdCache_[key];
   c.srv = srv;
   c.ok = ok;
   c.valid = true;
-  c.nextCheck = nowSec + 0.5;
+  c.nextCheck = nextCheck;
   if (outOk) *outOk = ok;
   return srv;
 }
@@ -776,24 +803,34 @@ UINT SceneGpu::ensureTextureId(int id, UINT fallbackSrv, bool* outOk) {
 int SceneGpu::ensureModelId(int id) {
   if (id < 0) return -1;
   const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-  if (id >= static_cast<int>(modelIdCache_.size())) modelIdCache_.resize(static_cast<size_t>(id) + 1);
-  ModelIdCache& c = modelIdCache_[static_cast<size_t>(id)];
-  if (c.valid && c.nextCheck > nowSec) return c.index;
-  c.index = ensureModel(modelAssetPath(id));
+  auto it = modelIdCache_.find(id);
+  if (it != modelIdCache_.end() && it->second.valid && it->second.nextCheck > nowSec) return it->second.index;
+  double nextCheck = nowSec + 0.5;
+  const int index = ensureModel(modelAssetPath(id), &nextCheck);
+  ModelIdCache& c = modelIdCache_[id];
+  c.index = index;
   c.valid = true;
-  c.nextCheck = nowSec + 0.5;
-  return c.index;
+  c.nextCheck = nextCheck;
+  return index;
 }
 
-int SceneGpu::ensureModel(const std::string& relPath) {
+int SceneGpu::ensureModel(const std::string& relPath, double* outNextCheck) {
   if (relPath.empty()) return -1;
   const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   const auto found = modelIndex_.find(relPath);
   if (found != modelIndex_.end()) {
     const ModelEntry& existing = *models_[found->second];
-    if (existing.nextCheck > nowSec) return existing.failed ? -1 : found->second;
+    if (existing.nextCheck > nowSec) {
+      if (outNextCheck) *outNextCheck = existing.nextCheck;
+      return existing.failed ? -1 : found->second;
+    }
   }
   const double nextCheck = nowSec + 0.5;
+  struct NextCheckGuard {
+    double* out;
+    double value;
+    ~NextCheckGuard() { if (out) *out = value; }
+  } nextCheckGuard{outNextCheck, nextCheck};
   const auto fcStart = std::chrono::steady_clock::now();
   const std::string resolved = resolveAssetFile(relPath);
   const uint64_t m = resolved.empty() ? 0 : fileMtimeOf(resolved);
@@ -803,13 +840,16 @@ int SceneGpu::ensureModel(const std::string& relPath) {
     // Same mtime: reuse success or suppress repeated failures; a changed/created file is retried.
     if (existing.mtime == m) {
       existing.nextCheck = nextCheck;
+      if (outNextCheck) *outNextCheck = nextCheck;
       return existing.failed ? -1 : found->second;
     }
+    // Reload: retire the old model together with its embedded/texture entries before uploading replacements.
+    retireModelEntry(std::move(models_[static_cast<size_t>(found->second)]));
+    retireModelTextures(relPath);
   }
   auto markFailed = [&](const std::string& why) -> int {
     addAssetMessage("model failed (" + why + "): " + relPath);
-    if (found != modelIndex_.end() && found->second >= 0 && found->second < static_cast<int>(models_.size()))
-      retireModelEntry(std::move(models_[static_cast<size_t>(found->second)]));
+    retireModelTextures(relPath);  // clean up textures uploaded by the failed attempt
     auto e = std::make_unique<ModelEntry>();
     e->path = relPath;
     e->mtime = m;
@@ -910,8 +950,6 @@ int SceneGpu::ensureModel(const std::string& relPath) {
     std::memcpy(&mi.matrix, gi.matrix.data(), 16 * sizeof(float));
     entry->instances.push_back(mi);
   }
-  if (found != modelIndex_.end() && found->second >= 0 && found->second < static_cast<int>(models_.size()))
-    retireModelEntry(std::move(models_[static_cast<size_t>(found->second)]));
   const int idx = static_cast<int>(models_.size());
   models_.push_back(std::move(entry));
   modelIndex_[relPath] = idx;
