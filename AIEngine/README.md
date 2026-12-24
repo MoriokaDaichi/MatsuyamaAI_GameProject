@@ -28,6 +28,7 @@
 | **フローイベント（Sprint 6）** | シーン JSON の `"flow": { "events": [...] }` で、**タイマー**（`time:<秒>` / `frame:<n>`）・**収集数**（`collected:<n>`）・**トリガー**（`trigger:<id>:enter|exit`）・**クリア**（`cleared`）を条件に、**`activate` / `deactivate` / `spawn`**（非アクティブエンティティの出現、`at:[x,y,z]` で位置指定可）を実行。エンティティは `"active": false` で初期非表示にできる。決定論的で `sim` / `watch` でも動作、`sim` レポートで検証可能 |
 | **PBR マテリアル＋複数ライト（Sprint 7/8）** | エンティティに `"metallic"`・`"roughness"`（0..1、既定 0 / 0.5）と、任意の **`"normalTexture"`**（接空間法線マップ PNG）・**`"ormTexture"`**（R=AO / G=roughness / B=metallic の PNG）を追加。新規 `"texture"` と同様に PNG 実体を `validate` が検査。シェーダは Cook-Torrance GGX＋Schlick Fresnel＋Smith 幾何項で太陽光とローカルライトを評価し、半球アンビエント＋簡易環境反射（IBL）を加算。法線マップはUV微分から接空間を生成して適用、ORM はメタリック/ラフネスを上書きし AO を間接光に乗算。`render.lights` に最大 8 灯の `point` / `spot` ライト（`pos`・`color`・`intensity`・`range`、spot は `dir`・`innerConeDeg`・`outerConeDeg`）。glTF の `metallicFactor` / `roughnessFactor` も読み込み |
 | **ポストプロセス（Sprint 9）** | 3D シーンを専用オフスクリーン `sceneColor_` に描画し、フルスクリーン 1 パスで **FXAA**（輝度エッジ方向のブレンド）＋**軽量ブルーム**（トーンマップ後 LDR の輝度しきい値＋8 方向×2 半径サンプル）を適用して最終ターゲットへ出力、その上に HUD を重ねます。`render.fxaa`（既定 true）・`render.bloom`（0..3、既定 0.55、0 で無効）・`render.bloomThreshold`（0..1.5、既定 0.65）で調整可能。`validate` が範囲を検査します |
+| **決定論的パーティクル（Sprint 11）** | エンティティに `"emitter": { "rate": 10, "life": 2.2, "speed": 0.55, "size": 0.11, "rise": 0.35, "radius": 0.25 }` を付けると、アクティブな間だけ `color` / `emissive` を継承した小さなダイヤ型の光の粒を周囲に放出します。`Game::updateParticles` が固定ステップ内で決定論的 xorshift（シードは `scene.seed`）により更新し、`buildDrawList` が既存の PBR パス用 `DrawItem` として追加（最大 512 粒）。`validate` が範囲を検査します。粒はセーブ対象外・`stateHash` 非影響、リセットで消去 |
 | **ローカライズ / ゲームフロー** | `locales/ja.json`・`locales/en.json` のキー→文字列テーブル（HUD の `textKey`）。手動プレイはタイトル（`flow.titleScreen`: Space/Enter でスタート）→ プレイ → クリア → R リトライ、P でポーズ。手動プレイ・`watch` は 60Hz 実時間ペーシング |
 | **コンポーネント** | `transform`, `color/emissive`, `grid`, `solid`（静的箱コライダー）, `body`（動く球）, `collectible`, `trigger`（球トリガー）, `motion`（回転・上下） |
 | **ゲームルール（デモ）** | 9 個の結晶を集めるとクリア。`R` でリセット |
@@ -47,7 +48,7 @@
 ### まだ無いもの（今後の候補）
 - インタラクティブ UI キット（ボタン/メニュー操作・UI イベント）と OGG 音源（音は WAV のみ）、音の左右パンニング（現状は距離減衰のみ）
 - 汎用の状態機械・タイマー・スポーン・シーン遷移（現状は結晶収集クリア＋トリガー/接触イベント・タイトル/ポーズ/クリアまで）、カプセル/メッシュ/複合コライダー
-- スキンメッシュアニメーション・モーフターゲット、glTF の法線/ORM テクスチャ読み込み（現状は手続きメッシュ用のエンティティ指定のみ）、SSAO・TAA・本格的な HDR ブルーム／露出調整などのポストプロセス、ライトごとの影、パーティクル・透過描画
+- スキンメッシュアニメーション・モーフターゲット、glTF の法線/ORM テクスチャ読み込み（現状は手続きメッシュ用のエンティティ指定のみ）、SSAO・TAA・本格的な HDR ブルーム／露出調整などのポストプロセス、ライトごとの影、ビルボード／加算合成の半透明パーティクルと透過描画
 - ランタイムの可変解像度・フルスクリーン、インスタンシング/LOD（Studio のウィンドウはリサイズ対応）
 - Studio：ギズモ操作、マテリアル/アセットサムネイルの一覧表示、PR 承認待ちキューの直接連携（レビュータブは git status / diff / log の表示まで）
 - Steamworks 実 SDK の組み込み（現状は動的ロードの差し込み口のみ）、実ゲームとしてのコンテンツ制作
@@ -191,6 +192,14 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - **バインディング**: ポスト専用ルートシグネチャ（param0 = ルート定数 `b5` 8 dword: texelX, texelY, bloomStrength, bloomThreshold, fxaaEnabled, ...／param1 = `t5` の SRV テーブル／静的サンプラ `s5` リニアクランプ）。`sceneColor_` の SRV は専用の 1 記述子ヒープ `postSrvHeap_` に置き、既存 SRV ヒープの index 割り当ては変えていません。RTV ヒープは 2 個（0 = 最終 `offscreen_`、1 = `sceneColor_`）。
 - **デモ**: `collector.json` は `"fxaa": true, "bloom": 0.6, "bloomThreshold": 0.62`。FXAA/ブルーム OFF の同一フレームと `image-diff` で比較し、約 5200 ピクセル（エッジと高輝度オーブ周辺）の差を確認しています。
 - **制限**: ブルームは LDR 単一パス近似（広いにじみ・HDR しきい値・露出調整は未対応）、アンチエイリアスは FXAA＋4x MSAA のみ（SSAO/TAA なし）、ポストと MSAA は HUD の前まで。`render.fxaa`/`bloom` の Studio インスペクター項目は未追加です（JSON 編集または AI から変更可能）。MSAA の ON/OFF 切替は未対応（4x 対応デバイスでは常時 4x）。
+
+### パーティクルエミッター（Sprint 11）
+
+- **シーン JSON**: エンティティに `"emitter": { "rate": <毎秒>, "life": <秒>, "speed": <放射速度>, "size": <粒スケール>, "rise": <上昇速度>, "radius": <発生球半径> }` を追加。`rate > 0`・`life > 0`・`size > 0`・`speed >= 0`・`radius >= 0` をロード時と `validate` で検査（`rate*life > 512` は warning）。非アクティブなエンティティは放出しません。
+- **シミュレーション**: `Game::updateParticles(dt)` が `Game::step` の固定ステップ内（フローイベント後・カメラ更新前）で、加算した放出量から粒を生成し、位置を積分、寿命切れを削除します。乱数は `particleRng_`（xorshift32、`scene.seed ^ 0x9E3779B9` で初期化）のみを使い、決定論的。最大 512 粒で打ち切り、放出量の端数は非アクティブ時に破棄します。
+- **描画**: `buildDrawList` が粒を `MeshKind::Diamond` の `DrawItem` として追加（emissive はエミッターの `emissive` を継承、年齢に応じて縮小）。既存の PBR／シャドウ／ポストのパイプラインをそのまま通り、追加の PSO やテクスチャは不要です。
+- **状態**: 粒は演出用で `Game::saveStateJson` の対象外・`stateHash` にも影響しません。`reset()` で消去＆シード初期化。デモ `collector.json` に `motes_center`（青）・`motes_warm`（暖色）の 2 エミッターを追加（エンティティ数 25）。`watch --frames 90` のスクショで青い粒のクラスタと暖色の粒を確認済み。
+- **制限**: 粒は不透明なメッシュ（ダイヤ）で、ビルボード／加算合成／ソフトパーティクル／半透明テクスチャは未対応。パーティクル状態のセーブ／復元はしません。
 
 ### エディタ GUI（`AIEngineStudio.exe`）
 
@@ -411,4 +420,5 @@ AIEngine/
 | **Sprint 7（随時）** | 表現力強化：PBR マテリアル（Cook-Torrance GGX・metallic/roughness・glTF 係数読み込み）、手続き IBL、最大 8 灯の point / spot ライト、`render.lights` と `metallic`/`roughness` の parse/save/validate、デモシーンへのライト配置 | コア完了（`watch` スクショで描画確認・`validate --strict` PASS・playtest ALL OK） |
 | **Sprint 8（随時）** | マテリアルマップ：`normalTexture`（微分 TBN 接空間法線マップ）・`ormTexture`（R=AO/G=roughness/B=metallic）、既定フォールバックテクスチャ、ルートシグネチャに `t3`/`t4` テーブル追加、validate の PNG 検査、デモ木箱へ適応 | コア完了（`watch` スクショで金属バー/木目の差を確認・`validate --strict` PASS・playtest ALL OK） |
 | **Sprint 9（随時）** | ポストプロセス：3D シーンを専用 `sceneColor_` に描画し、FXAA＋軽量ブルームのフルスクリーンパスを追加。`render.fxaa`/`bloom`/`bloomThreshold` の parse/save/validate、HUD はポスト後に合成 | コア完了（FXAA/ブルーム ON/OFF の image-diff で差を確認・`validate --strict` PASS・playtest ALL OK） |
-| **Sprint 10（随時）** | MSAA 4x：3D シーンを 4x MSAA ターゲットへ描画し `ResolveSubresource` で `sceneColor_` へ解決。深度 4x、フォールバック 1x 自動判定、ポスト/HUD は 1x のまま、`shutdown` のリソース解放整理 | コア完了（Sprint 9 スクショとの image-diff で全オブジェクト輪郭に 1304 px の差を確認・`validate --strict` PASS・playtest ALL OK。SSAO/TAA/本格 HDR ブルームは次の候補） |
+| **Sprint 10（随時）** | MSAA 4x：3D シーンを 4x MSAA ターゲットへ描画し `ResolveSubresource` で `sceneColor_` へ解決。深度 4x、フォールバック 1x 自動判定、ポスト/HUD は 1x のまま、`shutdown` のリソース解放整理 | コア完了（Sprint 9 スクショとの image-diff で全オブジェクト輪郭に 1304 px の差を確認・`validate --strict` PASS・playtest ALL OK） |
+| **Sprint 11（随時）** | 決定論的パーティクル：`emitter` コンポーネント（rate/life/speed/size/rise/radius）、`Game::updateParticles`（xorshift・固定ステップ）、ダイヤメッシュの `DrawItem` 追加、validate 検査、デモに青・暖色の 2 エミッター | コア完了（`watch --frames 90` スクショで粒を確認・`validate --strict` PASS・playtest ALL OK・hash 維持。ビルボード/加算合成/半透明は次の候補） |

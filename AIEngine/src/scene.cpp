@@ -233,6 +233,16 @@ void saveScene(const SceneDef& s, const std::string& path) {
       ej.set("trigger", tr);
     }
     if (!e.active) ej.set("active", Json::makeBool(false));
+    if (e.emitter) {
+      Json em = Json::makeObject();
+      em.set("rate", num(e.emitRate));
+      em.set("life", num(e.emitLife));
+      em.set("speed", num(e.emitSpeed));
+      em.set("size", num(e.emitSize));
+      em.set("rise", num(e.emitRise));
+      em.set("radius", num(e.emitRadius));
+      ej.set("emitter", em);
+    }
     if (e.bobAmp != 0.0f || e.bobFreq != 0.0f || e.spinSpeed != 0.0f) {
       Json m = Json::makeObject();
       m.set("bobAmp", num(e.bobAmp));
@@ -664,6 +674,23 @@ SceneDef loadScene(const std::string& path) {
       e.collectible = true;
       e.collectRadius = readNum(c, "radius", e.collectRadius);
       if (e.collectRadius <= 0.0f) throw std::runtime_error("scene: entity '" + e.id + "' collectible radius must be > 0");
+    }
+
+    if (ej.has("emitter")) {
+      const Json& em = ej.at("emitter");
+      if (!em.isObject()) throw std::runtime_error("scene: entity '" + e.id + "' emitter must be an object");
+      e.emitter = true;
+      e.emitRate = readNum(em, "rate", e.emitRate);
+      e.emitLife = readNum(em, "life", e.emitLife);
+      e.emitSpeed = readNum(em, "speed", e.emitSpeed);
+      e.emitSize = readNum(em, "size", e.emitSize);
+      e.emitRise = readNum(em, "rise", e.emitRise);
+      e.emitRadius = readNum(em, "radius", e.emitRadius);
+      if (!(e.emitRate > 0.0f)) throw std::runtime_error("scene: entity '" + e.id + "' emitter.rate must be > 0");
+      if (!(e.emitLife > 0.0f)) throw std::runtime_error("scene: entity '" + e.id + "' emitter.life must be > 0");
+      if (e.emitSpeed < 0.0f) throw std::runtime_error("scene: entity '" + e.id + "' emitter.speed must be >= 0");
+      if (!(e.emitSize > 0.0f)) throw std::runtime_error("scene: entity '" + e.id + "' emitter.size must be > 0");
+      if (e.emitRadius < 0.0f) throw std::runtime_error("scene: entity '" + e.id + "' emitter.radius must be >= 0");
     }
 
     if (ej.has("motion")) {

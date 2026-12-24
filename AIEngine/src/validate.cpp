@@ -169,6 +169,16 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
       if (std::fabs(e.pos.x) > scene.arenaHalf || std::fabs(e.pos.z) > scene.arenaHalf)
         addWarning(out, where + ": collectible center is outside the arena walls and may be unreachable");
     }
+    if (e.emitter) {
+      if (!(e.emitRate > 0.0f)) addError(out, where + ": emitter.rate must be > 0");
+      if (!(e.emitLife > 0.0f)) addError(out, where + ": emitter.life must be > 0");
+      if (e.emitSpeed < 0.0f) addError(out, where + ": emitter.speed must be >= 0");
+      if (!(e.emitSize > 0.0f)) addError(out, where + ": emitter.size must be > 0");
+      if (e.emitRadius < 0.0f) addError(out, where + ": emitter.radius must be >= 0");
+      if (e.emitRate * e.emitLife > 512.0f)
+        addWarning(out, where + ": emitter rate*life is very high (" + std::to_string(e.emitRate * e.emitLife) +
+                            "); particles are capped at 512");
+    }
     if (e.trigger && e.triggerRadius <= 0.0f) addError(out, where + ": trigger radius must be > 0");
     if (e.dynamic && e.trigger) addWarning(out, where + ": moving entity with a trigger emits enter/exit as it moves");
     if (e.id == "player") {

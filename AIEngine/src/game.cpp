@@ -41,6 +41,9 @@ void Game::reset() {
   contactEvents.clear();
   soundEvents.clear();
   flowFired_.assign(scene.flowEvents.size(), false);
+  particles_.clear();
+  emitAccum_.assign(scene.entities.size(), 0.0f);
+  particleRng_ = 0x9E3779B9u ^ static_cast<uint32_t>(scene.seed);
 
   int orbCounter = 0;
   for (int i = 0; i < (int)scene.entities.size(); ++i) {
@@ -262,7 +265,62 @@ void Game::step(const InputState& inRaw, float dt) {
   // --- Declarative flow events (timers, collected thresholds, triggers, clear): activate/deactivate/spawn entities.
   updateFlowEvents(triggersBefore);
 
+  updateParticles(dt);
   updateCamera(in, dt);
+}
+
+float Game::nextRand01() {
+  uint32_t x = particleRng_;
+  x ^= x << 13;
+  x ^= x >> 17;
+  x ^= x << 5;
+  particleRng_ = x;
+  return static_cast<float>(x & 0xFFFFFFu) / 16777216.0f;
+}
+
+void Game::updateParticles(float dt) {
+  if (emitAccum_.size() < entities.size()) emitAccum_.resize(entities.size(), 0.0f);
+  // Age and integrate existing particles first (dead ones are dropped).
+  for (Particle& p : particles_) {
+    p.age += dt;
+    p.pos.x += p.vel.x * dt;
+    p.pos.y += p.vel.y * dt;
+    p.pos.z += p.vel.z * dt;
+  }
+  particles_.erase(std::remove_if(particles_.begin(), particles_.end(),
+                                  [](const Particle& p) { return p.age >= p.life; }),
+                   particles_.end());
+
+  // Emit new particles from active emitter entities.
+  for (size_t i = 0; i < entities.size(); ++i) {
+    const Entity& e = entities[i];
+    if (!e.def.emitter || !e.active) continue;
+    float& acc = emitAccum_[i];
+    acc += e.def.emitRate * dt;
+    while (acc >= 1.0f && particles_.size() < 512) {
+      acc -= 1.0f;
+      const float theta = nextRand01() * 6.2831853f;
+      const float z = nextRand01() * 2.0f - 1.0f;
+      const float rxy = std::sqrt(std::max(0.0f, 1.0f - z * z));
+      const Vec3 dir{rxy * std::cos(theta), z, rxy * std::sin(theta)};
+      const float spawnR = e.def.emitRadius * nextRand01();
+      Particle p;
+      p.pos = Vec3{e.pos.x + dir.x * spawnR, e.pos.y + dir.y * spawnR, e.pos.z + dir.z * spawnR};
+      const float sp = e.def.emitSpeed * (0.5f + 0.8f * nextRand01());
+      p.vel = Vec3{dir.x * sp, dir.y * sp + e.def.emitRise, dir.z * sp};
+      p.life = e.def.emitLife * (0.75f + 0.5f * nextRand01());
+      p.size = e.def.emitSize * (0.7f + 0.6f * nextRand01());
+      p.phase = nextRand01() * 6.2831853f;
+      p.color = e.def.color;
+      p.emissive = e.def.emissive;
+      particles_.push_back(p);
+    }
+    if (acc > 4.0f) acc = 4.0f;  // avoid burst after inactive periods / very low frame rates
+  }
+  // Inactive emitters drop any accumulated fractional emission.
+  for (size_t i = 0; i < entities.size(); ++i) {
+    if (!entities[i].def.emitter || !entities[i].active) emitAccum_[i] = 0.0f;
+  }
 }
 
 int Game::findEntityIndex(const std::string& id) const {
@@ -683,7 +741,7 @@ void Game::updateCamera(const InputState& in, float dt) {
 
 void Game::buildDrawList(std::vector<DrawItem>& out) const {
   out.clear();
-  out.reserve(entities.size());
+  out.reserve(entities.size() + particles_.size());
   for (int i = 0; i < (int)entities.size(); ++i) {
     const Entity& e = entities[i];
     if (!e.active) continue;
@@ -702,6 +760,19 @@ void Game::buildDrawList(std::vector<DrawItem>& out) const {
     d.normalTexture = e.def.normalTexture;
     d.ormTexture = e.def.ormTexture;
     d.model = e.def.model;
+    out.push_back(d);
+  }
+  // Decorative particles (Sprint 11): small emissive diamond motes that shrink as they age.
+  for (const Particle& p : particles_) {
+    DrawItem d;
+    d.mesh = MeshKind::Diamond;
+    d.pos = p.pos;
+    const float t = clampf(p.life > 0.0f ? p.age / p.life : 1.0f, 0.0f, 1.0f);
+    const float s = p.size * (0.55f + 0.45f * (1.0f - t));
+    d.scale = Vec3(s * 0.85f, s * 1.3f, s * 0.85f);
+    d.color = p.color;
+    d.emissive = p.emissive;
+    d.yaw = p.phase + time * 1.7f;
     out.push_back(d);
   }
 }

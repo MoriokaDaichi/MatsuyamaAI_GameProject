@@ -3,6 +3,7 @@
 #include "physics.h"
 #include "scene.h"
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -65,6 +66,18 @@ struct ContactEvent {
   float time = 0.0f;
 };
 
+// Deterministic decorative particle (Sprint 11). Simulation-only state; not part of the save state or stateHash.
+struct Particle {
+  Vec3 pos;
+  Vec3 vel;
+  Vec3 color{1.0f, 1.0f, 1.0f};
+  Vec3 emissive{0.0f, 0.0f, 0.0f};
+  float age = 0.0f;
+  float life = 1.0f;
+  float size = 0.1f;
+  float phase = 0.0f;
+};
+
 struct Entity {
   EntityDef def;
   Vec3 pos;
@@ -113,6 +126,9 @@ struct Game {
   std::vector<ContactEvent> contactEvents;
   std::vector<SoundEvent> soundEvents;  // deterministic audio cues (played by runtime/Studio, exported in reports)
   std::vector<bool> flowFired_;          // one-shot state for "time:/frame:/collected:/cleared" flow events
+  std::vector<Particle> particles_;      // deterministic decorative particles from "emitter" entities
+  std::vector<float> emitAccum_;         // per-entity fractional emission accumulator
+  uint32_t particleRng_ = 0x9E3779B9u;
 
   void load(const SceneDef& def);
   void reset();
@@ -138,4 +154,7 @@ private:
   void syncSolidCollider(int index);
   // Evaluates declarative scene.flowEvents after triggers/collectibles/clear state for this step.
   void updateFlowEvents(size_t triggersBefore);
+  // Deterministic decorative particle update (Sprint 11).
+  void updateParticles(float dt);
+  float nextRand01();
 };
