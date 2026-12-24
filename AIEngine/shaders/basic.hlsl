@@ -18,6 +18,8 @@ cbuffer Frame : register(b0)
     float4 gLightDir[8];   // xyz: normalized spot direction, w: type (0 point, 1 spot)
     float4 gLightCone[8];  // x: cos(outer), y: cos(inner)
     float4 gGrade;         // x: exposure, y: saturation, z: contrast, w: unused (Sprint 13)
+    float4 gCamRight;      // xyz: camera right vector (billboard particles, Sprint 16)
+    float4 gCamUp;         // xyz: camera up vector
 };
 
 cbuffer Object : register(b1)
@@ -398,6 +400,37 @@ float4 HudPSMain(HudPSInput input) : SV_TARGET
 {
     float coverage = gHudTexture.Sample(gHudSampler, input.uv).a;
     return float4(input.color.rgb, input.color.a * coverage);
+}
+
+// ------------------------------------------------------------------ Additive billboard particles (Sprint 16)
+// Shares the main root signature/cbuffers: b1 model = Scaling * RotationY * Translation, b2 color, b3 emissive.
+struct ParticleVSOut
+{
+    float4 sv : SV_POSITION;
+    float2 uv : TEXCOORD0;
+};
+
+ParticleVSOut ParticleVSMain(VSInput input)
+{
+    float3 center = float3(gModel._m30, gModel._m31, gModel._m32);
+    float sx = length(float3(gModel._m00, gModel._m01, gModel._m02));
+    float sy = length(float3(gModel._m10, gModel._m11, gModel._m12));
+    float3 world = center + gCamRight.xyz * (input.pos.x * sx) + gCamUp.xyz * (input.pos.z * sy);
+    ParticleVSOut o;
+    o.sv = mul(float4(world, 1.0), gViewProj);
+    o.uv = input.uv;
+    return o;
+}
+
+float4 ParticlePSMain(ParticleVSOut input) : SV_TARGET
+{
+    float2 q = input.uv * 2.0 - 1.0;
+    float r = saturate(1.0 - length(q));
+    float glow = r * r;
+    float3 baseLin = toLinear(saturate(gColor.rgb));
+    float3 emLin = toLinear(saturate(gEmissive.rgb)) * (kEmissiveGain * 1.5);
+    float3 col = (baseLin * 0.55 + emLin) * glow;
+    return float4(col, 1.0);
 }
 
 // ------------------------------------------------------------------ Post pass (Sprint 9: FXAA + lightweight bloom)

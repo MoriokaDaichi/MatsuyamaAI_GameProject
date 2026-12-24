@@ -28,7 +28,7 @@
 | **フローイベント（Sprint 6）** | シーン JSON の `"flow": { "events": [...] }` で、**タイマー**（`time:<秒>` / `frame:<n>`）・**収集数**（`collected:<n>`）・**トリガー**（`trigger:<id>:enter|exit`）・**クリア**（`cleared`）を条件に、**`activate` / `deactivate` / `spawn`**（非アクティブエンティティの出現、`at:[x,y,z]` で位置指定可）を実行。エンティティは `"active": false` で初期非表示にできる。決定論的で `sim` / `watch` でも動作、`sim` レポートで検証可能 |
 | **PBR マテリアル＋複数ライト（Sprint 7/8）** | エンティティに `"metallic"`・`"roughness"`（0..1、既定 0 / 0.5）と、任意の **`"normalTexture"`**（接空間法線マップ PNG）・**`"ormTexture"`**（R=AO / G=roughness / B=metallic の PNG）を追加。新規 `"texture"` と同様に PNG 実体を `validate` が検査。シェーダは Cook-Torrance GGX＋Schlick Fresnel＋Smith 幾何項で太陽光とローカルライトを評価し、半球アンビエント＋簡易環境反射（IBL）を加算。法線マップはUV微分から接空間を生成して適用、ORM はメタリック/ラフネスを上書きし AO を間接光に乗算。`render.lights` に最大 8 灯の `point` / `spot` ライト（`pos`・`color`・`intensity`・`range`、spot は `dir`・`innerConeDeg`・`outerConeDeg`）。glTF の `metallicFactor` / `roughnessFactor` も読み込み |
 | **ポストプロセス（Sprint 9）** | 3D シーンを専用オフスクリーン `sceneColor_` に描画し、フルスクリーン 1 パスで **FXAA**（輝度エッジ方向のブレンド）＋**軽量ブルーム**（トーンマップ後 LDR の輝度しきい値＋8 方向×2 半径サンプル）を適用して最終ターゲットへ出力、その上に HUD を重ねます。`render.fxaa`（既定 true）・`render.bloom`（0..3、既定 0.55、0 で無効）・`render.bloomThreshold`（0..1.5、既定 0.65）で調整可能。`validate` が範囲を検査します |
-| **決定論的パーティクル（Sprint 11）** | エンティティに `"emitter": { "rate": 10, "life": 2.2, "speed": 0.55, "size": 0.11, "rise": 0.35, "radius": 0.25 }` を付けると、アクティブな間だけ `color` / `emissive` を継承した小さなダイヤ型の光の粒を周囲に放出します。`Game::updateParticles` が固定ステップ内で決定論的 xorshift（シードは `scene.seed`）により更新し、`buildDrawList` が既存の PBR パス用 `DrawItem` として追加（最大 512 粒）。`validate` が範囲を検査します。粒はセーブ対象外・`stateHash` 非影響、リセットで消去 |
+| **決定論的パーティクル（Sprint 11）** | エンティティに `"emitter": { "rate": 10, "life": 2.2, "speed": 0.55, "size": 0.11, "rise": 0.35, "radius": 0.25 }` を付けると、アクティブな間だけ `color` / `emissive` を継承した加算合成ビルボードの光の粒（Sprint 16 で平面ビルボード＋ソフトグロー化）を周囲に放出します。`Game::updateParticles` が固定ステップ内で決定論的 xorshift（シードは `scene.seed`）により更新し、`buildDrawList` が既存の PBR パス用 `DrawItem` として追加（最大 512 粒）。`validate` が範囲を検査します。粒はセーブ対象外・`stateHash` 非影響、リセットで消去 |
 | **ローカライズ / ゲームフロー** | `locales/ja.json`・`locales/en.json` のキー→文字列テーブル（HUD の `textKey`）。手動プレイはタイトル（`flow.titleScreen`: Space/Enter でスタート）→ プレイ → クリア → R リトライ、P でポーズ。手動プレイ・`watch` は 60Hz 実時間ペーシング |
 | **コンポーネント** | `transform`, `color/emissive`, `grid`, `solid`（静的箱コライダー）, `body`（動く球）, `collectible`, `trigger`（球トリガー）, `motion`（回転・上下） |
 | **ゲームルール（デモ）** | 9 個の結晶を集めるとクリア。`R` でリセット |
@@ -48,7 +48,7 @@
 ### まだ無いもの（今後の候補）
 - インタラクティブ UI キット（ボタン/メニュー操作・UI イベント）と OGG 音源（音は WAV のみ）
 - 汎用の状態機械・タイマー・スポーン・シーン遷移（現状は結晶収集クリア＋トリガー/接触イベント・タイトル/ポーズ/クリアまで）、カプセル/メッシュ/複合コライダー
-- スキンメッシュアニメーション・モーフターゲット、SSAO・TAA・本格的な HDR ブルーム／露出調整などのポストプロセス、ライトごとの影、ビルボード／加算合成の半透明パーティクルと透過描画
+- スキンメッシュアニメーション・モーフターゲット、SSAO・TAA・本格的な HDR ブルーム／露出調整などのポストプロセス、ライトごとの影、半透明テクスチャ・ソフトパーティクル・透過描画（パーティクル自体は加算合成ビルボードまで対応）
 - ランタイムの可変解像度・フルスクリーン、インスタンシング/LOD（Studio のウィンドウはリサイズ対応）
 - Studio：ギズモ操作、マテリアル/アセットサムネイルの一覧表示、PR 承認待ちキューの直接連携（レビュータブは git status / diff / log の表示まで）
 - Steamworks 実 SDK の組み込み（現状は動的ロードの差し込み口のみ）、実ゲームとしてのコンテンツ制作
@@ -198,9 +198,9 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 
 - **シーン JSON**: エンティティに `"emitter": { "rate": <毎秒>, "life": <秒>, "speed": <放射速度>, "size": <粒スケール>, "rise": <上昇速度>, "radius": <発生球半径> }` を追加。`rate > 0`・`life > 0`・`size > 0`・`speed >= 0`・`radius >= 0` をロード時と `validate` で検査（`rate*life > 512` は warning）。非アクティブなエンティティは放出しません。
 - **シミュレーション**: `Game::updateParticles(dt)` が `Game::step` の固定ステップ内（フローイベント後・カメラ更新前）で、加算した放出量から粒を生成し、位置を積分、寿命切れを削除します。乱数は `particleRng_`（xorshift32、`scene.seed ^ 0x9E3779B9` で初期化）のみを使い、決定論的。最大 512 粒で打ち切り、放出量の端数は非アクティブ時に破棄します。
-- **描画**: `buildDrawList` が粒を `MeshKind::Diamond` の `DrawItem` として追加（emissive はエミッターの `emissive` を継承、年齢に応じて縮小）。既存の PBR／シャドウ／ポストのパイプラインをそのまま通り、追加の PSO やテクスチャは不要です。
+- **描画（Sprint 16 で加算合成ビルボード化）**: `buildDrawList` が粒を `sprite = true` の `DrawItem`（`mesh = plane`, スケール = 粒サイズ × 2.6）として追加。`SceneGpu` の不透明パスは `sprite` をスキップし、不透明描画後に専用の `particlePso_`（メインのルートシグネチャを共有、加算ブレンド `ONE + ONE`、深度テストあり・深度書き込みなし、MSAA 対応）で描画します。頂点シェーダ `ParticleVSMain` が `b1` の平行移動とスケールを使い、`gCamRight` / `gCamUp`（Frame 定数末尾、192/192 float）でカメラ向きの四角形に展開。ピクセルシェーダ `ParticlePSMain` は UV 中心からの距離で二乗のソフトグローを作り、`color` と `emissive` を加算合成します。影は落としません。
 - **状態**: 粒は演出用で `Game::saveStateJson` の対象外・`stateHash` にも影響しません。`reset()` で消去＆シード初期化。デモ `collector.json` に `motes_center`（青）・`motes_warm`（暖色）の 2 エミッターを追加（エンティティ数 25）。`watch --frames 90` のスクショで青い粒のクラスタと暖色の粒を確認済み。
-- **制限**: 粒は不透明なメッシュ（ダイヤ）で、ビルボード／加算合成／ソフトパーティクル／半透明テクスチャは未対応。パーティクル状態のセーブ／復元はしません。
+- **制限**: 粒は加算合成のソフトな円形ビルボード（テクスチャなし・年齢で縮小、フェードアウトはしない）。半透明テクスチャ／ソフトパーティクル／深度フェード／リボン／GPU パーティクルは未対応。パーティクル状態のセーブ／復元はしません。
 
 ### ステレオ定位（Sprint 12）
 
@@ -433,4 +433,5 @@ AIEngine/
 | **Sprint 12（随時）** | 音のステレオ定位：`audioListenerRight`＋`playEvent` のパン値、XAudio2 `SetOutputMatrix`（モノラル→ステレオの左右ゲイン）、play/watch/Studio の呼び出し更新 | コア完了（ビルド・playtest・validate・移植性ガード OK。OGG/HRTF・実機聴感テストは未対応） |
 | **Sprint 13（随時）** | 露出・カラーグレーディング：`render.exposure`/`saturation`/`contrast`、`grade()` を 露出→ACES→ガンマ→彩度→コントラスト に更新、Frame 定数に `gGrade`、validate 検査、デモ値設定 | コア完了（スクショで明るさ・彩度の変化を確認・ビルド/playtest/validate/移植性ガード OK） |
 | **Sprint 14（随時）** | Studio インスペクター拡張：エンティティの `normalTexture`/`ormTexture` パス・`metallic`/`roughness` スライダー、`emitter` パラメータ（rate/life/speed/size/rise/radius）編集、レンダー設定に露出/彩度/コントラスト・FXAA・ブルーム強度/しきい値スライダーを追加 | コア完了（ビルド/playtest/validate/移植性ガード OK・Studio 起動確認） |
-| **Sprint 15（随時）** | glTF マテリアルマップ：`normalTexture`（緑反転フラグを gColor.a で伝搬）と `metallicRoughnessTexture`（ORM として AO/roughness/metallic を適用）を読み込み、モデル描画で t3/t4 とフラグを設定 | コア完了（一時的な埋め込みテクスチャ glTF で読み込み・描画確認、playtest/validate/移植性ガード OK。スキニング・occlusion 単独テクスチャ・透過は次の候補） |
+| **Sprint 15（随時）** | glTF マテリアルマップ：`normalTexture`（緑反転フラグを gColor.a で伝搬）と `metallicRoughnessTexture`（ORM として AO/roughness/metallic を適用）を読み込み、モデル描画で t3/t4 とフラグを設定 | コア完了（一時的な埋め込みテクスチャ glTF で読み込み・描画確認、playtest/validate/移植性ガード OK） |
+| **Sprint 16（随時）** | 加算合成ビルボードパーティクル：`DrawItem::sprite`、`particlePso_`（加算ブレンド・深度テストのみ・MSAA 対応）、`ParticleVSMain`/`ParticlePSMain`、Frame 定数に `gCamRight`/`gCamUp`（192/192 float）、`buildDrawList` の粒を平面ビルボード化 | コア完了（`watch --frames 90` スクショで青色・暖色のソフトグローを確認・playtest/validate/移植性ガード OK。半透明テクスチャ/ソフトパーティクルは次の候補） |

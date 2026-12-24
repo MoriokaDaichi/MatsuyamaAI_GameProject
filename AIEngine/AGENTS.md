@@ -182,3 +182,11 @@ tools\studio.bat                    :: Studio を AIEngine/ から起動（build
 - `scene_gpu`: `ensureModel` で gm.textures ごとに `texOk` を記録し、`ModelPart` に `hasNormal`/`normalSrvIndex`/`hasOrm`/`ormSrvIndex` を追加。モデル描画時は b2 の z/w にフラグ、t3/t4 に対応 SRV をバインド（無ければフォールバック）。`gColor.a`（b2 の 4 float 目、従来未使用）を glTF 法線マップの緑反転フラグに使用し、シェーダで `if (gColor.a > 0.5) nt.y = -nt.y;`（glTF は OpenGL +Y 規約）。
 - 確認: robot.glb はマップ無しのため flags 0 の従来動作。一時的な data URI 埋め込み glTF（木箱ベースカラー＋法線＋ORM の四角形メッシュ）を temp に生成して `watch` で読み込み・描画を確認（木箱テクスチャのモデルが表示）。build / playtest ALL OK（hash 維持）/ validate --strict PASS / portability OK。
 - 未対応: テクスチャあり時の metallic/roughness 係数乗算（ORM がスカラーを上書き）、occlusionTexture の独立使用、スキニング、透過、KHR 拡張。
+
+## Sprint 16 メモ（加算合成ビルボードパーティクル）
+- `DrawItem::sprite`（game.h）を追加。`Game::buildDrawList` の粒は `mesh=Plane`・`sprite=true`・`scale=(s,s,s)`（`s=size*(0.55+0.45*(1-t))*2.6`）、pos=粒子位置、color/emissive は従来どおり。不透明パス（メインループ）とシャドウパスは `sprite` をスキップ。`buildDrawList` の粒以外のエンティティは stripe=false。
+- `FrameConstants` 末尾に `camRight[4]` / `camUp[4]` を追加（184→192 float、`kFrameCbFloats=192` にちょうど収まる）。record() で forward=normalize(target-eye)、right=normalize(cross(forward, worldUp))、up=cross(right,forward) を計算。HLSL `Frame` cbuffer に `float4 gCamRight; float4 gCamUp;`。
+- SceneGpu: `particlePso_` を追加（`pd` をコピーし VS=`ParticleVSMain`, PS=`ParticlePSMain`, Blend 加算 ONE/ONE, DepthEnable TRUE / DepthWrite ZERO / LESS_EQUAL, Cull NONE, SampleDesc.Count=msaaSamples_）。`shutdown()` で Reset。
+- record(): 不透明メッシュ描画の後、sprite が 1 つ以上あれば `particlePso_` に切替（メインのルートシグネチャ・srvHeap はそのまま）。各 sprite に b1 モデル行列、b2 color、b3 emissive、t0=白・t3/t4 フォールバックをセットし、Plane メッシュを DrawInstanced。その後に MSAA 解決→ポスト→HUD。
+- シェーダ: `ParticleVSMain` は `center=(gModel._m30,_m31,_m32)`、スケールは行 0/1 の長さ、`world = center + gCamRight*x*sx + gCamUp*z*sy`（Plane の pos.xz が ±0.5）。`ParticlePSMain` は `r=saturate(1-length(uv*2-1)); glow=r*r; col=(toLinear(saturate(gColor.rgb))*0.55 + toLinear(saturate(gEmissive.rgb))*kEmissiveGain*1.5)*glow;` を返す（アルファ 1、加算ブレンド）。影は落とさない。
+- 検証: build OK、playtest ALL OK（hash f3dd4c07d56f5920・628 フレーム）、validate --strict PASS、portability OK。`watch --bot greedy --frames 90` のスクショで青いソフトグロー群と暖色の粒を確認（Sprint 11 のダイヤ粒から置換）。未対応: 半透明テクスチャ/ソフトパーティクル/深度フェード/フェードアウト/GPU パーティクル。

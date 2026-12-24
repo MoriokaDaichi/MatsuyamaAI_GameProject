@@ -35,6 +35,7 @@ struct DrawItem {
   float roughness = 0.5f; // 0 = mirror, 1 = rough
   float yaw = 0.0f;
   bool grid = false;
+  bool sprite = false;  // additive camera-facing billboard particle (Sprint 16; uses emissive + color)
   std::string texture;        // optional PNG texture for procedural meshes
   std::string normalTexture;  // optional tangent-space normal map PNG (procedural meshes)
   std::string ormTexture;     // optional ORM PNG: R=AO, G=roughness, B=metallic

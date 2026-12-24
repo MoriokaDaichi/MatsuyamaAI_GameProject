@@ -762,17 +762,17 @@ void Game::buildDrawList(std::vector<DrawItem>& out) const {
     d.model = e.def.model;
     out.push_back(d);
   }
-  // Decorative particles (Sprint 11): small emissive diamond motes that shrink as they age.
+  // Additive billboard particles (Sprint 16): camera-facing quads rendered by ParticlePSMain in a blended pass.
   for (const Particle& p : particles_) {
     DrawItem d;
-    d.mesh = MeshKind::Diamond;
+    d.mesh = MeshKind::Plane;
+    d.sprite = true;
     d.pos = p.pos;
     const float t = clampf(p.life > 0.0f ? p.age / p.life : 1.0f, 0.0f, 1.0f);
-    const float s = p.size * (0.55f + 0.45f * (1.0f - t));
-    d.scale = Vec3(s * 0.85f, s * 1.3f, s * 0.85f);
+    const float s = p.size * (0.55f + 0.45f * (1.0f - t)) * 2.6f;
+    d.scale = Vec3(s, s, s);
     d.color = p.color;
     d.emissive = p.emissive;
-    d.yaw = p.phase + time * 1.7f;
     out.push_back(d);
   }
 }

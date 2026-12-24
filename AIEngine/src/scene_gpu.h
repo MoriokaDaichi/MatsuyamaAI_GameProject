@@ -131,6 +131,7 @@ private:
   Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> skyPso_;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> postPso_;
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> particlePso_;  // additive billboard particles (Sprint 16)
   Microsoft::WRL::ComPtr<ID3D12PipelineState> shadowPso_;
   MeshGPU meshes_[4];
 
