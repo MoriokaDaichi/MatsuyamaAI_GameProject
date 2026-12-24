@@ -224,6 +224,12 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - レンダー設定の「ローカルライト (render.lights)」で、ポイントライトの追加（最大 8 灯）と各ライトの削除ができます。各ライトは折りたたみヘッダに種類・位置・強度を表示し、展開すると **種類（point / spot）・位置・色・強度・範囲**、spot の場合は **照射方向・内側/外側コーン角度** を編集できます（内側 < 外側になるよう自動調整）。
 - 8 灯を超えた場合は赤い警告を表示（描画は先頭 8 灯、`validate` はエラー）。変更は既存の `changed` → `applySceneEdit` → 保存でシーン JSON の `render.lights` に反映されます。
 
+### 初期回転 yawDeg（Sprint 20）
+
+- エンティティの `transform` に `"yawDeg"`（度、既定 0）を追加。`Game::reset()` で `Entity::yaw = yawDeg * π/180` として初期化し、`motion.spin` がある場合はそこに加算されます。手続きメッシュ・glTF/GLB モデル・ライトの向きとは無関係に描画の Y 回転へ反映されます。
+- `solid` の箱コライダーは軸平行のままなので、`yawDeg` が 360 の倍数でない場合は `validate` が warning を出します（描画と衝突がずれるため）。`player` の `yawDeg` は無視され warning になります。
+- Studio インスペクターのトランスフォーム欄に「初期回転 (yawDeg)」スライダー（-180..180、AlwaysClamp）を追加。デモでは `robot` に `yawDeg: 24` を設定しています。
+
 ### エディタ GUI（`AIEngineStudio.exe`）
 
 ```bat
@@ -453,3 +459,4 @@ AIEngine/
 | **Sprint 17（随時）** | 半透明メッシュ：`opacity`、b2 を 12 float 化（`gExtra.x`）、`transparentPso_`（α ブレンド・深度書き込みなし・MSAA 対応）、奥から手前のソート、影スキップ、validate/Studio スライダー、デモ `glass_cube` | コア完了（`watch` スクショでガラス調の立方体を確認・playtest ALL OK・validate --strict PASS） |
 | **Sprint 18（随時）** | 太陽色・強度：`render.sunColor` / `sunIntensity`、Frame 定数に `gSunColor`（256 float スロット）、`PSMain` の太陽放射へ反映、parse/save/validate、Studio スライダー、デモ値設定 | コア完了（`watch` スクショ確認・playtest ALL OK・validate --strict PASS・負例 sunIntensity=25 で exit 1） |
 | **Sprint 19（随時）** | Studio ライト編集：`render.lights` の追加（最大 8 灯）・削除、種類 point/spot、位置・色・強度・範囲・照射方向・コーン角度の編集 UI、8 灯超過の警告 | コア完了（ビルド/playtest/validate/移植性ガード OK） |
+| **Sprint 20（随時）** | 初期回転 `yawDeg`：`EntityDef::yawDeg` → `Entity::yaw` 初期化、`transform.yawDeg` の parse/save、validate の solid/player 警告、Studio トランスフォーム欄スライダー、デモ `robot` に 24° | コア完了（ビルド/playtest/validate --strict PASS/移植性ガード OK・`watch` スクショ確認） |

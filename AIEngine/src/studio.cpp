@@ -1340,6 +1340,7 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
     if (ImGui::CollapsingHeader("トランスフォーム", ImGuiTreeNodeFlags_DefaultOpen)) {
       changed |= dragFloat3("位置", e.pos, 0.05f, -200.0f, 200.0f);
       changed |= dragFloat3("スケール", e.scale, 0.01f, 0.001f, 200.0f);
+      changed |= ImGui::SliderFloat("初期回転 (yawDeg)", &e.yawDeg, -180.0f, 180.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
     }
     if (ImGui::CollapsingHeader("マテリアル", ImGuiTreeNodeFlags_DefaultOpen)) {
       changed |= colorEdit3("ベースカラー", e.color);

@@ -213,6 +213,7 @@ void saveScene(const SceneDef& s, const std::string& path) {
     Json t = Json::makeObject();
     t.set("pos", vec3Json(e.pos));
     t.set("scale", vec3Json(e.scale));
+    if (e.yawDeg != 0.0f) t.set("yawDeg", num(e.yawDeg));
     ej.set("transform", t);
     ej.set("color", vec3Json(e.color));
     ej.set("emissive", vec3Json(e.emissive));
@@ -662,6 +663,7 @@ SceneDef loadScene(const std::string& path) {
       if (!t.isObject()) throw std::runtime_error("scene: entity '" + e.id + "' transform must be an object");
       e.pos = readVec3(t, "pos", e.pos);
       e.scale = readVec3(t, "scale", e.scale);
+      e.yawDeg = readNum(t, "yawDeg", e.yawDeg);
     }
     e.color = readVec3(ej, "color", e.color);
     e.emissive = readVec3(ej, "emissive", e.emissive);

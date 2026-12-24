@@ -229,7 +229,7 @@
     {
       "id": "robot", "mesh": "cube",
       "model": "assets/models/robot.glb",
-      "transform": { "pos": [-7.6, 0.0, 0.5], "scale": [1.6, 1.6, 1.6] },
+      "transform": { "pos": [-7.6, 0.0, 0.5], "scale": [1.6, 1.6, 1.6], "yawDeg": 24.0 },
       "color": [1.0, 1.0, 1.0], "emissive": [0.0, 0.0, 0.0],
       "trigger": { "radius": 2.5 }
     },

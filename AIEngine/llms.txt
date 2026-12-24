@@ -92,7 +92,7 @@ entities (array, required): each object:
   normalTexture (string, optional): tangent-space normal map PNG for procedural meshes (DirectX green=+V convention)
   ormTexture (string, optional): ORM PNG for procedural meshes (R=AO, G=roughness, B=metallic; overrides scalar metallic/roughness when present)
   model (string, optional): static glTF/GLB path (e.g. "assets/models/robot.glb"); replaces the procedural mesh; entity color multiplies baseColor, entity emissive adds glow
-  transform { pos [x,y,z] (player spawn = entity pos, y should equal player.radius), scale [sx,sy,sz] }
+  transform { pos [x,y,z] (player spawn = entity pos, y should equal player.radius), scale [sx,sy,sz], yawDeg (optional initial Y rotation in degrees, default 0; solid colliders stay axis-aligned -> validate warning) }
   color [r,g,b], emissive [r,g,b], metallic (0..1, default 0), roughness (0..1, default 0.5), opacity (0..1, default 1), grid (bool: floor grid shader)
   -- opacity < 1 on procedural meshes uses the alpha-blended transparent pass (back-to-front, no depth write, no shadow); ignored for glTF models
   -- metallic/roughness apply to procedural meshes; glTF/GLB models use material metallicFactor/roughnessFactor
@@ -101,7 +101,7 @@ entities (array, required): each object:
   collectible { radius (1.1) }                                                    -- pickup when XZ distance to player <= radius
   emitter (object, optional): { rate (8), life (1.6), speed (0.7), size (0.11), rise (0.4), radius (0.3) } -- deterministic decorative diamond-mesh particles inheriting entity color/emissive; inactive entities do not emit
   motion { bobAmp (0), bobFreq (0), spin (0, rad/s around Y) }                    -- decorative
-Saved scenes: keys in this order id, mesh, [texture], [normalTexture], [ormTexture], [model], transform(pos,scale), color, emissive, [metallic != 0], [roughness != 0.5], [opacity != 1], [grid], [body(radius,velocity,restitution,gravity)], [collectible(radius)], [trigger(radius)], [active:false], [emitter(rate,life,speed,size,rise,radius)], [motion(bobAmp,bobFreq,spin)]; render.lights saved only when non-empty; render.exposure/saturation/contrast and fxaa/bloom/bloomThreshold saved only when non-default (!=1 / false / !=0.55 / !=0.65); sunColor/sunIntensity saved only when non-default ([1,0.93,0.80] / !=3.0); floats "%.6g" via saveScene(); UTF-8 (BOM tolerated on read).
+Saved scenes: keys in this order id, mesh, [texture], [normalTexture], [ormTexture], [model], transform(pos,scale,[yawDeg != 0]), color, emissive, [metallic != 0], [roughness != 0.5], [opacity != 1], [grid], [body(radius,velocity,restitution,gravity)], [collectible(radius)], [trigger(radius)], [active:false], [emitter(rate,life,speed,size,rise,radius)], [motion(bobAmp,bobFreq,spin)]; render.lights saved only when non-empty; render.exposure/saturation/contrast and fxaa/bloom/bloomThreshold saved only when non-default (!=1 / false / !=0.55 / !=0.65); sunColor/sunIntensity saved only when non-default ([1,0.93,0.80] / !=3.0); floats "%.6g" via saveScene(); UTF-8 (BOM tolerated on read).
 Game rules (demo "Collector Playground"): collect every collectible; 9 orbs; player clamped to |x|,|z| <= arenaHalf - player.radius.
 Coordinates: +X right on screen, -Z away from camera, +Z toward camera. Y up. Camera follows player from (+Z, +Y).
 Scene file: scenes/collector.json
@@ -271,3 +271,7 @@ vecmath.h       Vec3 {x,y,z}, vlen, vlenXZ, clampf
 ## Sprint 19 (Studio local-light editor)
 - studio.cpp render settings adds "ローカルライト (render.lights)" section: add point light button (up to kMaxSceneLights=8), per-light collapsible with type combo point/spot, pos/color/intensity/range, spot dir/innerConeDeg/outerConeDeg sliders (AlwaysClamp; the other cone is adjusted to keep 0<=inner<outer<=89, zero dir is ignored), delete button (erase+break), red warning when >8 lights. All edits go through changed -> applySceneEdit -> JSON save. No schema change.
 - Verified: build OK, playtest ALL OK, validate --strict PASS, portability OK, Studio launches without crash.
+
+## Sprint 20 (Initial yawDeg rotation)
+- EntityDef::yawDeg (degrees, default 0) parsed/saved under transform.yawDeg (non-zero only); Game::reset sets Entity::yaw = degToRad(yawDeg); spin adds on top; player yaw still driven by movement. Studio transform section adds yawDeg slider (-180..180 AlwaysClamp). validate warns when a solid box collider is rotated (axis-aligned collider) and when player yawDeg != 0. Demo robot yawDeg 24 (non-solid model).
+- Verified: build OK, playtest ALL OK (hash f3dd4c07d56f5920, 628 frames), validate --strict PASS, portability OK, watch --frames 12 screenshot checked (robot rotated 24 deg).

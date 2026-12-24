@@ -52,7 +52,7 @@ void Game::reset() {
     e.def = d;
     e.pos = d.pos;
     e.vel = d.velocity;
-    e.yaw = 0.0f;
+    e.yaw = d.yawDeg * kDegToRad;
     e.phase = 0.0f;
     e.active = d.active;
     e.collected = false;
