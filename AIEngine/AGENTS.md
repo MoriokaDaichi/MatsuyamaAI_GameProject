@@ -4,7 +4,7 @@
 3 人のチームメンバーがそれぞれの AI（DeepSeek Flash など）で作業する。作業前にこのファイルと `llms.txt` を読むこと。
 
 ## プロジェクトの北極星
-- **Windows ネイティブ（.exe） / C++20 / Direct3D 12**。外部依存は **vendoring 済みの Dear ImGui（`third_party/imgui/`、MIT）と cgltf（`third_party/cgltf/`、MIT）のみ**（cgltf は Sprint 1 で glTF/GLB 読み込み用にチーム承認済み）。新規の外部ライブラリ導入は必ず提案・合意してから（勝手に増やさない）。
+- **Windows ネイティブ（.exe） / C++20 / Direct3D 12**。外部依存は **vendoring 済みの Dear ImGui（`third_party/imgui/`、MIT）、cgltf（`third_party/cgltf/`、MIT）、Jolt Physics 5.7.0（`third_party/JoltPhysics/`、MIT）のみ**（cgltf は Sprint 1、Jolt Physics は Sprint 2 でチーム承認済み）。新規の外部ライブラリ導入は必ず提案・合意してから（勝手に増やさない）。
 - **テキストが正本（Source of Truth）**。シーン・設定・レポート・ログ・AI への依頼メモはすべて JSON。GUI は独自のバイナリ形式を持たず、同じ JSON を読み書きするビューに過ぎない。
 - **AI の操作面は CLI / JSON / ファイル、人間の操作面は AIEngine Studio（`AIEngineStudio.exe`）**。互いの変更はライブリロードで反映し合う。
 - **AI が自分で実装し、起動し、スクリーンショットを見て、自動プレイテストで合否を判定できる** 状態を常に保つ。
@@ -35,7 +35,7 @@ tools\studio.bat                    :: Studio を AIEngine/ から起動（build
 - 終了コード: `sim`/`watch` は合格 0、不合格 1、引数エラー 2。
 
 ## ソース構成（Sprint 0 以降）
-- `aie_core` 静的ライブラリ: `json`, `scene`, `game`, `bot`, `platform_win32`, `png`, `gltf_loader`, `scene_gpu`, `renderer`
+- `aie_core` 静的ライブラリ: `json`, `scene`, `validate`, `image_diff`, `crashlog`, `gif`, `steam_bridge`, `mcp_server`, `game`, `input`, `bot`, `platform_win32`, `png`, `gltf_loader`, `physics`, `localization`, `settings`, `savegame`, `audio`, `font_atlas`, `hud_gpu`, `gpu_device`, `scene_gpu`, `renderer`
 - `imgui` 静的ライブラリ: `third_party/imgui/` の必要ファイルのみ（Win32 + DX12 バックエンド）。`/w` で警告抑止
 - `AIEngine.exe`: `src/main.cpp` のみ（ランタイム CLI）
 - `AIEngineStudio.exe`: `src/studio.cpp` のみ（GUI、`WIN32_EXECUTABLE` + `/ENTRY:mainCRTStartup`）
@@ -214,3 +214,10 @@ tools\studio.bat                    :: Studio を AIEngine/ から起動（build
 - `validate.cpp`: solid かつ `fabs(yawDeg) % 360 > 0.01` のとき「軸平行コライダーのため描画と衝突がずれる」warning、player で yawDeg != 0 のとき「無視される」warning。
 - `studio.cpp` トランスフォーム欄に `SliderFloat("初期回転 (yawDeg)", -180..180, AlwaysClamp)`。デモは `robot` に `yawDeg: 24.0`（solid でないモデルのため warning なし）。crates は solid なので yaw を付けず。
 - 検証: build OK、playtest ALL OK（hash f3dd4c07d56f5920・628 フレーム）、validate --strict PASS、portability OK、`watch --frames 12` スクショ確認（ロボットが 24° 回転）。
+
+## Sprint 21a メモ（GPUデバイス共通化・--gpu-debug・--warp）
+- `src/gpu_device.h/.cpp` を追加し、ランタイム（`Renderer::init`）と Studio（`Dx12Host::init`）で D3D12 デバイス生成を共通化。`IDXGIFactory6::EnumAdapterByGpuPreference(..., DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, ...)` で高性能GPUを優先し、使えない場合は従来の列挙へフォールバック。`--warp` で `IDXGIFactory4::EnumWarpAdapter` の WARP を使う。選んだGPU名は `[gpu] <name>`（Studio はコンソールログの `GPU: <name>`）に出る。
+- `--gpu-debug` は `D3D12GetDebugInterface` → `EnableDebugLayer()` を `D3D12CreateDevice` より前に実行し、`ID3D12InfoQueue` の ERROR/CORRUPTION を `drainGpuErrors()` で読み出して標準エラー（Studio はコンソール + 標準エラー）へ出す。ランタイムは毎フレーム、起動時・終了時にも読み出して空にする。1件でもあれば終了コード1。使えない場合は Graphics Tools の案内を出して停止する。エラーの抑制・フィルタはしない。
+- 終了メッセージを区別: GPUエラー時は `[gpu-error] GPUエラーが N 件検出されたため終了します…`、プレイテスト不合格時は `[playtest] 不合格により終了します…`。`--gpu-debug` / `--warp` は `play` / `watch` / Studio のみ（`sim` などでは終了コード2）。
+- `--gpu-debug` で見つかった既存エラー（別コミットで修正）: ID 527（`Renderer::render` が `offscreen_` を COPY_SOURCE のままにし、`SceneGpu::record` が追跡する PIXEL_SHADER_RESOURCE と食い違っていた → コピー後に遷移し戻す）、ID 921（Studio が `Present` より前にフェンスを Signal しており、終了時の swapchain 解放でバックバッファが GPU 操作中と判定されデバッグレイヤー有効時にクラッシュ → `Present` 後に Signal する）。
+- 検証: `--gpu-debug` 付きの play / watch（628フレーム PASS・hash f3dd4c07d56f5920）/ Studio でエラー0件・終了コード0（watch の短時間実行はプレイテスト不合格で終了コード1・メッセージで区別）。`--warp` で Microsoft Basic Render Driver 選択を確認。通常の watch スクショは変更前と image-diff 0。詳細は `docs/ENGINE_UPGRADE_PLAN.md` の Sprint 21a/21b を参照（21b は未実装）。

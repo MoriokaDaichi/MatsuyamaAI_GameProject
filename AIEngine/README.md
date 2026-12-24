@@ -96,8 +96,8 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 
 | コマンド | 説明 |
 |---|---|
-| `AIEngine.exe [play] [--scene <file>] [--lang <ja\|en>] [--load-save <file>]` | 手動プレイ。タイトル画面 → Space/Enter でスタート。WASD/矢印: 移動、Space: ジャンプ、Q/E: カメラ回転、P: ポーズ、R: リセット、F5: セーブ、F9: ロード、F3: デバッグ表示、Esc: 終了。`--overlay` / `--gif <file> [--gif-fps <n>]` 対応。ゲームパッド対応（左スティック / 右スティック / A / Start） |
-| `AIEngine.exe watch [options]` | 可視オートプレイ（60Hz 実時間）。`--bot`, `--frames`, `--shots <dir>`, `--shot-every <n>`, `--report`, `--log`, `--log-every`, `--input`, `--record-input`, `--lang`, `--load-save`, `--save-state`, `--overlay`, `--gif <file>`, `--gif-fps <n>` |
+| `AIEngine.exe [play] [--scene <file>] [--lang <ja\|en>] [--load-save <file>]` | 手動プレイ。タイトル画面 → Space/Enter でスタート。WASD/矢印: 移動、Space: ジャンプ、Q/E: カメラ回転、P: ポーズ、R: リセット、F5: セーブ、F9: ロード、F3: デバッグ表示、Esc: 終了。`--overlay` / `--gif <file> [--gif-fps <n>]` / `--gpu-debug` / `--warp` 対応。ゲームパッド対応（左スティック / 右スティック / A / Start） |
+| `AIEngine.exe watch [options]` | 可視オートプレイ（60Hz 実時間）。`--bot`, `--frames`, `--shots <dir>`, `--shot-every <n>`, `--report`, `--log`, `--log-every`, `--input`, `--record-input`, `--lang`, `--load-save`, `--save-state`, `--overlay`, `--gif <file>`, `--gif-fps <n>`, `--gpu-debug`, `--warp` |
 | `AIEngine.exe sim [options]` | ヘッドレス自動テスト（最速・決定論的）。`--shots` 以外は watch と同じ。合格で終了コード 0、不合格で 1 |
 | `AIEngine.exe validate [--scene <file>] [--strict] [--report <file>]` | シーン検証。エラー 0 で終了コード 0（`--strict` は警告も不合格）。`--scene` はカレント相対のソースを優先 |
 | `AIEngine.exe image-diff <a.png> <b.png> [--threshold <mean>] [--report <file>] [--diff <out.png>]` | 2 画像のピクセル差分（平均絶対差・RMSE・変更率・変更 bbox）。閾値は meanAbsDiff（既定 2.5 / 0..255） |
@@ -113,6 +113,9 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - `--lang <ja|en>` … HUD 文言の言語を上書き（既定は `settings.json` の `language`、無ければ `ja`）
 - `--load-save <file>` … セーブファイル（例: `saves/slot1.json`）の状態から再開して実行（`play` / `watch` / `sim`）
 - `--save-state <file>` … 実行終了時のシミュレーション状態をセーブファイルとして書き出し（`watch` / `sim`）。再開テストや AI の途中検証に使う
+- `--gpu-debug` … D3D12 デバッグレイヤーを有効化（`play` / `watch` / Studio）。`ID3D12InfoQueue` の ERROR/CORRUPTION を毎フレーム読み出して標準エラーへ出し、1 件でもあれば終了コード 1（`[gpu-error] GPUエラーが N 件検出されたため終了します…`）。起動時・終了時のエラーも読む。Windows の「グラフィックス ツール」が必要で、無い場合は案内を出して停止する
+- `--warp` … WARP（ソフトウェア GPU）を使う（`play` / `watch` / Studio）
+- GPU は `IDXGIFactory6::EnumAdapterByGpuPreference` で高性能 GPU を優先して選び、起動時に `[gpu] <GPU名>  debugLayer=on|off` を表示する（使えない環境では従来の列挙へフォールバック）
 
 ### 物理・カメラ・トリガー・入力リプレイ（Sprint 2）
 
@@ -235,10 +238,12 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 ```bat
 tools\studio.bat
 :: または
-build\bin\AIEngineStudio.exe [--scene <file>]
+build\bin\AIEngineStudio.exe [--scene <file>] [--gpu-debug] [--warp]
 ```
 
 `tools\studio.bat` は `AIEngine/` に移動してから起動するので、`scenes/` `shaders/` `shots/` `reports/` が `AIEngine/` 内のものを直接使う。exe を直接起動した場合はカレント → exe 隣の順に解決する。
+
+`--gpu-debug` はランタイムと同じく D3D12 デバッグレイヤーを有効にし、ERROR/CORRUPTION をコンソールと標準エラーへ出す（1 件でもあれば終了コード 1）。`--warp` で WARP を使う。起動ログに `GPU: <GPU名>  debugLayer=on|off` を出す。
 
 #### レイアウト（UE / Unity のエディタを参考）
 
