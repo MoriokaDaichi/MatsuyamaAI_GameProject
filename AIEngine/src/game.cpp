@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 
 namespace {
@@ -39,6 +40,7 @@ void Game::reset() {
   triggerEvents.clear();
   contactEvents.clear();
   soundEvents.clear();
+  flowFired_.assign(scene.flowEvents.size(), false);
 
   int orbCounter = 0;
   for (int i = 0; i < (int)scene.entities.size(); ++i) {
@@ -49,7 +51,8 @@ void Game::reset() {
     e.vel = d.velocity;
     e.yaw = 0.0f;
     e.phase = 0.0f;
-    e.active = true;
+    e.active = d.active;
+    e.collected = false;
     e.triggerInside = false;
     // The player is never a collectible: if it were, it would pick itself up at frame 1 (distance 0) and vanish.
     if (d.collectible && i != playerIndex) {
@@ -80,6 +83,7 @@ void Game::reset() {
     } else if (d.solid) {
       // Static box collider for cube-mesh entities (half extents = scale * 0.5).
       entityBody_[i] = physics_.addStaticBox(d.pos, Vec3(d.scale.x * 0.5f, d.scale.y * 0.5f, d.scale.z * 0.5f), userData);
+      syncSolidCollider(i);
     }
   }
   playerCharacter_ = physics_.addCharacter(entities[playerIndex].pos, playerRadius);
@@ -221,6 +225,8 @@ void Game::step(const InputState& inRaw, float dt) {
       const float ddz = e.pos.z - p.pos.z;
       if (ddx * ddx + ddz * ddz <= e.def.collectRadius * e.def.collectRadius) {
         e.active = false;
+        e.collected = true;
+        syncSolidCollider(i);
         collected++;
         events.push_back(CollectEvent{e.def.id, frame, time});
         soundEvents.push_back(SoundEvent{"collect", e.pos, 1.0f});
@@ -230,9 +236,10 @@ void Game::step(const InputState& inRaw, float dt) {
   }
 
   // --- Trigger volumes: emit enter / exit events when the player crosses the sphere boundary.
+  const size_t triggersBefore = triggerEvents.size();
   for (int i = 0; i < (int)entities.size(); ++i) {
     Entity& e = entities[i];
-    if (!e.def.trigger || i == playerIndex) continue;
+    if (!e.def.trigger || i == playerIndex || !e.active) continue;
     const float dx = p.pos.x - e.pos.x;
     const float dy = p.pos.y - e.pos.y;
     const float dz = p.pos.z - e.pos.z;
@@ -252,7 +259,99 @@ void Game::step(const InputState& inRaw, float dt) {
     framesSinceClear++;
   }
 
+  // --- Declarative flow events (timers, collected thresholds, triggers, clear): activate/deactivate/spawn entities.
+  updateFlowEvents(triggersBefore);
+
   updateCamera(in, dt);
+}
+
+int Game::findEntityIndex(const std::string& id) const {
+  for (int i = 0; i < static_cast<int>(entities.size()); ++i) {
+    if (entities[static_cast<size_t>(i)].def.id == id) return i;
+  }
+  return -1;
+}
+
+void Game::syncSolidCollider(int index) {
+  const Entity& e = entities[static_cast<size_t>(index)];
+  if (index == playerIndex || !e.def.solid || e.def.dynamic) return;
+  physics_.bodySetEnabled(entityBody_[static_cast<size_t>(index)], e.active);
+}
+
+void Game::updateFlowEvents(size_t triggersBefore) {
+  for (size_t i = 0; i < scene.flowEvents.size(); ++i) {
+    const FlowEventDef& ev = scene.flowEvents[i];
+    const std::string& w = ev.when;
+    bool fire = false;
+    if (w == "cleared") {
+      if (!flowFired_[i] && cleared) {
+        fire = true;
+        flowFired_[i] = true;
+      }
+    } else if (w.rfind("time:", 0) == 0) {
+      const double t = std::strtod(w.c_str() + 5, nullptr);
+      if (!flowFired_[i] && static_cast<double>(time) >= t) {
+        fire = true;
+        flowFired_[i] = true;
+      }
+    } else if (w.rfind("frame:", 0) == 0) {
+      const int f = std::atoi(w.c_str() + 6);
+      if (!flowFired_[i] && frame >= f) {
+        fire = true;
+        flowFired_[i] = true;
+      }
+    } else if (w.rfind("collected:", 0) == 0) {
+      const int n = std::atoi(w.c_str() + 10);
+      if (!flowFired_[i] && collected >= n) {
+        fire = true;
+        flowFired_[i] = true;
+      }
+    } else if (w.rfind("trigger:", 0) == 0) {
+      const size_t colon = w.rfind(':');
+      if (colon == std::string::npos || colon <= 8) continue;
+      const std::string id = w.substr(8, colon - 8);
+      const std::string phase = w.substr(colon + 1);
+      for (size_t k = triggersBefore; k < triggerEvents.size(); ++k) {
+        if (triggerEvents[k].entityId == id && triggerEvents[k].phase == phase) {
+          fire = true;
+          break;
+        }
+      }
+    }
+    if (!fire) continue;
+    const int idx = findEntityIndex(ev.target);
+    if (idx < 0) continue;
+    Entity& e = entities[static_cast<size_t>(idx)];
+    if (ev.action == "activate" || ev.action == "spawn") {
+      // A collected pickup never comes back: picking it up twice would count twice toward the clear condition.
+      if (e.active || e.collected) continue;
+      e.active = true;
+      e.triggerInside = false;
+      if (ev.hasPos) {
+        e.pos = ev.pos;
+        if (idx == playerIndex) {
+          playerVel = Vec3(0.0f, 0.0f, 0.0f);
+          physics_.characterSetPosition(playerCharacter_, e.pos);
+        } else {
+          const int body = entityBody_[static_cast<size_t>(idx)];
+          if (body >= 0) {
+            if (e.def.dynamic) {
+              e.vel = e.def.velocity;
+              physics_.bodySetPosition(body, e.pos, e.vel);
+            } else if (e.def.solid) {
+              physics_.bodySetTransform(body, e.pos);
+            }
+          }
+        }
+      }
+      syncSolidCollider(idx);
+    } else if (ev.action == "deactivate") {
+      if (idx == playerIndex) continue;  // the player cannot be hidden/deactivated
+      e.active = false;
+      e.triggerInside = false;
+      syncSolidCollider(idx);
+    }
+  }
 }
 
 Json Game::saveStateJson() const {
@@ -284,22 +383,43 @@ Json Game::saveStateJson() const {
   Json orbs = Json::makeArray();
   Json trigs = Json::makeArray();
   Json bodies = Json::makeArray();
+  Json moved = Json::makeArray();
+  Json activeOverrides = Json::makeArray();
   for (int i = 0; i < (int)entities.size(); ++i) {
     if (i == playerIndex) continue;
     const Entity& e = entities[i];
-    if (e.def.collectible && !e.active) orbs.push(Json::makeString(e.def.id));
+    if (e.def.collectible && e.collected) orbs.push(Json::makeString(e.def.id));
     if (e.def.trigger && e.triggerInside) trigs.push(Json::makeString(e.def.id));
+    if (e.active != e.def.active) {
+      Json ao = Json::makeObject();
+      ao.set("id", Json::makeString(e.def.id));
+      ao.set("active", Json::makeBool(e.active));
+      activeOverrides.push(ao);
+    }
     if (e.def.dynamic) {
       Json b = Json::makeObject();
       b.set("id", Json::makeString(e.def.id));
       b.set("pos", vec3Json(e.pos));
       b.set("vel", vec3Json(e.vel));
       bodies.push(b);
+    } else if (e.pos.x != e.def.pos.x || e.pos.y != e.def.pos.y || e.pos.z != e.def.pos.z) {
+      // Static / collectible entities moved at runtime by flow "spawn ... at" (bob orbs also differ in y).
+      Json m = Json::makeObject();
+      m.set("id", Json::makeString(e.def.id));
+      m.set("pos", vec3Json(e.pos));
+      moved.push(m);
     }
   }
+  Json fired = Json::makeArray();
+  for (size_t k = 0; k < flowFired_.size(); ++k) {
+    if (flowFired_[k]) fired.push(Json::makeNumber(static_cast<double>(k)));
+  }
   j.set("collectedOrbs", orbs);
+  j.set("activeOverrides", activeOverrides);
   j.set("activeTriggers", trigs);
   j.set("bodies", bodies);
+  j.set("movedEntities", moved);
+  j.set("flowFired", fired);
   return j;
 }
 
@@ -338,6 +458,21 @@ bool Game::loadStateJson(const Json& j, std::string* errOut) {
       bodies.push_back(bs);
     }
   }
+  struct MoveSave {
+    std::string id;
+    Vec3 pos;
+  };
+  std::vector<MoveSave> movedEntities;
+  if (j.has("movedEntities")) {
+    if (!j.at("movedEntities").isArray()) return fail("state.movedEntities must be an array");
+    for (const Json& mj : j.at("movedEntities").arrayValue) {
+      if (!mj.isObject()) return fail("state.movedEntities entries must be objects");
+      MoveSave ms;
+      ms.id = mj.has("id") ? mj.at("id").string("") : "";
+      if (ms.id.empty() || !readV3(mj, "pos", ms.pos)) return fail("state.movedEntities entry invalid");
+      movedEntities.push_back(ms);
+    }
+  }
   std::vector<std::string> inactiveOrbs;
   if (j.has("collectedOrbs")) {
     if (!j.at("collectedOrbs").isArray()) return fail("state.collectedOrbs must be an array");
@@ -350,6 +485,15 @@ bool Game::loadStateJson(const Json& j, std::string* errOut) {
     if (!j.at("activeTriggers").isArray()) return fail("state.activeTriggers must be an array");
     for (const Json& idj : j.at("activeTriggers").arrayValue) {
       if (idj.isString()) activeTriggers.push_back(idj.string(""));
+    }
+  }
+  std::vector<std::pair<std::string, bool>> activeOverrides;
+  if (j.has("activeOverrides")) {
+    if (!j.at("activeOverrides").isArray()) return fail("state.activeOverrides must be an array");
+    for (const Json& ao : j.at("activeOverrides").arrayValue) {
+      if (!ao.isObject() || !ao.has("id") || !ao.at("id").isString() || !ao.has("active") || !ao.at("active").isBool())
+        return fail("state.activeOverrides entry invalid");
+      activeOverrides.emplace_back(ao.at("id").string(""), ao.at("active").boolean(false));
     }
   }
 
@@ -367,25 +511,36 @@ bool Game::loadStateJson(const Json& j, std::string* errOut) {
   camPitchRad_ = pj.has("camPitch") ? pj.at("camPitch").f(0.0f) : clampf(scene.camera.pitchDeg * kDegToRad, -1.3f, 1.3f);
   physics_.characterSetPosition(playerCharacter_, p.pos);
 
+  // Active state overrides (flow-spawned initially-inactive entities, deactivated objects, collected orbs).
+  for (const auto& ov : activeOverrides) {
+    for (int i = 0; i < (int)entities.size(); ++i) {
+      if (i == playerIndex || entities[i].def.id != ov.first) continue;
+      entities[i].active = ov.second;
+      break;
+    }
+  }
+  // Collected collectibles (explicit flag: an initially-inactive pickup that was never spawned is not collected).
   collected = 0;
+  for (const std::string& id : inactiveOrbs) {
+    for (int i = 0; i < (int)entities.size(); ++i) {
+      Entity& e = entities[i];
+      if (i == playerIndex || !e.def.collectible || e.def.id != id) continue;
+      if (!e.collected) {
+        e.collected = true;
+        collected++;
+      }
+      e.active = false;
+      break;
+    }
+  }
+  for (int i = 0; i < static_cast<int>(entities.size()); ++i) syncSolidCollider(i);
   for (int i = 0; i < (int)entities.size(); ++i) {
     Entity& e = entities[i];
-    if (i == playerIndex) continue;
-    if (e.def.collectible) {
-      for (const std::string& id : inactiveOrbs) {
-        if (e.def.id == id) {
-          e.active = false;
-          break;
-        }
-      }
-      if (!e.active) collected++;
-    }
-    if (e.def.trigger) {
-      for (const std::string& id : activeTriggers) {
-        if (e.def.id == id) {
-          e.triggerInside = true;
-          break;
-        }
+    if (i == playerIndex || !e.def.trigger) continue;
+    for (const std::string& id : activeTriggers) {
+      if (e.def.id == id) {
+        e.triggerInside = true;
+        break;
       }
     }
   }
@@ -397,6 +552,14 @@ bool Game::loadStateJson(const Json& j, std::string* errOut) {
       if (entityBody_[i] >= 0) physics_.bodySetPosition(entityBody_[i], bs.pos, bs.vel);
     }
   }
+  for (const MoveSave& ms : movedEntities) {
+    for (int i = 0; i < (int)entities.size(); ++i) {
+      if (i == playerIndex || entities[i].def.dynamic || entities[i].def.id != ms.id) continue;
+      entities[i].pos = ms.pos;
+      if (entities[i].def.solid && entityBody_[i] >= 0) physics_.bodySetTransform(entityBody_[i], ms.pos);
+      break;
+    }
+  }
   cleared = j.has("cleared") ? j.at("cleared").boolean(false) : (totalOrbs > 0 && collected >= totalOrbs);
   framesSinceClear = cleared ? std::max(0, j.has("framesSinceClear") ? j.at("framesSinceClear").i(0) : 0) : 0;
   shakeTime_ = 0.0f;
@@ -404,6 +567,12 @@ bool Game::loadStateJson(const Json& j, std::string* errOut) {
   triggerEvents.clear();
   contactEvents.clear();
   soundEvents.clear();
+  if (j.has("flowFired") && j.at("flowFired").isArray()) {
+    for (const Json& idx : j.at("flowFired").arrayValue) {
+      const int k = idx.i(-1);
+      if (k >= 0 && k < static_cast<int>(flowFired_.size())) flowFired_[static_cast<size_t>(k)] = true;
+    }
+  }
   updateCamera(InputState{}, 0.0f);
   return true;
 }
