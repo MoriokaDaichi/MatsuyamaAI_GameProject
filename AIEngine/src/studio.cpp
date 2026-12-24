@@ -246,6 +246,9 @@ struct Dx12Host {
   int width = 0;
   int height = 0;
 
+  Dx12Host() = default;
+  ~Dx12Host() { shutdown(); }
+
   void waitValue(UINT64 v) {
     if (!fence || v == 0) return;
     if (fence->GetCompletedValue() < v) {
@@ -368,6 +371,8 @@ struct Dx12Host {
     srvHeap.Reset();
     swap.Reset();
     queue.Reset();
+    // Resource releases above can emit debug-layer messages; drain them before dropping the info queue.
+    pollGpuErrors();
     infoQueue.Reset();
     device.Reset();
   }
@@ -2732,6 +2737,7 @@ int main(int argc, char** argv) {
   gpuOptions.debugLayer = gpuDebug;
   gpuOptions.warp = warp;
   if (!dx.init(hwnd, clientW, clientH, gpuOptions, err)) {
+    dx.pollGpuErrors();
     fatalBox("Direct3D 12 の初期化に失敗しました: " + err);
     return 1;
   }
@@ -2854,6 +2860,7 @@ int main(int argc, char** argv) {
   try {
     sceneGpu.init(dx.device.Get(), dx.queue.Get(), 1280, 720, studioResolve("shaders/basic.hlsl"), &vpSrvCpu);
   } catch (const std::exception& e) {
+    dx.pollGpuErrors();
     fatalBox(std::string("シーン描画の初期化に失敗しました: ") + e.what());
     return 1;
   }

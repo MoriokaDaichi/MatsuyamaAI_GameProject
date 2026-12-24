@@ -181,6 +181,8 @@ void Renderer::shutdown() {
   fence_.Reset();
   swap_.Reset();
   queue_.Reset();
+  // Resource releases above can emit debug-layer messages; drain them before dropping the info queue.
+  pollGpuErrors();
   infoQueue_.Reset();
   device_.Reset();
   factory_.Reset();
