@@ -407,11 +407,16 @@ void SceneGpu::shutdown() {
   modelIndex_.clear();
   pso_.Reset();
   skyPso_.Reset();
+  postPso_.Reset();
   shadowPso_.Reset();
   rootSig_.Reset();
+  postRootSig_.Reset();
   shadowMap_.Reset();
   depth_.Reset();
+  sceneColorMsaa_.Reset();
+  sceneColor_.Reset();
   offscreen_.Reset();
+  postSrvHeap_.Reset();
   srvHeap_.Reset();
   dsvHeap_.Reset();
   rtvHeap_.Reset();
@@ -785,16 +790,44 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
     }
   }
 
-  // ----- 3D scene target (Sprint 9): post pass samples this and writes the final offscreen target.
+  // ----- 3D scene target (Sprint 9/10): render into 4x MSAA sceneColorMsaa_ when supported, resolve to sceneColor_,
+  //       then the post pass samples sceneColor_ and writes the final offscreen target.
   {
+    // Pick 4x MSAA only when the device supports it for both the color and depth formats.
+    msaaSamples_ = 1;
+    D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS q{};
+    q.SampleCount = 4;
+    q.Flags = D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE;
+    q.Format = kColorFormat;
+    const bool color4x = SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &q, sizeof(q))) &&
+                         q.NumQualityLevels > 0;
+    q = {};
+    q.SampleCount = 4;
+    q.Flags = D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE;
+    q.Format = kDepthFormat;
+    const bool depth4x = SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &q, sizeof(q))) &&
+                         q.NumQualityLevels > 0;
+    if (color4x && depth4x) msaaSamples_ = 4;
+
     D3D12_RESOURCE_DESC sd = tex2dDesc(static_cast<UINT64>(width_), static_cast<UINT64>(height_), kColorFormat,
                                        D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
     check(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &sd, D3D12_RESOURCE_STATE_RENDER_TARGET,
                                            nullptr, IID_PPV_ARGS(sceneColor_.GetAddressOf())),
           "SceneGpu create scene color target");
     D3D12_CPU_DESCRIPTOR_HANDLE h1 = rtvHeap_->GetCPUDescriptorHandleForHeapStart();
-    h1.ptr += rtvInc_;
-    device_->CreateRenderTargetView(sceneColor_.Get(), nullptr, h1);
+    h1.ptr += rtvInc_;  // RTV slot 1 = 3D scene (MSAA target or direct sceneColor_)
+    if (msaaSamples_ > 1) {
+      D3D12_RESOURCE_DESC mdesc = sd;
+      mdesc.SampleDesc.Count = msaaSamples_;
+      mdesc.SampleDesc.Quality = 0;
+      check(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &mdesc, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                             nullptr, IID_PPV_ARGS(sceneColorMsaa_.GetAddressOf())),
+            "SceneGpu create MSAA scene color target");
+      device_->CreateRenderTargetView(sceneColorMsaa_.Get(), nullptr, h1);
+      msaaState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    } else {
+      device_->CreateRenderTargetView(sceneColor_.Get(), nullptr, h1);
+    }
 
     D3D12_SHADER_RESOURCE_VIEW_DESC ssd{};
     ssd.Format = kColorFormat;
@@ -809,11 +842,16 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
   {
     D3D12_RESOURCE_DESC dd = tex2dDesc(static_cast<UINT64>(width_), static_cast<UINT64>(height_), kDepthFormat,
                                        D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+    dd.SampleDesc.Count = msaaSamples_;
+    dd.SampleDesc.Quality = 0;
     check(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &dd, D3D12_RESOURCE_STATE_DEPTH_WRITE, nullptr,
                                            IID_PPV_ARGS(depth_.GetAddressOf())),
           "SceneGpu create depth target");
     D3D12_CPU_DESCRIPTOR_HANDLE d0 = dsvHeap_->GetCPUDescriptorHandleForHeapStart();
-    device_->CreateDepthStencilView(depth_.Get(), nullptr, d0);
+    D3D12_DEPTH_STENCIL_VIEW_DESC mainDsv{};
+    mainDsv.Format = kDepthFormat;
+    mainDsv.ViewDimension = msaaSamples_ > 1 ? D3D12_DSV_DIMENSION_TEXTURE2DMS : D3D12_DSV_DIMENSION_TEXTURE2D;
+    device_->CreateDepthStencilView(depth_.Get(), &mainDsv, d0);
 
     D3D12_RESOURCE_DESC sdd = tex2dDesc(kShadowSize, kShadowSize, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
     check(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &sdd, D3D12_RESOURCE_STATE_DEPTH_WRITE, nullptr,
@@ -1034,7 +1072,7 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
     pd.NumRenderTargets = 1;
     pd.RTVFormats[0] = kColorFormat;
     pd.DSVFormat = kDepthFormat;
-    pd.SampleDesc.Count = 1;
+    pd.SampleDesc.Count = msaaSamples_;
     check(device_->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(pso_.GetAddressOf())), "SceneGpu CreateGraphicsPipelineState");
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC sd = pd;
@@ -1238,14 +1276,20 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     shadowState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
   }
 
-  // ------------------------------------------------------------ Main color pass (3D scene -> sceneColor_)
-  if (sceneState_ != D3D12_RESOURCE_STATE_RENDER_TARGET) {
+  // ------------------------------------------------------------ Main color pass (3D scene -> MSAA target or sceneColor_)
+  if (msaaSamples_ > 1) {
+    if (msaaState_ != D3D12_RESOURCE_STATE_RENDER_TARGET) {
+      D3D12_RESOURCE_BARRIER b = makeTransition(sceneColorMsaa_.Get(), msaaState_, D3D12_RESOURCE_STATE_RENDER_TARGET);
+      cmd->ResourceBarrier(1, &b);
+      msaaState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    }
+  } else if (sceneState_ != D3D12_RESOURCE_STATE_RENDER_TARGET) {
     D3D12_RESOURCE_BARRIER b = makeTransition(sceneColor_.Get(), sceneState_, D3D12_RESOURCE_STATE_RENDER_TARGET);
     cmd->ResourceBarrier(1, &b);
     sceneState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   }
   D3D12_CPU_DESCRIPTOR_HANDLE sceneRtv = rtvHeap_->GetCPUDescriptorHandleForHeapStart();
-  sceneRtv.ptr += rtvInc_;  // RTV slot 1 = sceneColor_
+  sceneRtv.ptr += rtvInc_;  // RTV slot 1 = sceneColorMsaa_ (4x) or sceneColor_ (1x)
   const D3D12_CPU_DESCRIPTOR_HANDLE dsv0 = dsvHeap_->GetCPUDescriptorHandleForHeapStart();
   cmd->OMSetRenderTargets(1, &sceneRtv, FALSE, &dsv0);
   const float clear[4] = {rc.clearColor.x, rc.clearColor.y, rc.clearColor.z, 1.0f};
@@ -1329,9 +1373,21 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     cmd->DrawInstanced(mesh.count, 1, 0, 0);
   }
 
-  // ------------------------------------------------------------ Post pass (Sprint 9: FXAA + lightweight bloom)
-  // sceneColor_ (3D scene) -> offscreen_ (final LDR target; HUD is blended on top afterwards).
-  {
+  // ------------------------------------------------------------ Resolve MSAA + Post pass (FXAA + lightweight bloom)
+  // 3D target -> sceneColor_ (via ResolveSubresource when 4x MSAA is active) -> offscreen_ (HUD is blended on top after).
+  if (msaaSamples_ > 1) {
+    D3D12_RESOURCE_BARRIER msb = makeTransition(sceneColorMsaa_.Get(), msaaState_, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
+    cmd->ResourceBarrier(1, &msb);
+    msaaState_ = D3D12_RESOURCE_STATE_RESOLVE_SOURCE;
+    D3D12_RESOURCE_BARRIER rdb = makeTransition(sceneColor_.Get(), sceneState_, D3D12_RESOURCE_STATE_RESOLVE_DEST);
+    cmd->ResourceBarrier(1, &rdb);
+    sceneState_ = D3D12_RESOURCE_STATE_RESOLVE_DEST;
+    cmd->ResolveSubresource(sceneColor_.Get(), 0, sceneColorMsaa_.Get(), 0, kColorFormat);
+    D3D12_RESOURCE_BARRIER rrb = makeTransition(sceneColor_.Get(), D3D12_RESOURCE_STATE_RESOLVE_DEST,
+                                                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    cmd->ResourceBarrier(1, &rrb);
+    sceneState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+  } else {
     D3D12_RESOURCE_BARRIER sb = makeTransition(sceneColor_.Get(), sceneState_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     cmd->ResourceBarrier(1, &sb);
     sceneState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;

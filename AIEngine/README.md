@@ -17,7 +17,7 @@
 
 | 機能 | 内容 |
 |---|---|
-| **ネイティブ 3D 描画** | Win32 ウィンドウ + Direct3D 12（追加の描画ライブラリなし）。透視カメラ、深度バッファ、メッシュ描画、グリッド床、フォグ。**シャドウマップ（2048²・PCF 3×3）**、**PNG テクスチャ**、**法線マップ＋ORM（AO/ラフネス/メタリック）テクスチャ**、**glTF/GLB 静的モデル**（複数プリミティブ・ノード変換・baseColor 係数/テクスチャ・metallic/roughness 係数）、グラデーション空（星・太陽グロー）、**PBR ライティング（Cook-Torrance GGX・メタリック/ラフネス・手続き IBL）**、**ローカルライト最大 8 灯（point / spot）**、**ポストプロセス（FXAA＋軽量ブルーム）**、リニアライティング、フィルミックトーンマップ＋ガンマ補正 |
+| **ネイティブ 3D 描画** | Win32 ウィンドウ + Direct3D 12（追加の描画ライブラリなし）。透視カメラ、深度バッファ、メッシュ描画、グリッド床、フォグ。**シャドウマップ（2048²・PCF 3×3）**、**PNG テクスチャ**、**法線マップ＋ORM（AO/ラフネス/メタリック）テクスチャ**、**glTF/GLB 静的モデル**（複数プリミティブ・ノード変換・baseColor 係数/テクスチャ・metallic/roughness 係数）、グラデーション空（星・太陽グロー）、**PBR ライティング（Cook-Torrance GGX・メタリック/ラフネス・手続き IBL）**、**ローカルライト最大 8 灯（point / spot）**、**ポストプロセス（FXAA＋軽量ブルーム＋4x MSAA）**、リニアライティング、フィルミックトーンマップ＋ガンマ補正 |
 | **メッシュ** | `sphere` / `cube` / `plane` / `diamond` を手続き生成（テクスチャ UV 付き）＋ glTF/GLB 静的モデル |
 | **シーン** | `scenes/collector.json`（テキスト JSON）。カメラリグ、プレイヤー、ライティング、HUD、サウンド、ゲームフロー、エンティティ、コンポーネントを定義 |
 | **物理（Jolt Physics 5.7.0）** | 60Hz 固定ステップ・決定論的（シングルスレッド JobSystem）。プレイヤーは `CharacterVirtual`（球・不可視のアリーナ境界壁）、動く球は動的剛体、床・壁・`solid` エンティティ（立方体→静的箱コライダー）は静的ボックス。`PhysicsWorld::raycast()`（静的のみ指定可）、Jolt `ContactListener` による接触 begin/end イベント、球トリガー（`trigger`）の enter/exit イベント |
@@ -47,7 +47,7 @@
 ### まだ無いもの（今後の候補）
 - インタラクティブ UI キット（ボタン/メニュー操作・UI イベント）と OGG 音源（音は WAV のみ）、音の左右パンニング（現状は距離減衰のみ）
 - 汎用の状態機械・タイマー・スポーン・シーン遷移（現状は結晶収集クリア＋トリガー/接触イベント・タイトル/ポーズ/クリアまで）、カプセル/メッシュ/複合コライダー
-- スキンメッシュアニメーション・モーフターゲット、glTF の法線/ORM テクスチャ読み込み（現状は手続きメッシュ用のエンティティ指定のみ）、SSAO・MSAA・本格的な HDR ブルーム／露出調整などのポストプロセス、ライトごとの影、パーティクル・透過描画
+- スキンメッシュアニメーション・モーフターゲット、glTF の法線/ORM テクスチャ読み込み（現状は手続きメッシュ用のエンティティ指定のみ）、SSAO・TAA・本格的な HDR ブルーム／露出調整などのポストプロセス、ライトごとの影、パーティクル・透過描画
 - ランタイムの可変解像度・フルスクリーン、インスタンシング/LOD（Studio のウィンドウはリサイズ対応）
 - Studio：ギズモ操作、マテリアル/アセットサムネイルの一覧表示、PR 承認待ちキューの直接連携（レビュータブは git status / diff / log の表示まで）
 - Steamworks 実 SDK の組み込み（現状は動的ロードの差し込み口のみ）、実ゲームとしてのコンテンツ制作
@@ -182,14 +182,15 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - **デモ**: `crate_01` / `crate_02` に `crate_normal.png` / `crate_orm.png` を設定。`crate.png` の輝度からプランクの溝を法線に、彩度の低い金属バー・ビスを metallic にする ORM を生成しています（`assets/textures/crate_{normal,orm}.png`）。
 - **制限**: glTF/GLB モデルの `normalTexture` / `occlusionTexture` / `metallicRoughnessTexture` はまだ読み込みません（モデルは従来どおり baseColor・metallicFactor・roughnessFactor のみ）。ORM は AO を 1 枚に統合した形式のみ、法線マップは DirectX 規約・接空間 TBN は微分ベース（ミップ付きテクスチャは 1 レベルのみ）です。
 
-### ポストプロセス：FXAA・軽量ブルーム（Sprint 9）
+### ポストプロセス：FXAA・軽量ブルーム（Sprint 9）／MSAA 4x（Sprint 10）
 
+- **MSAA 4x（Sprint 10）**: メイン 3D パス（空＋メッシュ）を 4x MSAA の `sceneColorMsaa_` に描画し、`ResolveSubresource` で 1x の `sceneColor_` に解決してからポストパスへ渡します。RTV スロット 1 は MSAA 有効時 `sceneColorMsaa_`、1x フォールバック時は `sceneColor_` を指します。デプスは `D24_UNORM_S8_UINT` を 4x で作成し、DSV は `TEXTURE2DMS`。デバイスが色・深度の 4x MSAA に非対応の場合は自動的に 1x にフォールバックします（設定不要）。影パス・ポストパス・HUD は 1x のままです。
 - **レンダーフロー**: メインカラーパス（空＋メッシュ）は `sceneColor_`（オフスクリーン RTV）へ描画し、専用のフルスクリーン三角形ポストパス（`postRootSig_` / `postPso_`）が `sceneColor_` をサンプルして FXAA＋ブルームを適用、最終ターゲット `offscreen_` に書き出します。HUD はポスト後の `offscreen_` に 2D パスで合成されるため、文字やボタンは FXAA/ブルームの影響を受けません。
 - **シーン JSON**: `render` に `"fxaa": true|false`（既定 true）、`"bloom": 0..3`（既定 0.55、0 で無効）、`"bloomThreshold": 0..1.5`（既定 0.65）を追加。既定値と異なる場合のみ `saveScene` が出力します。範囲外・型違いはロード時にエラー、`validate` でも検査します。
 - **シェーダ**: `PostVSMain`（SV_VertexID のフルスクリーン三角形）/`PostPSMain`（`basic.hlsl` 末尾）。FXAA は 4 近傍＋中央の輝度からエッジ方向を求め、最大 ±8 テクセルで 2 タップ／4 タップのブレンドを行う簡易 FXAA 3.11 方式。ブルームは LDR 画像の輝度が `bloomThreshold` を超えた成分だけを、8 方向×2 半径（5／13 テクセル）で集めて加算する単一パスの近似（本格的な HDR ダウンサンプル/ガウスブラーではありません）。
 - **バインディング**: ポスト専用ルートシグネチャ（param0 = ルート定数 `b5` 8 dword: texelX, texelY, bloomStrength, bloomThreshold, fxaaEnabled, ...／param1 = `t5` の SRV テーブル／静的サンプラ `s5` リニアクランプ）。`sceneColor_` の SRV は専用の 1 記述子ヒープ `postSrvHeap_` に置き、既存 SRV ヒープの index 割り当ては変えていません。RTV ヒープは 2 個（0 = 最終 `offscreen_`、1 = `sceneColor_`）。
 - **デモ**: `collector.json` は `"fxaa": true, "bloom": 0.6, "bloomThreshold": 0.62`。FXAA/ブルーム OFF の同一フレームと `image-diff` で比較し、約 5200 ピクセル（エッジと高輝度オーブ周辺）の差を確認しています。
-- **制限**: ブルームは LDR 単一パス近似（広いにじみ・HDR しきい値・露出調整は未対応）、FXAA のみ（MSAA/TAA/SSAO なし）、ポストは HUD の前のみ。`render.fxaa`/`bloom` の Studio インスペクター項目は未追加です（JSON 編集または AI から変更可能）。
+- **制限**: ブルームは LDR 単一パス近似（広いにじみ・HDR しきい値・露出調整は未対応）、アンチエイリアスは FXAA＋4x MSAA のみ（SSAO/TAA なし）、ポストと MSAA は HUD の前まで。`render.fxaa`/`bloom` の Studio インスペクター項目は未追加です（JSON 編集または AI から変更可能）。MSAA の ON/OFF 切替は未対応（4x 対応デバイスでは常時 4x）。
 
 ### エディタ GUI（`AIEngineStudio.exe`）
 
@@ -409,4 +410,5 @@ AIEngine/
 | **Sprint 6（随時）** | 宣言的フローイベント：`flow.events`（`time:` / `frame:` / `collected:` / `trigger:<id>:enter|exit` / `cleared` → `activate` / `deactivate` / `spawn` + `at`）、初期非表示 `active:false`、セーブへのフロー状態保存 | コア完了（タイマー/トリガー/収集/クリアの各条件・validate 検査・セーブ再開一致を確認。`nextScene` によるシーン遷移・状態機械の明示的ステートは未実装） |
 | **Sprint 7（随時）** | 表現力強化：PBR マテリアル（Cook-Torrance GGX・metallic/roughness・glTF 係数読み込み）、手続き IBL、最大 8 灯の point / spot ライト、`render.lights` と `metallic`/`roughness` の parse/save/validate、デモシーンへのライト配置 | コア完了（`watch` スクショで描画確認・`validate --strict` PASS・playtest ALL OK） |
 | **Sprint 8（随時）** | マテリアルマップ：`normalTexture`（微分 TBN 接空間法線マップ）・`ormTexture`（R=AO/G=roughness/B=metallic）、既定フォールバックテクスチャ、ルートシグネチャに `t3`/`t4` テーブル追加、validate の PNG 検査、デモ木箱へ適応 | コア完了（`watch` スクショで金属バー/木目の差を確認・`validate --strict` PASS・playtest ALL OK） |
-| **Sprint 9（随時）** | ポストプロセス：3D シーンを専用 `sceneColor_` に描画し、FXAA＋軽量ブルームのフルスクリーンパスを追加。`render.fxaa`/`bloom`/`bloomThreshold` の parse/save/validate、HUD はポスト後に合成 | コア完了（FXAA/ブルーム ON/OFF の image-diff で差を確認・`validate --strict` PASS・playtest ALL OK。SSAO/MSAA/本格 HDR ブルームは次の候補） |
+| **Sprint 9（随時）** | ポストプロセス：3D シーンを専用 `sceneColor_` に描画し、FXAA＋軽量ブルームのフルスクリーンパスを追加。`render.fxaa`/`bloom`/`bloomThreshold` の parse/save/validate、HUD はポスト後に合成 | コア完了（FXAA/ブルーム ON/OFF の image-diff で差を確認・`validate --strict` PASS・playtest ALL OK） |
+| **Sprint 10（随時）** | MSAA 4x：3D シーンを 4x MSAA ターゲットへ描画し `ResolveSubresource` で `sceneColor_` へ解決。深度 4x、フォールバック 1x 自動判定、ポスト/HUD は 1x のまま、`shutdown` のリソース解放整理 | コア完了（Sprint 9 スクショとの image-diff で全オブジェクト輪郭に 1304 px の差を確認・`validate --strict` PASS・playtest ALL OK。SSAO/TAA/本格 HDR ブルームは次の候補） |

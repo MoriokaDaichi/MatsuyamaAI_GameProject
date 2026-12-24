@@ -110,7 +110,8 @@ private:
   Microsoft::WRL::ComPtr<ID3D12Device> device_;
   Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue_;
   Microsoft::WRL::ComPtr<ID3D12Resource> offscreen_;
-  Microsoft::WRL::ComPtr<ID3D12Resource> sceneColor_;  // 3D scene target before post FX/HUD (Sprint 9)
+  Microsoft::WRL::ComPtr<ID3D12Resource> sceneColor_;      // 3D scene target after MSAA resolve (post input, Sprint 9/10)
+  Microsoft::WRL::ComPtr<ID3D12Resource> sceneColorMsaa_;  // optional 4x MSAA 3D render target (Sprint 10)
   Microsoft::WRL::ComPtr<ID3D12Resource> depth_;
   Microsoft::WRL::ComPtr<ID3D12Resource> shadowMap_;
   Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtvHeap_;
@@ -120,6 +121,7 @@ private:
   UINT srvInc_ = 0;
   UINT dsvInc_ = 0;
   UINT rtvInc_ = 0;
+  UINT msaaSamples_ = 1;  // 4 when B8G8R8A8_UNORM + D24_UNORM_S8_UINT support 4x MSAA, else 1
   Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSig_;
   Microsoft::WRL::ComPtr<ID3D12RootSignature> postRootSig_;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_;
@@ -154,6 +156,7 @@ private:
 
   D3D12_RESOURCE_STATES state_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   D3D12_RESOURCE_STATES sceneState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+  D3D12_RESOURCE_STATES msaaState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   D3D12_RESOURCE_STATES shadowState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
   bool initialized_ = false;
   std::vector<std::string> assetMessages_;
