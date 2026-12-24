@@ -208,3 +208,9 @@ tools\studio.bat                    :: Studio を AIEngine/ から起動（build
 ## Sprint 19 メモ（Studio ライト編集）
 - `studio.cpp` のレンダー設定内に「ローカルライト (render.lights・Sprint 19)」を追加。`lights` は `st.sceneDef.render.lights` 参照。追加ボタンは `kMaxSceneLights` 未満のときだけ `LightDef`（point, pos (0,4,0)）を push。一覧は `CollapsingHeader` に種類・番号・位置・強度を表示し、展開時に Combo(point/spot)・位置 DragFloat3・色 colorEdit3・強度 0..40・範囲 0.5..100、spot は dir・innerConeDeg/outerConeDeg（0..89、AlwaysClamp、0<=inner<outer<=89 の注記）を編集。削除ボタンは erase 後に PopID/break。8 灯超過時は赤文字警告。すべて `changed` 経由で JSON 保存。
 - 検証: build OK、playtest ALL OK、validate --strict PASS、portability OK。Studio を起動して動作確認（クラッシュなし）。スキーマ変更なし。
+
+## Sprint 20 メモ（初期回転 yawDeg）
+- `EntityDef::yawDeg`（既定 0）を transform セクションに追加。`scene.cpp` の save は `transform.yawDeg` を非 0 のときだけ出力、load は `readNum(t, "yawDeg", e.yawDeg)`。`Game::reset()` で `e.yaw = d.yawDeg * kDegToRad`（`motion.spin` は従来どおり加算）。`buildDrawList` は既存の `e.yaw` を使用。`player` は `playerYaw` で上書き。
+- `validate.cpp`: solid かつ `fabs(yawDeg) % 360 > 0.01` のとき「軸平行コライダーのため描画と衝突がずれる」warning、player で yawDeg != 0 のとき「無視される」warning。
+- `studio.cpp` トランスフォーム欄に `SliderFloat("初期回転 (yawDeg)", -180..180, AlwaysClamp)`。デモは `robot` に `yawDeg: 24.0`（solid でないモデルのため warning なし）。crates は solid なので yaw を付けず。
+- 検証: build OK、playtest ALL OK（hash f3dd4c07d56f5920・628 フレーム）、validate --strict PASS、portability OK、`watch --frames 12` スクショ確認（ロボットが 24° 回転）。

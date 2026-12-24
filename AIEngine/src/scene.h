@@ -85,6 +85,7 @@ struct EntityDef {
   // transform
   Vec3 pos{0.0f, 0.0f, 0.0f};
   Vec3 scale{1.0f, 1.0f, 1.0f};
+  float yawDeg = 0.0f;  // initial rotation around Y in degrees (Sprint 20; spinSpeed adds on top)
   // render (PBR-lite material: metallic 0..1, roughness 0..1; see Sprint 7)
   Vec3 color{0.8f, 0.8f, 0.8f};
   Vec3 emissive{0.0f, 0.0f, 0.0f};
