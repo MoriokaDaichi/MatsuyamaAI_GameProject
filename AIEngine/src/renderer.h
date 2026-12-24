@@ -55,6 +55,9 @@ public:
   void preloadScene(const SceneDef& scene) { scene_.preloadScene(scene); }
   UINT liveTextureResources() const { return scene_.liveTextureResources(); }
   UINT liveModelResources() const { return scene_.liveModelResources(); }
+  UINT textureReloadCount() const { return scene_.textureReloadCount(); }
+  UINT modelReloadCount() const { return scene_.modelReloadCount(); }
+  UINT shaderReloadCount() const { return shaderReloadCount_; }
   bool hasCompletedStats() const { return hasCompletedStats_; }
   const FrameStats& lastCompletedStats() const { return lastCompletedStats_; }
   unsigned long long lastCompletedFrameIndex() const { return lastCompletedFrameIndex_; }
@@ -107,4 +110,8 @@ private:
   bool pendingValid_[kFrames]{};
   UINT pendingSlot_[kFrames]{};
   unsigned long long pendingFrame_[kFrames]{};
+  std::string shaderPath_;
+  uint64_t shaderMtime_ = 0;
+  double shaderCheckNext_ = 0.0;
+  UINT shaderReloadCount_ = 0;
 };

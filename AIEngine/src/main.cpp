@@ -297,6 +297,16 @@ static std::string resolveAsset(const std::string& rel) {
   return rel;
 }
 
+static std::string resolveShaderAsset(const std::string& rel) {
+  // Runtime shader hot reload watches the cwd source copy first (same as Studio), then the exe-dir copy.
+  std::error_code ec;
+  fs::path p = fs::current_path(ec) / fs::path(rel);
+  if (fs::exists(p, ec)) return p.string();
+  p = fs::path(exeDirWide()) / fs::path(rel);
+  if (fs::exists(p, ec)) return p.string();
+  return rel;
+}
+
 static void ensureParentDir(const std::string& path) {
   const fs::path p(path);
   if (p.has_parent_path()) {
@@ -451,7 +461,7 @@ static int runPlay(const Options& opt, const SceneDef& def) {
   GpuDeviceOptions gpuOpts;
   gpuOpts.debugLayer = opt.gpuDebug;
   gpuOpts.warp = opt.warp;
-  rend.init(win.hwnd(), win.width(), win.height(), resolveAsset("shaders/basic.hlsl"), gpuOpts, true);
+  rend.init(win.hwnd(), win.width(), win.height(), resolveShaderAsset("shaders/basic.hlsl"), gpuOpts, true);
   rend.setVsyncEnabled(settings.vsync);
   std::cout << "[gpu] " << rend.adapterName() << (opt.warp ? " (WARP)" : "")
             << "  debugLayer=" << (rend.debugLayerActive() ? "on" : "off") << "  vsync=" << (settings.vsync ? "on" : "off")
@@ -827,7 +837,7 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
   GpuDeviceOptions gpuOpts;
   gpuOpts.debugLayer = opt.gpuDebug;
   gpuOpts.warp = opt.warp;
-  rend.init(win.hwnd(), win.width(), win.height(), resolveAsset("shaders/basic.hlsl"), gpuOpts);
+  rend.init(win.hwnd(), win.width(), win.height(), resolveShaderAsset("shaders/basic.hlsl"), gpuOpts);
   std::cout << "[gpu] " << rend.adapterName() << (opt.warp ? " (WARP)" : "")
             << "  debugLayer=" << (rend.debugLayerActive() ? "on" : "off") << "\n";
   rend.pollGpuErrors();
@@ -1108,7 +1118,7 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   GpuDeviceOptions gpuOpts;
   gpuOpts.debugLayer = opt.gpuDebug;
   gpuOpts.warp = opt.warp;
-  rend.init(win.hwnd(), renderW, renderH, resolveAsset("shaders/basic.hlsl"), gpuOpts, true);
+  rend.init(win.hwnd(), renderW, renderH, resolveShaderAsset("shaders/basic.hlsl"), gpuOpts, true);
   rend.setVsyncEnabled(false);
   const std::string gpuName = rend.adapterName();
   const bool debugActive = rend.debugLayerActive();
@@ -1221,6 +1231,9 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   const UINT srvInUse = rend.srvSlotsInUse();
   const UINT texResources = rend.liveTextureResources();
   const UINT modelResources = rend.liveModelResources();
+  const UINT texReloads = rend.textureReloadCount();
+  const UINT modelReloads = rend.modelReloadCount();
+  const UINT shaderReloads = rend.shaderReloadCount();
   rend.pollGpuErrors();
   rend.shutdown();
   win.destroy();
@@ -1285,6 +1298,9 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
     res.set("srvSlotsInUse", Json::makeNumber(static_cast<double>(srvInUse)));
     res.set("textureResources", Json::makeNumber(static_cast<double>(texResources)));
     res.set("modelResources", Json::makeNumber(static_cast<double>(modelResources)));
+    res.set("textureReloads", Json::makeNumber(static_cast<double>(texReloads)));
+    res.set("modelReloads", Json::makeNumber(static_cast<double>(modelReloads)));
+    res.set("shaderReloads", Json::makeNumber(static_cast<double>(shaderReloads)));
     rep.set("gpuResources", res);
   }
 

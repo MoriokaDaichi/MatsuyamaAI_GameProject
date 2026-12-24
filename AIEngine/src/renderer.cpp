@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <stdexcept>
 
 #include "gif.h"
@@ -17,6 +18,13 @@ using SteadyClock = std::chrono::steady_clock;
 
 double msBetween(SteadyClock::time_point a, SteadyClock::time_point b) {
   return std::chrono::duration<double, std::milli>(b - a).count();
+}
+
+uint64_t shaderFileMtime(const std::string& path) {
+  std::error_code ec;
+  const auto t = std::filesystem::last_write_time(std::filesystem::u8path(path), ec);
+  if (ec) return 0;
+  return static_cast<uint64_t>(t.time_since_epoch().count());
 }
 
 std::string hrText(HRESULT hr) {
@@ -185,6 +193,10 @@ void Renderer::init(HWND hwnd, int width, int height, const std::string& shaderP
 
   // --- Scene pass (shaders, pipeline state, meshes, offscreen color/depth targets)
   scene_.init(device_.Get(), queue_.Get(), width_, height_, shaderPath, nullptr);
+  shaderPath_ = shaderPath;
+  shaderMtime_ = shaderFileMtime(shaderPath_);
+  shaderCheckNext_ = std::chrono::duration<double>(SteadyClock::now().time_since_epoch()).count() + 0.5;
+  shaderReloadCount_ = 0;
   initialized_ = true;
 }
 
@@ -253,6 +265,24 @@ void Renderer::render(const CameraState& cam, const RenderCfg& rc, const std::ve
                       const wchar_t* shotPath, const HudFrameInput* hud, std::vector<uint8_t>* grabDownscaled,
                       int grabW, int grabH) {
   if (!initialized_) throw std::runtime_error("renderer not initialized");
+
+  // Sprint 23: runtime shader hot reload (poll at most every 0.5s, wait for both backbuffer fences before re-init).
+  {
+    const double nowSec = std::chrono::duration<double>(SteadyClock::now().time_since_epoch()).count();
+    if (nowSec >= shaderCheckNext_) {
+      shaderCheckNext_ = nowSec + 0.5;
+      const uint64_t m = shaderFileMtime(shaderPath_);
+      if (m != 0 && m != shaderMtime_) {
+        for (int i = 0; i < kFrames; ++i) {
+          waitForFence(frameFence_[i]);
+          pendingValid_[i] = false;
+        }
+        scene_.init(device_.Get(), queue_.Get(), width_, height_, shaderPath_, nullptr);
+        shaderMtime_ = m;
+        ++shaderReloadCount_;
+      }
+    }
+  }
 
   const int idx = (int)swap_->GetCurrentBackBufferIndex();
   const SteadyClock::time_point waitStart = SteadyClock::now();

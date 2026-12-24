@@ -80,6 +80,8 @@ public:
   UINT srvSlotsInUse() const;
   UINT liveTextureResources() const;
   UINT liveModelResources() const;
+  UINT textureReloadCount() const { return textureReloadCount_; }
+  UINT modelReloadCount() const { return modelReloadCount_; }
 
 private:
   struct MeshGPU {
@@ -207,6 +209,8 @@ private:
   UINT slotDrawCalls_[4]{};
   UINT slotTriangles_[4]{};
   double frameFileCheckMs_ = 0.0;  // Sprint 23: time spent in asset file existence/mtime checks during record()
+  UINT textureReloadCount_ = 0;
+  UINT modelReloadCount_ = 0;
 
   // Synchronous upload command objects (textures / models).
   Microsoft::WRL::ComPtr<ID3D12CommandAllocator> uploadAlloc_;

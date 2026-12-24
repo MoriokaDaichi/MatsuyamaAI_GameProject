@@ -432,6 +432,8 @@ void SceneGpu::shutdown() {
   uploadBatch_ = false;
   batchHasCommands_ = false;
   batchStaging_.clear();
+  textureReloadCount_ = 0;
+  modelReloadCount_ = 0;
   pso_.Reset();
   skyPso_.Reset();
   postPso_.Reset();
@@ -570,6 +572,7 @@ UINT SceneGpu::allocSrvIndex() {
 
 void SceneGpu::retireTextureEntry(const TexEntry& entry) {
   if (!entry.res) return;  // failed/fallback entries own no GPU resource or SRV slot
+  ++textureReloadCount_;
   RetiredTexture rt;
   rt.res = entry.res;
   rt.srvIndex = entry.srvIndex;
@@ -579,6 +582,7 @@ void SceneGpu::retireTextureEntry(const TexEntry& entry) {
 
 void SceneGpu::retireModelEntry(std::unique_ptr<ModelEntry>&& entry) {
   if (!entry) return;
+  ++modelReloadCount_;
   RetiredModel rm;
   rm.entry = std::move(entry);
   rm.retireFence = retireFenceHint_;
@@ -1028,6 +1032,8 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
   uploadBatch_ = false;
   batchHasCommands_ = false;
   batchStaging_.clear();
+  textureReloadCount_ = 0;
+  modelReloadCount_ = 0;
 
   // ----- Descriptor heaps
   {
