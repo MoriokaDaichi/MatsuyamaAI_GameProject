@@ -221,7 +221,7 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 
 ### Studio ライト編集（Sprint 19）
 
-- レンダー設定の「ローカルライト (render.lights)」で、ポイントライトの追加（最大 8 灯）と各ライトの削除ができます。各ライトは折りたたみヘッダに種類・位置・強度を表示し、展開すると **種類（point / spot）・位置・色・強度・範囲**、spot の場合は **照射方向・内側/外側コーン角度** を編集できます。
+- レンダー設定の「ローカルライト (render.lights)」で、ポイントライトの追加（最大 8 灯）と各ライトの削除ができます。各ライトは折りたたみヘッダに種類・位置・強度を表示し、展開すると **種類（point / spot）・位置・色・強度・範囲**、spot の場合は **照射方向・内側/外側コーン角度** を編集できます（内側 < 外側になるよう自動調整）。
 - 8 灯を超えた場合は赤い警告を表示（描画は先頭 8 灯、`validate` はエラー）。変更は既存の `changed` → `applySceneEdit` → 保存でシーン JSON の `render.lights` に反映されます。
 
 ### エディタ GUI（`AIEngineStudio.exe`）

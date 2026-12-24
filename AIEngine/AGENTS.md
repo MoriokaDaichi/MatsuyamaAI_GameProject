@@ -206,5 +206,5 @@ tools\studio.bat                    :: Studio を AIEngine/ から起動（build
 - 検証: build OK、playtest ALL OK（hash f3dd4c07d56f5920・628 フレーム）、validate --strict PASS、portability OK、`watch --frames 12` スクショ確認、負例 sunIntensity=25 はロードエラー exit 1。
 
 ## Sprint 19 メモ（Studio ライト編集）
-- `studio.cpp` のレンダー設定内に「ローカルライト (render.lights・Sprint 19)」を追加。`lights` は `st.sceneDef.render.lights` 参照。追加ボタンは `kMaxSceneLights` 未満のときだけ `LightDef`（point, pos (0,4,0)）を push。一覧は `CollapsingHeader` に種類・番号・位置・強度を表示し、展開時に Combo(point/spot)・位置 DragFloat3・色 colorEdit3・強度 0..40・範囲 0.5..100、spot は dir・innerConeDeg/outerConeDeg（0..89、AlwaysClamp、0<=inner<outer<=89 の注記）を編集。削除ボタンは erase 後に PopID/break。8 灯超過時は赤文字警告。すべて `changed` 経由で JSON 保存。
+- `studio.cpp` のレンダー設定内に「ローカルライト (render.lights・Sprint 19)」を追加。`lights` は `st.sceneDef.render.lights` 参照。追加ボタンは `kMaxSceneLights` 未満のときだけ `LightDef`（point, pos (0,4,0)）を push。一覧は `CollapsingHeader` に種類・番号・位置・強度を表示し、展開時に Combo(point/spot)・位置 DragFloat3・色 colorEdit3・強度 0..40・範囲 0.5..100、spot は dir・innerConeDeg/outerConeDeg（0..89、AlwaysClamp、0<=inner<outer<=89 になるようもう一方を自動調整、ゼロ方向は無視）を編集。ヘッダは表示値が変わっても ID が変わらないよう `###light` を付ける（外すとドラッグ中に閉じる）。削除ボタンは erase 後に PopID/break。8 灯超過時は赤文字警告。すべて `changed` 経由で JSON 保存。
 - 検証: build OK、playtest ALL OK、validate --strict PASS、portability OK。Studio を起動して動作確認（クラッシュなし）。スキーマ変更なし。
