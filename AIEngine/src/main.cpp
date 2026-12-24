@@ -567,7 +567,7 @@ static int runPlay(const Options& opt, const SceneDef& def) {
       mergeGamepad(in, pad);
       game.step(in, kFixedDt);
       for (; soundCursor < game.soundEvents.size(); ++soundCursor)
-        audio.playEvent(game.soundEvents[soundCursor], game.camera.eye);
+        audio.playEvent(game.soundEvents[soundCursor], game.camera.eye, audioListenerRight(game.camera.eye, game.camera.target));
       if (steamOn) {
         if (!steamFirstOrb && game.collected > 0) {
           steamFirstOrb = true;
@@ -714,7 +714,7 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
     if (record) recorded.push_back(in);
     game.step(in, kFixedDt);
     for (; soundCursor < game.soundEvents.size(); ++soundCursor)
-      audio.playEvent(game.soundEvents[soundCursor], game.camera.eye);
+      audio.playEvent(game.soundEvents[soundCursor], game.camera.eye, audioListenerRight(game.camera.eye, game.camera.target));
     if (steamOn) {
       if (!steamFirstOrb && game.collected > 0) {
         steamFirstOrb = true;

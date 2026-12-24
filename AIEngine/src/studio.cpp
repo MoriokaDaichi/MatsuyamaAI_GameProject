@@ -2836,7 +2836,7 @@ int main(int argc, char** argv) {
     }
     if (st.audioReady) {
       for (; st.soundCursor < st.game.soundEvents.size(); ++st.soundCursor)
-        st.audio.playEvent(st.game.soundEvents[st.soundCursor], st.game.camera.eye);
+        st.audio.playEvent(st.game.soundEvents[st.soundCursor], st.game.camera.eye, audioListenerRight(st.game.camera.eye, st.game.camera.target));
       st.audio.update(static_cast<float>(realDt > 0.0 ? realDt : kFixedDt));
     }
 

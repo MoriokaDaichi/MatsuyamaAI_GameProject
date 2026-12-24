@@ -23,7 +23,7 @@
 | **物理（Jolt Physics 5.7.0）** | 60Hz 固定ステップ・決定論的（シングルスレッド JobSystem）。プレイヤーは `CharacterVirtual`（球・不可視のアリーナ境界壁）、動く球は動的剛体、床・壁・`solid` エンティティ（立方体→静的箱コライダー）は静的ボックス。`PhysicsWorld::raycast()`（静的のみ指定可）、Jolt `ContactListener` による接触 begin/end イベント、球トリガー（`trigger`）の enter/exit イベント |
 | **カメラリグ** | `camera.mode`: `follow`（固定追従・既定）/ `thirdPerson`（yaw/pitch・Jolt レイキャストによる壁補正 `wallAvoid`）/ `firstPerson`（自機メッシュ非表示）/ `orbit`（周回）。`lookX/lookY` 入力（Q/E・右スティック）で回転、収集時に決定論的シェイク |
 | **HUD / 2D UI キット** | シーン JSON の `"hud": { "widgets": [...] }` で `text` / `rect` / `bar` / **`button`** を定義。D3D12 の専用 2D パス（`HudVSMain` / `HudPSMain`）＋ GDI でラスタライズする日本語グリフアトラスで描画。テンプレート `{collected}` `{remaining}` `{total}` `{time}` `{frame}`、表示条件 `always` / `playing` / `cleared` / `notCleared` / `paused` / `title`、`textKey` で `locales/<lang>.json` を参照。**button はマウスホバー・押下表示・クリックで `action`（start / pause / resume / restart / quit / save / load）を実行**（手動プレイ時）。`watch` スクショ・手動プレイ・Studio ビューポートで同じ描画 |
-| **サウンド（XAudio2）** | Windows 標準 XAudio2 で WAV（16bit PCM）を再生。シーン `"audio"` で BGM（ループ・フェード/クロスフェード）と効果音（`collect` / `jump` / `clear` / `trigger`、カメラ基準の 3D 距離減衰）を定義。`Game::step` は決定論的な `soundEvents` を出力し、`sim` レポートに記録（音はシミュレーション状態に影響しない）。デバイスなしでも無音で動作 |
+| **サウンド（XAudio2）** | Windows 標準 XAudio2 で WAV（16bit PCM）を再生。シーン `"audio"` で BGM（ループ・フェード/クロスフェード）と効果音（`collect` / `jump` / `clear` / `trigger`、カメラ基準の 3D 距離減衰＋**モノラル音源の左右定位**）を定義。`Game::step` は決定論的な `soundEvents` を出力し、`sim` レポートに記録（音はシミュレーション状態に影響しない）。デバイスなしでも無音で動作 |
 | **設定 / キーコンフィグ / セーブ** | `settings.json`（音量・言語・キー割当）、`saves/slot1.json`（プレイヤー位置・取得済み結晶・トリガー・動く球・**フローイベントの発火状態/アクティブ状態/移動済みエンティティ**を JSON で保存/復元。手動プレイは F5/F9、CLI は `--load-save` / `--save-state`、Studio「設定」タブからも操作） |
 | **フローイベント（Sprint 6）** | シーン JSON の `"flow": { "events": [...] }` で、**タイマー**（`time:<秒>` / `frame:<n>`）・**収集数**（`collected:<n>`）・**トリガー**（`trigger:<id>:enter|exit`）・**クリア**（`cleared`）を条件に、**`activate` / `deactivate` / `spawn`**（非アクティブエンティティの出現、`at:[x,y,z]` で位置指定可）を実行。エンティティは `"active": false` で初期非表示にできる。決定論的で `sim` / `watch` でも動作、`sim` レポートで検証可能 |
 | **PBR マテリアル＋複数ライト（Sprint 7/8）** | エンティティに `"metallic"`・`"roughness"`（0..1、既定 0 / 0.5）と、任意の **`"normalTexture"`**（接空間法線マップ PNG）・**`"ormTexture"`**（R=AO / G=roughness / B=metallic の PNG）を追加。新規 `"texture"` と同様に PNG 実体を `validate` が検査。シェーダは Cook-Torrance GGX＋Schlick Fresnel＋Smith 幾何項で太陽光とローカルライトを評価し、半球アンビエント＋簡易環境反射（IBL）を加算。法線マップはUV微分から接空間を生成して適用、ORM はメタリック/ラフネスを上書きし AO を間接光に乗算。`render.lights` に最大 8 灯の `point` / `spot` ライト（`pos`・`color`・`intensity`・`range`、spot は `dir`・`innerConeDeg`・`outerConeDeg`）。glTF の `metallicFactor` / `roughnessFactor` も読み込み |
@@ -46,7 +46,7 @@
 | **CI / パッケージング** | `.github/workflows/ci.yml`（windows-latest で build → `validate --strict` → `playtest.bat` → 入力録画/再生の一致確認、レポートを artifact 保存）。`tools\package.bat`（ビルド → `dist\AIEngine-0.4.0-win64.zip` に exe・shaders・scenes・assets・locales・docs・README を同梱） |
 
 ### まだ無いもの（今後の候補）
-- インタラクティブ UI キット（ボタン/メニュー操作・UI イベント）と OGG 音源（音は WAV のみ）、音の左右パンニング（現状は距離減衰のみ）
+- インタラクティブ UI キット（ボタン/メニュー操作・UI イベント）と OGG 音源（音は WAV のみ）
 - 汎用の状態機械・タイマー・スポーン・シーン遷移（現状は結晶収集クリア＋トリガー/接触イベント・タイトル/ポーズ/クリアまで）、カプセル/メッシュ/複合コライダー
 - スキンメッシュアニメーション・モーフターゲット、glTF の法線/ORM テクスチャ読み込み（現状は手続きメッシュ用のエンティティ指定のみ）、SSAO・TAA・本格的な HDR ブルーム／露出調整などのポストプロセス、ライトごとの影、ビルボード／加算合成の半透明パーティクルと透過描画
 - ランタイムの可変解像度・フルスクリーン、インスタンシング/LOD（Studio のウィンドウはリサイズ対応）
@@ -200,6 +200,13 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - **描画**: `buildDrawList` が粒を `MeshKind::Diamond` の `DrawItem` として追加（emissive はエミッターの `emissive` を継承、年齢に応じて縮小）。既存の PBR／シャドウ／ポストのパイプラインをそのまま通り、追加の PSO やテクスチャは不要です。
 - **状態**: 粒は演出用で `Game::saveStateJson` の対象外・`stateHash` にも影響しません。`reset()` で消去＆シード初期化。デモ `collector.json` に `motes_center`（青）・`motes_warm`（暖色）の 2 エミッターを追加（エンティティ数 25）。`watch --frames 90` のスクショで青い粒のクラスタと暖色の粒を確認済み。
 - **制限**: 粒は不透明なメッシュ（ダイヤ）で、ビルボード／加算合成／ソフトパーティクル／半透明テクスチャは未対応。パーティクル状態のセーブ／復元はしません。
+
+### ステレオ定位（Sprint 12）
+
+- **再生時パン**: `AudioEngine::playEvent(ev, listenerPos, listenerRight)` が、音源位置 − リスナー位置 の水平ベクトルをカメラの右ベクトル（`audioListenerRight(eye, target)` = forward を XZ に射影したものの右 90°）へ射影し、`-0.85..+0.85` のパン値に変換します。
+- **XAudio2**: モノラルクリップ（`nChannels == 1`）かつマスターボイスが 2ch のとき、`IXAudio2Voice::SetOutputMatrix(master, 1, 2, matrix)` で左右ゲインを設定（中央 1/1、右へ寄るほど左を減衰、左へ寄るほど右を減衰）。ステレオクリップや 2ch 以外の出力では従来どおり距離減衰のみです。
+- **呼び出し**: `main.cpp` の play / watch と `studio.cpp` の再生ループが `game.camera.eye/target` から右ベクトルを計算して渡します。音声のシミュレーション（`SoundEvent`・`soundEvents`・`stateHash`）は従来どおり位置と音量のみで不変です。
+- **制限**: OGG 等の圧縮音源は未対応（WAV 16bit PCM のみ）。XAudio2 の出力マトリクスはモノラル→ステレオのみ有効で、ステレオ音源の回転・HRTF は未対応。難聴環境での自動テストはできません（ビルド・playtest・validate のみ確認）。
 
 ### エディタ GUI（`AIEngineStudio.exe`）
 
@@ -421,4 +428,5 @@ AIEngine/
 | **Sprint 8（随時）** | マテリアルマップ：`normalTexture`（微分 TBN 接空間法線マップ）・`ormTexture`（R=AO/G=roughness/B=metallic）、既定フォールバックテクスチャ、ルートシグネチャに `t3`/`t4` テーブル追加、validate の PNG 検査、デモ木箱へ適応 | コア完了（`watch` スクショで金属バー/木目の差を確認・`validate --strict` PASS・playtest ALL OK） |
 | **Sprint 9（随時）** | ポストプロセス：3D シーンを専用 `sceneColor_` に描画し、FXAA＋軽量ブルームのフルスクリーンパスを追加。`render.fxaa`/`bloom`/`bloomThreshold` の parse/save/validate、HUD はポスト後に合成 | コア完了（FXAA/ブルーム ON/OFF の image-diff で差を確認・`validate --strict` PASS・playtest ALL OK） |
 | **Sprint 10（随時）** | MSAA 4x：3D シーンを 4x MSAA ターゲットへ描画し `ResolveSubresource` で `sceneColor_` へ解決。深度 4x、フォールバック 1x 自動判定、ポスト/HUD は 1x のまま、`shutdown` のリソース解放整理 | コア完了（Sprint 9 スクショとの image-diff で全オブジェクト輪郭に 1304 px の差を確認・`validate --strict` PASS・playtest ALL OK） |
-| **Sprint 11（随時）** | 決定論的パーティクル：`emitter` コンポーネント（rate/life/speed/size/rise/radius）、`Game::updateParticles`（xorshift・固定ステップ）、ダイヤメッシュの `DrawItem` 追加、validate 検査、デモに青・暖色の 2 エミッター | コア完了（`watch --frames 90` スクショで粒を確認・`validate --strict` PASS・playtest ALL OK・hash 維持。ビルボード/加算合成/半透明は次の候補） |
+| **Sprint 11（随時）** | 決定論的パーティクル：`emitter` コンポーネント（rate/life/speed/size/rise/radius）、`Game::updateParticles`（xorshift・固定ステップ）、ダイヤメッシュの `DrawItem` 追加、validate 検査、デモに青・暖色の 2 エミッター | コア完了（`watch --frames 90` スクショで粒を確認・`validate --strict` PASS・playtest ALL OK・hash 維持） |
+| **Sprint 12（随時）** | 音のステレオ定位：`audioListenerRight`＋`playEvent` のパン値、XAudio2 `SetOutputMatrix`（モノラル→ステレオの左右ゲイン）、play/watch/Studio の呼び出し更新 | コア完了（ビルド・playtest・validate・移植性ガード OK。OGG/HRTF・実機聴感テストは未対応） |

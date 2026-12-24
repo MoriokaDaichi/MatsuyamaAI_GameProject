@@ -1,6 +1,7 @@
 #pragma once
 #include "vecmath.h"
 
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -15,6 +16,15 @@ struct SoundEvent {
   Vec3 pos{0.0f, 0.0f, 0.0f};
   float volume = 1.0f;
 };
+
+// Horizontal right vector of the listener for stereo panning (forward = target - eye, projected to XZ).
+inline Vec3 audioListenerRight(const Vec3& eye, const Vec3& target) {
+  const float fx = target.x - eye.x;
+  const float fz = target.z - eye.z;
+  const float len = std::sqrt(fx * fx + fz * fz);
+  if (len < 1e-5f) return Vec3{1.0f, 0.0f, 0.0f};
+  return Vec3{-fz / len, 0.0f, fx / len};
+}
 
 struct AudioSfxDef {
   std::string name;  // event name
@@ -58,8 +68,9 @@ public:
   // Fades out all BGM voices (they are destroyed once silent).
   void stopBgm(float fadeSeconds = 0.4f);
 
-  // Plays a sound event with 3D attenuation relative to listenerPos (arena diagonal ~40 units).
-  void playEvent(const SoundEvent& ev, const Vec3& listenerPos);
+  // Plays a sound event with 3D attenuation relative to listenerPos and stereo panning for mono clips
+  // (listenerRight = horizontal right vector of the listener; see audioListenerRight()).
+  void playEvent(const SoundEvent& ev, const Vec3& listenerPos, const Vec3& listenerRight = Vec3{1.0f, 0.0f, 0.0f});
 
   // Advances fade ramps and reaps finished voices. Call once per frame with the frame delta time.
   void update(float dt);
