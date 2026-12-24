@@ -56,10 +56,13 @@ struct AudioEngine::Impl {
     int category = 0;            // 0 = sfx, 1 = bgm
     bool fadingOut = false;
     float appliedVolume = -1.0f;
+    float pan = 0.0f;            // -1 (left) .. +1 (right), applied to mono clips only
+    float appliedPan = 999.0f;
   };
 
   IXAudio2* xa = nullptr;
   IXAudio2MasteringVoice* master = nullptr;
+  int masterChannels = 2;
   AudioCfg cfg;
   float masterVol = 1.0f;
   float bgmVol = 1.0f;
@@ -130,7 +133,8 @@ struct AudioEngine::Impl {
     return clip;
   }
 
-  Voice* startVoice(const std::shared_ptr<Clip>& clip, float base, bool loop, int category, float fadeInSeconds) {
+  Voice* startVoice(const std::shared_ptr<Clip>& clip, float base, bool loop, int category, float fadeInSeconds,
+                    float pan = 0.0f) {
     if (!xa || !clip) return nullptr;
     IXAudio2SourceVoice* sv = nullptr;
     if (FAILED(xa->CreateSourceVoice(&sv, &clip->fmt))) return nullptr;
@@ -148,6 +152,7 @@ struct AudioEngine::Impl {
     v.clip = clip;
     v.base = base;
     v.category = category;
+    v.pan = std::clamp(pan, -1.0f, 1.0f);
     if (fadeInSeconds > 0.0f) {
       v.ramp = 0.0f;
       v.targetRamp = 1.0f;
@@ -159,8 +164,20 @@ struct AudioEngine::Impl {
     }
     voices.push_back(std::move(v));
     applyVolume(voices.back(), true);
+    applyPan(voices.back(), true);
     sv->Start(0);
     return &voices.back();
+  }
+
+  // Stereo pan for mono voices: linear balance (center = 1/1, hard left = 1/0, hard right = 0/1).
+  void applyPan(Voice& v, bool force) {
+    if (!v.source || !v.clip || masterChannels != 2) return;
+    if (v.clip->fmt.nChannels != 1) return;  // XAudio2 output matrices are identity-only for stereo sources on the master path
+    const float pan = std::clamp(v.pan, -1.0f, 1.0f);
+    if (!force && std::fabs(pan - v.appliedPan) < 0.002f) return;
+    const float matrix[2] = {pan > 0.0f ? 1.0f - pan : 1.0f, pan < 0.0f ? 1.0f + pan : 1.0f};
+    v.source->SetOutputMatrix(master, 1, 2, matrix);
+    v.appliedPan = pan;
   }
 
   void applyVolume(Voice& v, bool force) {
@@ -201,6 +218,16 @@ bool AudioEngine::init() {
   if (FAILED(xa->CreateMasteringVoice(&master))) {
     xa->Release();
     return false;
+  }
+  impl_->masterChannels = 2;
+  DWORD mask = 0;
+  if (SUCCEEDED(master->GetChannelMask(&mask))) {
+    int ch = 0;
+    while (mask) {
+      ch += static_cast<int>(mask & 1u);
+      mask >>= 1;
+    }
+    if (ch > 0) impl_->masterChannels = ch;
   }
   impl_->xa = xa;
   impl_->master = master;
@@ -253,7 +280,7 @@ void AudioEngine::stopBgm(float fadeSeconds) {
   }
 }
 
-void AudioEngine::playEvent(const SoundEvent& ev, const Vec3& listenerPos) {
+void AudioEngine::playEvent(const SoundEvent& ev, const Vec3& listenerPos, const Vec3& listenerRight) {
   if (!impl_->xa) return;
   const AudioSfxDef* def = impl_->findSfx(ev.name);
   if (!def) return;
@@ -269,7 +296,16 @@ void AudioEngine::playEvent(const SoundEvent& ev, const Vec3& listenerPos) {
   const float att = std::clamp(1.0f - dist / kMaxAudibleDistance, 0.0f, 1.0f);
   if (att <= 0.001f) return;
   const float base = def->volume * ev.volume * att;
-  impl_->startVoice(clip, base, false, 0, 0.0f);
+  // Stereo pan: project the horizontal direction to the sound onto the listener's right vector.
+  float pan = 0.0f;
+  const float relX = ev.pos.x - listenerPos.x;
+  const float relZ = ev.pos.z - listenerPos.z;
+  const float rl = std::sqrt(relX * relX + relZ * relZ);
+  const float ll = std::sqrt(listenerRight.x * listenerRight.x + listenerRight.z * listenerRight.z);
+  if (rl > 1e-4f && ll > 1e-4f) {
+    pan = std::clamp((relX * listenerRight.x + relZ * listenerRight.z) / (rl * ll), -1.0f, 1.0f) * 0.85f;
+  }
+  impl_->startVoice(clip, base, false, 0, 0.0f, pan);
 }
 
 void AudioEngine::update(float dt) {
