@@ -122,6 +122,8 @@ private:
 
   void createMesh(int slot, const std::vector<float>& verts);
   void createMeshes();
+  void uploadBufferToDefault(const void* data, UINT64 bytes, Microsoft::WRL::ComPtr<ID3D12Resource>& out,
+                             D3D12_RESOURCE_STATES finalState);
 
   // Descriptor / resource helpers
   D3D12_CPU_DESCRIPTOR_HANDLE srvCpu(UINT index) const;

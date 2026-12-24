@@ -446,20 +446,43 @@ void SceneGpu::shutdown() {
   device_.Reset();
 }
 
+// Sprint 23 (G): upload CPU data to a DEFAULT-heap buffer through a staging buffer and the shared upload list.
+void SceneGpu::uploadBufferToDefault(const void* data, UINT64 bytes, ComPtr<ID3D12Resource>& out,
+                                     D3D12_RESOURCE_STATES finalState) {
+  D3D12_RESOURCE_DESC bd = bufferDesc(bytes);
+  const D3D12_HEAP_PROPERTIES uploadHeap = heapProps(D3D12_HEAP_TYPE_UPLOAD);
+  const D3D12_HEAP_PROPERTIES defaultHeap = heapProps(D3D12_HEAP_TYPE_DEFAULT);
+  ComPtr<ID3D12Resource> staging;
+  check(device_->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                                         IID_PPV_ARGS(staging.GetAddressOf())),
+        "SceneGpu create staging buffer");
+  void* ptr = nullptr;
+  D3D12_RANGE readRange{0, 0};
+  check(staging->Map(0, &readRange, &ptr), "SceneGpu map staging buffer");
+  std::memcpy(ptr, data, static_cast<size_t>(bytes));
+  staging->Unmap(0, nullptr);
+  check(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                         IID_PPV_ARGS(out.GetAddressOf())),
+        "SceneGpu create default buffer");
+  check(uploadAlloc_->Reset(), "SceneGpu upload allocator Reset");
+  check(uploadCmd_->Reset(uploadAlloc_.Get(), nullptr), "SceneGpu upload cmd Reset");
+  uploadCmd_->CopyBufferRegion(out.Get(), 0, staging.Get(), 0, bytes);
+  D3D12_RESOURCE_BARRIER barrier{};
+  barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+  barrier.Transition.pResource = out.Get();
+  barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+  barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+  barrier.Transition.StateAfter = finalState;
+  uploadCmd_->ResourceBarrier(1, &barrier);
+  check(uploadCmd_->Close(), "SceneGpu upload cmd Close");
+  runUploadCommands();
+}
+
 void SceneGpu::createMesh(int slot, const std::vector<float>& verts) {
   const UINT64 bytes = verts.size() * sizeof(float);
   if (bytes == 0) throw std::runtime_error("mesh has no vertices");
   MeshGPU& m = meshes_[slot];
-  D3D12_RESOURCE_DESC bd = bufferDesc(bytes);
-  const D3D12_HEAP_PROPERTIES uploadHeap = heapProps(D3D12_HEAP_TYPE_UPLOAD);
-  check(device_->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
-                                         IID_PPV_ARGS(m.buf.GetAddressOf())),
-        "SceneGpu create mesh vertex buffer");
-  void* ptr = nullptr;
-  D3D12_RANGE readRange{0, 0};
-  check(m.buf->Map(0, &readRange, &ptr), "SceneGpu map mesh vertex buffer");
-  std::memcpy(ptr, verts.data(), static_cast<size_t>(bytes));
-  m.buf->Unmap(0, nullptr);
+  uploadBufferToDefault(verts.data(), bytes, m.buf, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
   m.vbv.BufferLocation = m.buf->GetGPUVirtualAddress();
   m.vbv.SizeInBytes = static_cast<UINT>(bytes);
   m.vbv.StrideInBytes = 8 * sizeof(float);
@@ -752,7 +775,6 @@ int SceneGpu::ensureModel(const std::string& relPath) {
     }
   }
 
-  const D3D12_HEAP_PROPERTIES uploadHeap = heapProps(D3D12_HEAP_TYPE_UPLOAD);
   std::vector<int> primitiveToPart(gm.primitives.size(), -1);
   for (size_t pi = 0; pi < gm.primitives.size(); ++pi) {
     const GltfPrimitive& gp = gm.primitives[pi];
@@ -760,22 +782,12 @@ int SceneGpu::ensureModel(const std::string& relPath) {
     const UINT64 vbBytes = static_cast<UINT64>(gp.vertices.size()) * sizeof(GltfVertex);
     const UINT64 ibBytes = static_cast<UINT64>(gp.indices.size()) * sizeof(uint32_t);
     if (vbBytes == 0 || ibBytes == 0) continue;
-    D3D12_RESOURCE_DESC vbd = bufferDesc(vbBytes);
-    D3D12_RESOURCE_DESC ibd = bufferDesc(ibBytes);
-    if (FAILED(device_->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &vbd, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                                nullptr, IID_PPV_ARGS(part.vb.GetAddressOf()))) ||
-        FAILED(device_->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &ibd, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                                nullptr, IID_PPV_ARGS(part.ib.GetAddressOf())))) {
+    try {
+      uploadBufferToDefault(gp.vertices.data(), vbBytes, part.vb, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+      uploadBufferToDefault(gp.indices.data(), ibBytes, part.ib, D3D12_RESOURCE_STATE_INDEX_BUFFER);
+    } catch (const std::exception&) {
       return markFailed("vertex/index buffer creation failed");
     }
-    void* ptr = nullptr;
-    D3D12_RANGE rr{0, 0};
-    if (FAILED(part.vb->Map(0, &rr, &ptr))) return markFailed("vertex buffer map failed");
-    std::memcpy(ptr, gp.vertices.data(), static_cast<size_t>(vbBytes));
-    part.vb->Unmap(0, nullptr);
-    if (FAILED(part.ib->Map(0, &rr, &ptr))) return markFailed("index buffer map failed");
-    std::memcpy(ptr, gp.indices.data(), static_cast<size_t>(ibBytes));
-    part.ib->Unmap(0, nullptr);
     part.vbv.BufferLocation = part.vb->GetGPUVirtualAddress();
     part.vbv.SizeInBytes = static_cast<UINT>(vbBytes);
     part.vbv.StrideInBytes = sizeof(GltfVertex);
