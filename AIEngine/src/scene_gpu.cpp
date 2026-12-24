@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -566,30 +567,44 @@ UINT SceneGpu::createWhiteTexture() {
 UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool* outOk) {
   if (outOk) *outOk = false;
   if (relPath.empty()) return fallbackSrv;
+  const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  const std::string failKey = relPath + "|fallback=" + std::to_string(fallbackSrv);
+  // Sprint 23 (D): cached entries skip all disk checks until the 0.5s refresh deadline.
+  for (const TexEntry& t : textures_) {
+    if ((t.key == relPath || t.key == failKey) && t.nextCheck > nowSec) {
+      if (t.key == relPath) {
+        if (outOk) *outOk = true;
+        return t.srvIndex;
+      }
+      return fallbackSrv;
+    }
+  }
+  const double nextCheck = nowSec + 0.5;
+  const auto fcStart = std::chrono::steady_clock::now();
   const std::string resolved = resolveAssetFile(relPath);
   if (resolved.empty()) {
-    // Cache the missing file (mtime 0) so the warning is emitted once; a newly created file gets a fresh mtime.
-    // Failure entries are keyed per fallback so the same broken path used as base/normal/ORM keeps the right default.
-    const std::string failKey = relPath + "|fallback=" + std::to_string(fallbackSrv);
-    for (const TexEntry& t : textures_) {
-      if (t.key == failKey && t.mtime == 0) return t.srvIndex;
-    }
     addAssetMessage("texture not found: " + relPath);
     TexEntry failed;
     failed.key = failKey;
     failed.mtime = 0;
+    failed.nextCheck = nextCheck;
     failed.srvIndex = fallbackSrv;
     textures_.push_back(std::move(failed));
+    frameFileCheckMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fcStart).count();
     return fallbackSrv;
   }
   const uint64_t m = fileMtimeOf(resolved);
-  const std::string failKey = relPath + "|fallback=" + std::to_string(fallbackSrv);
-  for (const TexEntry& t : textures_) {
+  frameFileCheckMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fcStart).count();
+  for (TexEntry& t : textures_) {
     if (t.key == relPath && t.mtime == m) {
+      t.nextCheck = nextCheck;
       if (outOk) *outOk = true;
       return t.srvIndex;
     }
-    if (t.key == failKey && t.mtime == m) return fallbackSrv;  // cached decode/upload failure
+    if (t.key == failKey && t.mtime == m) {
+      t.nextCheck = nextCheck;
+      return fallbackSrv;
+    }
   }
   std::vector<uint8_t> pixels;
   int w = 0, h = 0;
@@ -599,6 +614,7 @@ UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool*
     TexEntry failed;
     failed.key = failKey;
     failed.mtime = m;
+    failed.nextCheck = nextCheck;
     failed.srvIndex = fallbackSrv;
     textures_.push_back(std::move(failed));
     return fallbackSrv;
@@ -606,14 +622,15 @@ UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool*
   bool created = false;
   const UINT srv = uploadTextureFromBgra(pixels, w, h, &created);
   if (created) {
-    // uploadTextureFromBgra appended a TexEntry; stamp it with the path/mtime for the cache lookup.
     textures_.back().key = relPath;
     textures_.back().mtime = m;
+    textures_.back().nextCheck = nextCheck;
     if (outOk) *outOk = true;
   } else {
     TexEntry failed;
     failed.key = failKey;
     failed.mtime = m;
+    failed.nextCheck = nextCheck;
     failed.srvIndex = fallbackSrv;
     textures_.push_back(std::move(failed));
     return fallbackSrv;
@@ -623,19 +640,31 @@ UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool*
 
 int SceneGpu::ensureModel(const std::string& relPath) {
   if (relPath.empty()) return -1;
-  const std::string resolved = resolveAssetFile(relPath);
-  const uint64_t m = resolved.empty() ? 0 : fileMtimeOf(resolved);
+  const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   const auto found = modelIndex_.find(relPath);
   if (found != modelIndex_.end()) {
     const ModelEntry& existing = *models_[found->second];
+    if (existing.nextCheck > nowSec) return existing.failed ? -1 : found->second;
+  }
+  const double nextCheck = nowSec + 0.5;
+  const auto fcStart = std::chrono::steady_clock::now();
+  const std::string resolved = resolveAssetFile(relPath);
+  const uint64_t m = resolved.empty() ? 0 : fileMtimeOf(resolved);
+  frameFileCheckMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fcStart).count();
+  if (found != modelIndex_.end()) {
+    ModelEntry& existing = *models_[found->second];
     // Same mtime: reuse success or suppress repeated failures; a changed/created file is retried.
-    if (existing.mtime == m) return existing.failed ? -1 : found->second;
+    if (existing.mtime == m) {
+      existing.nextCheck = nextCheck;
+      return existing.failed ? -1 : found->second;
+    }
   }
   auto markFailed = [&](const std::string& why) -> int {
     addAssetMessage("model failed (" + why + "): " + relPath);
     auto e = std::make_unique<ModelEntry>();
     e->path = relPath;
     e->mtime = m;
+    e->nextCheck = nextCheck;
     e->failed = true;
     const int idx = static_cast<int>(models_.size());
     models_.push_back(std::move(e));
@@ -654,6 +683,7 @@ int SceneGpu::ensureModel(const std::string& relPath) {
   auto entry = std::make_unique<ModelEntry>();
   entry->path = relPath;
   entry->mtime = m;
+  entry->nextCheck = nextCheck;
 
   // Textures referenced by the glTF materials (embedded in GLB or external image files).
   std::vector<UINT> texSrv(gm.textures.size(), kDefaultWhiteSrv);
@@ -1243,6 +1273,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
 
   const UINT slot = frameSlot_ % kFrameSlots;
   lastSlot_ = slot;
+  frameFileCheckMs_ = 0.0;
   UINT frameDrawCalls = 0;
   UINT frameTriangles = 0;
   auto markTimestamp = [&](UINT index) {

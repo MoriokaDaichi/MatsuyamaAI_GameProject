@@ -70,6 +70,7 @@ public:
   UINT lastRecordedSlot() const { return lastSlot_; }
   bool readSlotStats(UINT slot, FrameStats& out) const;
   bool gpuTimingEnabled() const { return timingEnabled_; }
+  double lastFrameFileCheckMs() const { return frameFileCheckMs_; }
 
 private:
   struct MeshGPU {
@@ -81,6 +82,7 @@ private:
   struct TexEntry {
     std::string key;
     uint64_t mtime = 0;
+    double nextCheck = 0.0;  // Sprint 23: next time (steady seconds) to poll disk for changes
     UINT srvIndex = 1;
     int width = 0;
     int height = 0;
@@ -112,6 +114,7 @@ private:
   struct ModelEntry {
     std::string path;
     uint64_t mtime = 0;
+    double nextCheck = 0.0;  // Sprint 23: next time (steady seconds) to poll disk for changes
     std::vector<ModelPart> parts;
     std::vector<ModelInstance> instances;
     bool failed = false;
@@ -177,6 +180,7 @@ private:
   UINT lastSlot_ = 0;
   UINT slotDrawCalls_[4]{};
   UINT slotTriangles_[4]{};
+  double frameFileCheckMs_ = 0.0;  // Sprint 23: time spent in asset file existence/mtime checks during record()
 
   // Synchronous upload command objects (textures / models).
   Microsoft::WRL::ComPtr<ID3D12CommandAllocator> uploadAlloc_;

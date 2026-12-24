@@ -1132,6 +1132,10 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   items.reserve(def.entities.size() + 64);
   std::vector<double> frameMs;
   std::vector<double> cpuWorkMs;
+  std::vector<double> simMsVec;
+  std::vector<double> buildDrawListMsVec;
+  std::vector<double> fileCheckMsVec;
+  std::vector<double> otherRecordMsVec;
   std::vector<double> gpuWaitMs;
   std::vector<double> presentMs;
   std::vector<double> gpuTotalMs;
@@ -1162,9 +1166,11 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
     prevIndex = f;
     const InputState in = bot.decide(game);
     game.step(in, kFixedDt);
-    game.buildDrawList(items);
     const BenchClock::time_point simEnd = BenchClock::now();
     const double simMs = benchMs(frameStart, simEnd);
+    game.buildDrawList(items);
+    const BenchClock::time_point buildEnd = BenchClock::now();
+    const double buildMs = benchMs(simEnd, buildEnd);
 
     HudFrameInput hud;
     hud.cfg = &game.scene.hud;
@@ -1176,7 +1182,13 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
 
     if (f >= warmup) {
       ++measuredCount;
-      cpuWorkMs.push_back(simMs + rend.lastCpuRecordMs());
+      const double fileCheckMs = rend.lastFileCheckMs();
+      const double otherRecordMs = std::max(0.0, rend.lastCpuRecordMs() - fileCheckMs);
+      cpuWorkMs.push_back(simMs + buildMs + rend.lastCpuRecordMs());
+      simMsVec.push_back(simMs);
+      buildDrawListMsVec.push_back(buildMs);
+      fileCheckMsVec.push_back(fileCheckMs);
+      otherRecordMsVec.push_back(otherRecordMs);
       gpuWaitMs.push_back(rend.lastGpuWaitMs());
       presentMs.push_back(rend.lastPresentMs());
     }
@@ -1239,6 +1251,14 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   rep.set("frames", Json::makeNumber(measuredCount));
   rep.set("frameMs", timingSummaryJson(frameSummary));
   rep.set("cpuWorkMs", timingSummaryJson(cpuSummary));
+  {
+    Json br = Json::makeObject();
+    br.set("simMs", timingSummaryJson(summarizeTimings(simMsVec)));
+    br.set("buildDrawListMs", timingSummaryJson(summarizeTimings(buildDrawListMsVec)));
+    br.set("fileCheckMs", timingSummaryJson(summarizeTimings(fileCheckMsVec)));
+    br.set("otherRecordMs", timingSummaryJson(summarizeTimings(otherRecordMsVec)));
+    rep.set("cpuWorkBreakdown", br);
+  }
   rep.set("gpuWaitMs", timingSummaryJson(waitSummary));
   rep.set("presentMs", timingSummaryJson(presentSummary));
   Json gpuObj = Json::makeObject();

@@ -50,6 +50,7 @@ public:
   double lastGpuWaitMs() const { return lastGpuWaitMs_; }
   double lastPresentMs() const { return lastPresentMs_; }
   double lastCpuRecordMs() const { return lastCpuRecordMs_; }
+  double lastFileCheckMs() const { return lastFileCheckMs_; }
   bool hasCompletedStats() const { return hasCompletedStats_; }
   const FrameStats& lastCompletedStats() const { return lastCompletedStats_; }
   unsigned long long lastCompletedFrameIndex() const { return lastCompletedFrameIndex_; }
@@ -94,6 +95,7 @@ private:
   double lastGpuWaitMs_ = 0.0;
   double lastPresentMs_ = 0.0;
   double lastCpuRecordMs_ = 0.0;
+  double lastFileCheckMs_ = 0.0;
   bool hasCompletedStats_ = false;
   FrameStats lastCompletedStats_{};
   unsigned long long lastCompletedFrameIndex_ = 0;

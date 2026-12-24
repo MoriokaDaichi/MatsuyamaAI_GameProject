@@ -100,6 +100,7 @@ void Renderer::init(HWND hwnd, int width, int height, const std::string& shaderP
   lastGpuWaitMs_ = 0.0;
   lastPresentMs_ = 0.0;
   lastCpuRecordMs_ = 0.0;
+  lastFileCheckMs_ = 0.0;
   hasCompletedStats_ = false;
   lastCompletedStats_ = FrameStats{};
   lastCompletedFrameIndex_ = 0;
@@ -273,6 +274,7 @@ void Renderer::render(const CameraState& cam, const RenderCfg& rc, const std::ve
 
   // Scene pass (+ optional HUD 2D pass) into offscreen target (ends in PIXEL_SHADER_RESOURCE state).
   scene_.record(cmd_.Get(), cam, rc, items, hud);
+  lastFileCheckMs_ = scene_.lastFrameFileCheckMs();
   ID3D12Resource* color = scene_.colorResource();
 
   // Offscreen -> COPY_SOURCE, blit to backbuffer, optional readback.
