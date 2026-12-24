@@ -182,6 +182,9 @@ GltfModel loadGltfModel(const std::string& path) {
         gp.textureIndex = textureSourceForTexture(mat.pbr_metallic_roughness.base_color_texture.texture);
         gp.normalTextureIndex = textureSourceForTexture(mat.normal_texture.texture);
         gp.ormTextureIndex = textureSourceForTexture(mat.pbr_metallic_roughness.metallic_roughness_texture.texture);
+        const cgltf_texture* occlusionTex = mat.occlusion_texture.texture;
+        const cgltf_texture* ormTex = mat.pbr_metallic_roughness.metallic_roughness_texture.texture;
+        gp.ormHasAo = occlusionTex && ormTex && ormTex->image && occlusionTex->image == ormTex->image;
       }
       out.primitives.push_back(std::move(gp));
       meshPrimitiveIndices[m].push_back(static_cast<int>(out.primitives.size() - 1));

@@ -77,6 +77,7 @@ private:
     UINT ormSrvIndex = 1;
     bool hasNormal = false;
     bool hasOrm = false;
+    bool ormHasAo = false;  // R channel of the ORM texture is ambient occlusion
   };
 
   struct ModelInstance {

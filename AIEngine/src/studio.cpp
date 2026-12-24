@@ -1344,8 +1344,8 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
     if (ImGui::CollapsingHeader("マテリアル", ImGuiTreeNodeFlags_DefaultOpen)) {
       changed |= colorEdit3("ベースカラー", e.color);
       changed |= colorEdit3("発光色", e.emissive, kHdr);
-      changed |= ImGui::SliderFloat("金属度 (metallic)", &e.metallic, 0.0f, 1.0f, "%.2f");
-      changed |= ImGui::SliderFloat("粗さ (roughness)", &e.roughness, 0.0f, 1.0f, "%.2f");
+      changed |= ImGui::SliderFloat("金属度 (metallic)", &e.metallic, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+      changed |= ImGui::SliderFloat("粗さ (roughness)", &e.roughness, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
       if (!e.ormTexture.empty()) ImGui::TextDisabled("ORM テクスチャ指定中は metallic/roughness より ORM が優先されます");
       changed |= ImGui::Checkbox("グリッド床シェーダー", &e.grid);
     }
@@ -1383,12 +1383,12 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
     if (ImGui::CollapsingHeader("パーティクル (emitter)")) {
       changed |= ImGui::Checkbox("パーティクルを放出する", &e.emitter);
       if (e.emitter) {
-        changed |= ImGui::DragFloat("放出レート (個/秒)", &e.emitRate, 0.2f, 0.1f, 120.0f, "%.1f");
-        changed |= ImGui::DragFloat("寿命 (秒)", &e.emitLife, 0.05f, 0.05f, 20.0f, "%.2f");
-        changed |= ImGui::DragFloat("放射速度", &e.emitSpeed, 0.02f, 0.0f, 20.0f, "%.2f");
-        changed |= ImGui::DragFloat("粒サイズ", &e.emitSize, 0.005f, 0.005f, 3.0f, "%.3f");
-        changed |= ImGui::DragFloat("上昇速度 (rise)", &e.emitRise, 0.02f, -10.0f, 10.0f, "%.2f");
-        changed |= ImGui::DragFloat("発生半径", &e.emitRadius, 0.01f, 0.0f, 10.0f, "%.2f");
+        changed |= ImGui::DragFloat("放出レート (個/秒)", &e.emitRate, 0.2f, 0.1f, 120.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+        changed |= ImGui::DragFloat("寿命 (秒)", &e.emitLife, 0.05f, 0.05f, 20.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        changed |= ImGui::DragFloat("放射速度", &e.emitSpeed, 0.02f, 0.0f, 20.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        changed |= ImGui::DragFloat("粒サイズ", &e.emitSize, 0.005f, 0.005f, 3.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+        changed |= ImGui::DragFloat("上昇速度 (rise)", &e.emitRise, 0.02f, -10.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        changed |= ImGui::DragFloat("発生半径", &e.emitRadius, 0.01f, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
         ImGui::TextDisabled("色は上のマテリアル設定 (ベースカラー/発光色) を継承。最大 512 粒");
       }
     }
@@ -1463,13 +1463,13 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
     changed |= colorEdit3("環境光", st.sceneDef.render.ambient);
     changed |= dragFloat3("太陽方向", st.sceneDef.render.sunDir, 0.02f, -5.0f, 5.0f);
     ImGui::SeparatorText("露出・グレーディング (Sprint 13)");
-    changed |= ImGui::SliderFloat("露出 (exposure)", &st.sceneDef.render.exposure, 0.1f, 4.0f, "%.2f");
-    changed |= ImGui::SliderFloat("彩度 (saturation)", &st.sceneDef.render.saturation, 0.0f, 2.0f, "%.2f");
-    changed |= ImGui::SliderFloat("コントラスト (contrast)", &st.sceneDef.render.contrast, 0.5f, 2.0f, "%.2f");
+    changed |= ImGui::SliderFloat("露出 (exposure)", &st.sceneDef.render.exposure, 0.1f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    changed |= ImGui::SliderFloat("彩度 (saturation)", &st.sceneDef.render.saturation, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    changed |= ImGui::SliderFloat("コントラスト (contrast)", &st.sceneDef.render.contrast, 0.5f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     ImGui::SeparatorText("ポストプロセス (Sprint 9)");
     changed |= ImGui::Checkbox("FXAA", &st.sceneDef.render.fxaa);
-    changed |= ImGui::SliderFloat("ブルーム強度 (bloom)", &st.sceneDef.render.bloom, 0.0f, 3.0f, "%.2f");
-    changed |= ImGui::SliderFloat("ブルームしきい値 (bloomThreshold)", &st.sceneDef.render.bloomThreshold, 0.0f, 1.5f, "%.2f");
+    changed |= ImGui::SliderFloat("ブルーム強度 (bloom)", &st.sceneDef.render.bloom, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    changed |= ImGui::SliderFloat("ブルームしきい値 (bloomThreshold)", &st.sceneDef.render.bloomThreshold, 0.0f, 1.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     ImGui::TextDisabled("MSAA 4x は 4x 対応 GPU で自動適用 (Sprint 10)。変更は再生ビューに即時反映されます。");
   }
   if (ImGui::CollapsingHeader("サウンド設定 (audio)")) {

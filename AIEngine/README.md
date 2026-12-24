@@ -181,7 +181,7 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - **ORM マップ**: チャンネルは **R=AO / G=roughness / B=metallic**。指定したエンティティでは `metallic` / `roughness` のスカラー値より ORM を優先し、AO はアンビエント拡散と IBL スペキュラ（間接光）に乗算します。直接光（太陽・ローカルライト）は AO の影響を受けません。
 - **シェーダ/ルートシグネチャ**: テクスチャレジスタ `t0`（ベース）・`t1`（シャドウ）に加え、`t3`（法線マップ）・`t4`（ORM）を追加。ルートシグネチャは descriptor table 4 本（param4..7）になりました。b2 の `gMaterial = (metallic, roughness, hasNormalMap, hasOrmMap)` でサンプリング有無を切り替えます。既定テクスチャは初期化時に SRV ヒープへ 1×1 で作成します。
 - **デモ**: `crate_01` / `crate_02` に `crate_normal.png` / `crate_orm.png` を設定。`crate.png` の輝度からプランクの溝を法線に、彩度の低い金属バー・ビスを metallic にする ORM を生成しています（`assets/textures/crate_{normal,orm}.png`）。
-- **glTF/GLB マップ（Sprint 15）**: モデルのマテリアルから `normalTexture`（緑チャネルは glTF の +Y 規約に合わせてシェーダ内で反転）と `metallicRoughnessTexture`（G=roughness / B=metallic、R=AO として ORM と同様に使用）を読み込み、モデル描画でも法線マップ・ORM を適用します。テクスチャは GLB 埋め込み・data URI・外部画像に対応。`occlusionTexture` 単独の指定は未使用です（メタリック/ラフネステクスチャに AO が同梱されている ORM 前提）。glTF の metallic/roughness 係数はテクスチャがある場合 ORM 値で上書きされます（乗算ではなく置換）。一時的なデータ URI 埋め込み glTF（木箱テクスチャ＋法線＋ORM）で読み込み・描画を確認済みです。
+- **glTF/GLB マップ（Sprint 15）**: モデルのマテリアルから `normalTexture`（緑チャネルは glTF の +Y 規約に合わせてシェーダ内で反転）と `metallicRoughnessTexture`（G=roughness / B=metallic。R は `occlusionTexture` が同じ画像を指すときだけ AO として使用）を読み込み、モデル描画でも法線マップ・ORM を適用します。テクスチャは GLB 埋め込み・data URI・外部画像に対応。`occlusionTexture` 単独の指定は未使用です（メタリック/ラフネステクスチャに AO が同梱されている ORM 前提）。glTF の metallic/roughness 係数はテクスチャがある場合 ORM 値で上書きされます（乗算ではなく置換）。一時的なデータ URI 埋め込み glTF（木箱テクスチャ＋法線＋ORM）で読み込み・描画を確認済みです。
 
 ### ポストプロセス：FXAA・軽量ブルーム（Sprint 9）／MSAA 4x（Sprint 10）
 

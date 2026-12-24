@@ -38,6 +38,8 @@ constexpr UINT kTextureSrvStart = 1; // SRV index 0 = shadow map, 1 = default wh
 constexpr UINT kDefaultWhiteSrv = 1;
 constexpr UINT kMaxImageDim = 4096;
 constexpr int kMaxLights = kMaxSceneLights;
+constexpr float kOrmNoAo = 1.0f;    // gMaterial.w: ORM map supplies roughness / metallic only
+constexpr float kOrmWithAo = 2.0f;  // gMaterial.w: ORM map also supplies AO in R
 
 struct FrameConstants {
   XMFLOAT4X4 viewProj;
@@ -711,6 +713,7 @@ int SceneGpu::ensureModel(const std::string& relPath) {
     if (gp.ormTextureIndex >= 0 && gp.ormTextureIndex < static_cast<int>(texSrv.size()) &&
         texOk[static_cast<size_t>(gp.ormTextureIndex)]) {
       part.hasOrm = true;
+      part.ormHasAo = gp.ormHasAo;
       part.ormSrvIndex = texSrv[static_cast<size_t>(gp.ormTextureIndex)];
     }
     primitiveToPart[pi] = static_cast<int>(entry->parts.size());
@@ -1389,7 +1392,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
           // gColor.a carries the normal-map green-channel flip flag for glTF (OpenGL +Y normal maps).
           const float col[8] = {part.baseColor[0] * it.color.x, part.baseColor[1] * it.color.y,
                                 part.baseColor[2] * it.color.z, part.hasNormal ? 1.0f : 0.0f,
-                                part.metallic, part.roughness, part.hasNormal ? 1.0f : 0.0f, part.hasOrm ? 1.0f : 0.0f};
+                                part.metallic, part.roughness, part.hasNormal ? 1.0f : 0.0f, part.hasOrm ? (part.ormHasAo ? kOrmWithAo : kOrmNoAo) : 0.0f};
           cmd->SetGraphicsRoot32BitConstants(2, 8, col, 0);
           const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, 0.0f};
           cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);
@@ -1416,7 +1419,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     const UINT normalSrv = ensureTexture(it.normalTexture, flatNormalSrv_, &normalOk);
     const UINT ormSrv = ensureTexture(it.ormTexture, defaultOrmSrv_, &ormOk);
     const float col[8] = {color.x, color.y, color.z, 0.0f, it.metallic, it.roughness,
-                          normalOk ? 1.0f : 0.0f, ormOk ? 1.0f : 0.0f};
+                          normalOk ? 1.0f : 0.0f, ormOk ? kOrmWithAo : 0.0f};
     cmd->SetGraphicsRoot32BitConstants(2, 8, col, 0);
     const float flags = it.grid ? 1.0f : 0.0f;
     const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, flags};

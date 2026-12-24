@@ -28,6 +28,7 @@ struct GltfPrimitive {
   int textureIndex = -1;        // baseColor texture source index (-1 = no texture)
   int normalTextureIndex = -1;  // normalTexture source index (-1 = none; glTF +Y up convention, flipped on upload-to-shader side)
   int ormTextureIndex = -1;     // metallicRoughness texture (G=roughness, B=metallic, R=AO when ORM-packed)
+  bool ormHasAo = false;        // true when occlusionTexture uses the same image (glTF leaves R undefined otherwise)
 };
 
 struct GltfInstance {

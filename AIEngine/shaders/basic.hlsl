@@ -218,7 +218,9 @@ float4 PSMain(PSInput input) : SV_TARGET
         float3 dp1perp = cross(n, dp1);
         float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
         float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
-        float invmax = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-8));
+        // ddy points down the screen in D3D, so the determinant is negative here and T/B come out negated: restore the sign.
+        float handedness = (dot(dp1, dp2perp) < 0.0) ? -1.0 : 1.0;
+        float invmax = handedness * rsqrt(max(max(dot(T, T), dot(B, B)), 1e-8));
         float3 nt = gNormalMap.Sample(gSampler, input.uv).xyz * 2.0 - 1.0;
         if (gColor.a > 0.5) nt.y = -nt.y;  // glTF normal maps: OpenGL (+Y up) -> engine TBN (+V down)
         n = normalize(T * (nt.x * invmax) + B * (nt.y * invmax) + n * max(nt.z, 0.05));
@@ -230,7 +232,7 @@ float4 PSMain(PSInput input) : SV_TARGET
     if (gMaterial.w > 0.5)
     {
         float3 orm = gOrmMap.Sample(gSampler, input.uv).rgb;
-        ao = saturate(orm.r);
+        if (gMaterial.w > 1.5) ao = saturate(orm.r);  // 1 = roughness/metallic only, 2 = R channel holds AO
         roughness = clamp(orm.g, 0.045, 1.0);
         metallic = saturate(orm.b);
     }
