@@ -233,6 +233,12 @@
       "trigger": { "radius": 2.5 }
     },
     {
+      "id": "glass_cube", "mesh": "cube",
+      "transform": { "pos": [2.0, 1.0, 4.0], "scale": [1.6, 1.6, 1.6] },
+      "color": [0.55, 0.85, 1.0], "emissive": [0.02, 0.06, 0.08],
+      "roughness": 0.12, "opacity": 0.35
+    },
+    {
       "id": "motes_center", "mesh": "diamond",
       "transform": { "pos": [0.0, 2.8, -1.0], "scale": [0.02, 0.02, 0.02] },
       "color": [0.45, 0.85, 1.0], "emissive": [0.18, 0.55, 0.95],

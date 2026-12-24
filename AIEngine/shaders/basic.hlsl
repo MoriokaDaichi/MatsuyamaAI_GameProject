@@ -29,8 +29,9 @@ cbuffer Object : register(b1)
 
 cbuffer Material : register(b2)
 {
-    float4 gColor;         // rgb: base color (multiplied with texture, sRGB-authored)
-    float4 gMaterial;      // x: metallic (0..1), y: roughness (0..1)
+    float4 gColor;         // rgb: base color (multiplied with texture, sRGB-authored); a: glTF normal-map flip flag
+    float4 gMaterial;      // x: metallic, y: roughness, z: normal-map flag, w: ORM mode (0 none, 1 rough/metal, 2 +AO)
+    float4 gExtra;         // x: opacity (1 = opaque; < 1 for alpha-blended transparent pass)
 };
 
 cbuffer Material2 : register(b3)
@@ -292,7 +293,7 @@ float4 PSMain(PSInput input) : SV_TARGET
     float fog = saturate(1.0 - exp(-distCam * gSunDir.w));
     color = lerp(color, toLinear(gFogColor.rgb), fog);
 
-    return float4(grade(color), 1.0);
+    return float4(grade(color), saturate(gExtra.x));
 }
 
 // ------------------------------------------------------------------ Shadow depth pass

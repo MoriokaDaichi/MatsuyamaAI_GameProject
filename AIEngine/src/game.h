@@ -33,6 +33,7 @@ struct DrawItem {
   Vec3 emissive{0.0f, 0.0f, 0.0f};
   float metallic = 0.0f;  // 0 = dielectric, 1 = metal
   float roughness = 0.5f; // 0 = mirror, 1 = rough
+  float opacity = 1.0f;   // 1 = opaque; < 1 = alpha-blended (procedural meshes only)
   float yaw = 0.0f;
   bool grid = false;
   bool sprite = false;  // additive camera-facing billboard particle (Sprint 16; uses emissive + color)
