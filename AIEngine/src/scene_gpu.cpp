@@ -33,7 +33,7 @@ constexpr float kShadowExtent = 26.0f;
 constexpr float kShadowDepthRange = 140.0f;
 constexpr float kShadowBias = 0.0012f;
 constexpr UINT kFrameSlots = 4;
-constexpr UINT kFrameCbFloats = 208;  // 832 bytes per slot (frame + 8 lights + grading + camera + sun color)
+constexpr UINT kFrameCbFloats = 256;  // 1024 bytes per slot (196 floats used); root CBV addresses must be 256-byte aligned
 constexpr UINT kTextureSrvStart = 1; // SRV index 0 = shadow map, 1 = default white texture
 constexpr UINT kDefaultWhiteSrv = 1;
 constexpr UINT kMaxImageDim = 4096;
@@ -60,6 +60,8 @@ struct FrameConstants {
   float sunColor[4];      // rgb sun color multiplier, w sun intensity (Sprint 18)
 };
 static_assert(sizeof(FrameConstants) <= kFrameCbFloats * sizeof(float), "FrameConstants must fit in one CB slot");
+static_assert(kFrameCbFloats * sizeof(float) % D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT == 0,
+              "each CB slot must start on a 256-byte boundary");
 
 std::string hrText(HRESULT hr) {
   char buf[32];

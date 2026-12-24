@@ -1465,8 +1465,15 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
     changed |= ImGui::DragFloat("フォグ濃度", &st.sceneDef.render.fogDensity, 0.0005f, 0.0f, 0.2f, "%.4f");
     changed |= colorEdit3("環境光", st.sceneDef.render.ambient);
     changed |= dragFloat3("太陽方向", st.sceneDef.render.sunDir, 0.02f, -5.0f, 5.0f);
-    changed |= colorEdit3("太陽色", st.sceneDef.render.sunColor);
-    changed |= ImGui::SliderFloat("太陽強度 (sunIntensity)", &st.sceneDef.render.sunIntensity, 0.0f, 12.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    if (colorEdit3("太陽色", st.sceneDef.render.sunColor, kHdr)) {
+      // Keep typed values inside the range loadScene() accepts, otherwise the saved scene could not be reopened.
+      constexpr float kMaxSunColor = 4.0f;
+      Vec3& sunColor = st.sceneDef.render.sunColor;
+      sunColor = Vec3(std::clamp(sunColor.x, 0.0f, kMaxSunColor), std::clamp(sunColor.y, 0.0f, kMaxSunColor),
+                      std::clamp(sunColor.z, 0.0f, kMaxSunColor));
+      changed = true;
+    }
+    changed |= ImGui::SliderFloat("太陽強度 (sunIntensity)", &st.sceneDef.render.sunIntensity, 0.0f, 20.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     ImGui::SeparatorText("露出・グレーディング (Sprint 13)");
     changed |= ImGui::SliderFloat("露出 (exposure)", &st.sceneDef.render.exposure, 0.1f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     changed |= ImGui::SliderFloat("彩度 (saturation)", &st.sceneDef.render.saturation, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
@@ -1495,8 +1502,9 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
     for (int li = 0; li < static_cast<int>(lights.size()); ++li) {
       LightDef& l = lights[static_cast<size_t>(li)];
       ImGui::PushID(7000 + li);
-      char hdr[96];
-      std::snprintf(hdr, sizeof(hdr), "%s #%d  (%.1f, %.1f, %.1f)  強度 %.2f", l.type.c_str(), li + 1, l.pos.x, l.pos.y,
+      // "###light" keeps the header ID stable while the displayed values change (otherwise it closes mid-drag).
+      char hdr[128];
+      std::snprintf(hdr, sizeof(hdr), "%s #%d  (%.1f, %.1f, %.1f)  強度 %.2f###light", l.type.c_str(), li + 1, l.pos.x, l.pos.y,
                     l.pos.z, l.intensity);
       if (ImGui::CollapsingHeader(hdr)) {
         static const char* kLightTypes[2] = {"point", "spot"};
@@ -1506,14 +1514,35 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
           changed = true;
         }
         changed |= dragFloat3("位置", l.pos, 0.05f, -100.0f, 100.0f);
-        changed |= colorEdit3("ライト色", l.color);
+        if (colorEdit3("ライト色", l.color)) {
+          l.color = Vec3(std::clamp(l.color.x, 0.0f, 1.0f), std::clamp(l.color.y, 0.0f, 1.0f),
+                         std::clamp(l.color.z, 0.0f, 1.0f));
+          changed = true;
+        }
         changed |= ImGui::DragFloat("強度 (intensity)", &l.intensity, 0.05f, 0.0f, 40.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
         changed |= ImGui::DragFloat("範囲 (range)", &l.range, 0.1f, 0.5f, 100.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
         if (l.type == "spot") {
-          changed |= dragFloat3("照射方向 (dir)", l.dir, 0.02f, -5.0f, 5.0f);
-          changed |= ImGui::SliderFloat("内側コーン (度)", &l.innerConeDeg, 0.0f, 89.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-          changed |= ImGui::SliderFloat("外側コーン (度)", &l.outerConeDeg, 0.0f, 89.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-          ImGui::TextDisabled("0 <= inner < outer <= 89 が必要。方向は非ゼロ");
+          // loadScene() rejects inner >= outer and validate rejects a zero direction, so never store either.
+          constexpr float kMaxConeDeg = 89.0f;
+          constexpr float kMinConeGapDeg = 0.5f;
+          constexpr float kMinDirLenSq = 1e-4f;
+          Vec3 dir = l.dir;
+          if (dragFloat3("照射方向 (dir)", dir, 0.02f, -5.0f, 5.0f) &&
+              dir.x * dir.x + dir.y * dir.y + dir.z * dir.z > kMinDirLenSq) {
+            l.dir = dir;
+            changed = true;
+          }
+          if (ImGui::SliderFloat("内側コーン (度)", &l.innerConeDeg, 0.0f, kMaxConeDeg - kMinConeGapDeg, "%.1f",
+                                 ImGuiSliderFlags_AlwaysClamp)) {
+            l.outerConeDeg = std::max(l.outerConeDeg, l.innerConeDeg + kMinConeGapDeg);
+            changed = true;
+          }
+          if (ImGui::SliderFloat("外側コーン (度)", &l.outerConeDeg, kMinConeGapDeg, kMaxConeDeg, "%.1f",
+                                 ImGuiSliderFlags_AlwaysClamp)) {
+            l.innerConeDeg = std::min(l.innerConeDeg, l.outerConeDeg - kMinConeGapDeg);
+            changed = true;
+          }
+          ImGui::TextDisabled("内側 < 外側 になるよう自動調整されます (0..89)");
         }
         bool removeLight = false;
         if (ImGui::Button("このライトを削除")) removeLight = true;
