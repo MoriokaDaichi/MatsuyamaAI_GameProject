@@ -3048,15 +3048,16 @@ int main(int argc, char** argv) {
     if (FAILED(dx.cmd->Close())) { studioLog(LogLevel::Error, "cmd Close failed"); break; }
     ID3D12CommandList* lists[] = {dx.cmd.Get()};
     dx.queue->ExecuteCommandLists(1, lists);
-    const UINT64 sig = ++dx.fenceValue;
-    if (FAILED(dx.queue->Signal(dx.fence.Get(), sig))) { studioLog(LogLevel::Error, "fence Signal failed"); break; }
-    dx.lastSignaled = sig;
     const HRESULT hrp = dx.swap->Present(1, 0);
-    dx.pollGpuErrors();
     if (FAILED(hrp)) {
       logf(LogLevel::Error, "Present failed (%s)", hrText(hrp).c_str());
       break;
     }
+    // Signal after Present so waitIdle() also waits for the presented backbuffer (same order as Renderer::render).
+    const UINT64 sig = ++dx.fenceValue;
+    if (FAILED(dx.queue->Signal(dx.fence.Get(), sig))) { studioLog(LogLevel::Error, "fence Signal failed"); break; }
+    dx.lastSignaled = sig;
+    dx.pollGpuErrors();
     st.uiFrame++;
   }
 
