@@ -311,8 +311,6 @@ static std::string pad5(int v) {
   return std::string(b);
 }
 
-// Caps manual play and watch to real-time 60 Hz. Present(1, 0) does not always block in windowed flip mode
-// (occluded / DWM composition), which previously made the simulation run several times faster than real time.
 // High-resolution FPS limiter for play (Sprint 22). fpsLimit <= 0 = unlimited.
 static void waitForFpsLimit(HANDLE timer, std::chrono::steady_clock::time_point& next, int fpsLimit) {
   if (fpsLimit <= 0) return;
@@ -335,6 +333,8 @@ static void waitForFpsLimit(HANDLE timer, std::chrono::steady_clock::time_point&
   }
 }
 
+// Caps manual play and watch to real-time 60 Hz. Present(1, 0) does not always block in windowed flip mode
+// (occluded / DWM composition), which previously made the simulation run several times faster than real time.
 static void paceFrame(std::chrono::steady_clock::time_point& nextFrame) {
   using clock = std::chrono::steady_clock;
   nextFrame += std::chrono::microseconds(16667);
@@ -526,6 +526,7 @@ static int runPlay(const Options& opt, const SceneDef& def) {
   auto nextFrame = std::chrono::steady_clock::now();
   HANDLE fpsTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
   double simAccum = 0.0;
+  float pausedAlpha = 1.0f;
   double gifAccum = 0.0;
   bool jumpQueued = false;
   bool prevJumpHeld = false;
@@ -574,6 +575,7 @@ static int runPlay(const Options& opt, const SceneDef& def) {
         } else if (action == "pause") {
           if (!title && !paused) {
             paused = true;
+            pausedAlpha = clampf(static_cast<float>(simAccum / kFixedDt), 0.0f, 1.0f);
             std::cout << "[play] paused (click)\n";
           }
         } else if (action == "restart") {
@@ -581,6 +583,9 @@ static int runPlay(const Options& opt, const SceneDef& def) {
           soundCursor = 0;
           paused = false;
           title = false;
+          simAccum = 0.0;
+          pausedAlpha = 1.0f;
+          jumpQueued = false;
           std::cout << "[play] reset (click)\n";
         } else if (action == "save") {
           if (!title) {
@@ -595,6 +600,9 @@ static int runPlay(const Options& opt, const SceneDef& def) {
             if (readSaveFile("saves/slot1.json", game, loadErr)) {
               soundCursor = 0;
               paused = false;
+              simAccum = 0.0;
+              pausedAlpha = 1.0f;
+              jumpQueued = false;
               std::cout << "[play] loaded saves/slot1.json (frame " << game.frame << ")\n";
             } else {
               std::cout << "[play] load failed: " << loadErr << "\n";
@@ -625,6 +633,9 @@ static int runPlay(const Options& opt, const SceneDef& def) {
       soundCursor = 0;
       paused = false;
       title = false;
+      simAccum = 0.0;
+      pausedAlpha = 1.0f;
+      jumpQueued = false;
       std::cout << "[play] reset\n";
     }
     prevR = r;
@@ -632,6 +643,7 @@ static int runPlay(const Options& opt, const SceneDef& def) {
     const bool p = kd(vkPause);
     if (!title && p && !prevPause) {
       paused = !paused;
+      if (paused) pausedAlpha = clampf(static_cast<float>(simAccum / kFixedDt), 0.0f, 1.0f);
       std::cout << (paused ? "[play] paused\n" : "[play] resumed\n");
     }
     prevPause = p;
@@ -648,6 +660,9 @@ static int runPlay(const Options& opt, const SceneDef& def) {
       if (readSaveFile("saves/slot1.json", game, loadErr)) {
         soundCursor = 0;
         paused = false;
+        simAccum = 0.0;
+        pausedAlpha = 1.0f;
+        jumpQueued = false;
         std::cout << "[play] loaded saves/slot1.json (frame " << game.frame << ")\n";
       } else {
         std::cout << "[play] load failed: " << loadErr << "\n";
@@ -685,15 +700,16 @@ static int runPlay(const Options& opt, const SceneDef& def) {
           }
         }
       }
-      // Discard time beyond the 4-step catch-up cap (Sprint 22).
-      if (simAccum > kFixedDt * 4.0) simAccum = 0.0;
+      // Keep only the sub-step remainder; discard time beyond the 4-step catch-up cap (Sprint 22).
+      if (simAccum >= kFixedDt) simAccum = std::fmod(simAccum, static_cast<double>(kFixedDt));
     } else {
-      simAccum = 0.0;
+      if (title) simAccum = 0.0;  // paused keeps simAccum/alpha so resuming continues from the same interpolation
       prevJumpHeld = kd(vkJump) || pad.jump;
     }
     if (steamOn) steam.runCallbacks();
     audio.update(static_cast<float>(frameDt > 0.0 ? frameDt : kFixedDt));
-    const float alpha = (paused || title) ? 1.0f : clampf(static_cast<float>(simAccum / kFixedDt), 0.0f, 1.0f);
+    const float alpha = title ? 1.0f
+                              : (paused ? pausedAlpha : clampf(static_cast<float>(simAccum / kFixedDt), 0.0f, 1.0f));
     game.buildDrawList(items, alpha);
     const CameraState drawCam = game.interpolatedCamera(alpha);
     HudFrameInput hud;
@@ -724,7 +740,9 @@ static int runPlay(const Options& opt, const SceneDef& def) {
     rend.render(drawCam, def.render, items, nullptr, &hud, grab ? &grabBuf : nullptr, 320, 180);
     rend.pollGpuErrors();
     if (grab) gifRec.addFrameBgra(grabBuf.data(), 320, 180);
-    waitForFpsLimit(fpsTimer, nextFrame, settings.fpsLimit);
+    int effectiveFps = settings.fpsLimit;
+    if (IsIconic(win.hwnd())) effectiveFps = (effectiveFps <= 0) ? 60 : std::min(effectiveFps, 60);
+    waitForFpsLimit(fpsTimer, nextFrame, effectiveFps);
   }
   if (fpsTimer) CloseHandle(fpsTimer);
   if (gifRec.active()) {

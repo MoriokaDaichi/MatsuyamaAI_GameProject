@@ -9,7 +9,7 @@ struct Settings {
   float sfxVolume = 1.0f;
   std::string language = "ja";
   bool vsync = true;    // play: Present sync interval 1 when true; ALLOW_TEARING when false (if supported)
-  int fpsLimit = 60;    // play: FPS cap (0 = unlimited)
+  int fpsLimit = 0;     // play: FPS cap (0 = unlimited; minimized window is capped at 60)
 
   std::string keyForward = "W";
   std::string keyBack = "S";

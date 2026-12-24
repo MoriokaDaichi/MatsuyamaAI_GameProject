@@ -129,7 +129,7 @@ Settings loadSettings(const std::string& path) {
     if (j.has("language") && j.at("language").isString()) s.language = j.at("language").string("ja");
     if (j.has("vsync") && j.at("vsync").isBool()) s.vsync = j.at("vsync").boolean(true);
     if (j.has("fpsLimit") && j.at("fpsLimit").isNumber()) {
-      s.fpsLimit = static_cast<int>(j.at("fpsLimit").number(60.0));
+      s.fpsLimit = static_cast<int>(j.at("fpsLimit").number(0.0));
       if (s.fpsLimit < 0) s.fpsLimit = 0;
       if (s.fpsLimit > 1000) s.fpsLimit = 1000;
     }

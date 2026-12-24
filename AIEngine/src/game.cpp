@@ -417,8 +417,8 @@ void Game::updateFlowEvents(size_t triggersBefore) {
       e.triggerInside = false;
       if (ev.hasPos) {
         e.pos = ev.pos;
-    e.prevPos = e.pos;
-    e.prevYaw = e.yaw;
+        e.prevPos = e.pos;
+        e.prevYaw = e.yaw;
         if (idx == playerIndex) {
           playerVel = Vec3(0.0f, 0.0f, 0.0f);
           physics_.characterSetPosition(playerCharacter_, e.pos);
@@ -812,8 +812,8 @@ void Game::buildDrawList(std::vector<DrawItem>& out, float alpha) const {
     d.mesh = MeshKind::Plane;
     d.sprite = true;
     d.pos = lerpVec(p.prevPos, p.pos, t);
-    const float t = clampf(p.life > 0.0f ? p.age / p.life : 1.0f, 0.0f, 1.0f);
-    const float s = p.size * (0.55f + 0.45f * (1.0f - t)) * 2.6f;
+    const float lifeT = clampf(p.life > 0.0f ? p.age / p.life : 1.0f, 0.0f, 1.0f);
+    const float s = p.size * (0.55f + 0.45f * (1.0f - lifeT)) * 2.6f;
     d.scale = Vec3(s, s, s);
     d.color = p.color;
     d.emissive = p.emissive;
