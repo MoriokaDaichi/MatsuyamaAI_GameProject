@@ -204,3 +204,7 @@ tools\studio.bat                    :: Studio を AIEngine/ から起動（build
 - `kFrameCbFloats` 192→256（1024B/slot、使用は 196 float）。ルート CBV のアドレスは 256 バイト境界が必須なので、スロットサイズは 64 float の倍数にする（`static_assert` で検査）。`FrameConstants::sunColor[4]`（rgb + 強度）を末尾に追加、HLSL `Frame` cbuffer に `float4 gSunColor;`。`PSMain` は `sunLin = max(gSunColor.rgb, 0)`、`evalLight(..., sunLin * max(gSunColor.w,0) * shadow, ...)`。デフォルトでは旧 `(1,0.93,0.80)*3.0` と同等の見た目。空の太陽グローは固定色。
 - Studio: 太陽方向の下に `colorEdit3("太陽色")` と `SliderFloat("太陽強度")`（0..20、AlwaysClamp）。太陽色は HDR 入力可で 0..4 にクランプ。
 - 検証: build OK、playtest ALL OK（hash f3dd4c07d56f5920・628 フレーム）、validate --strict PASS、portability OK、`watch --frames 12` スクショ確認、負例 sunIntensity=25 はロードエラー exit 1。
+
+## Sprint 19 メモ（Studio ライト編集）
+- `studio.cpp` のレンダー設定内に「ローカルライト (render.lights・Sprint 19)」を追加。`lights` は `st.sceneDef.render.lights` 参照。追加ボタンは `kMaxSceneLights` 未満のときだけ `LightDef`（point, pos (0,4,0)）を push。一覧は `CollapsingHeader` に種類・番号・位置・強度を表示し、展開時に Combo(point/spot)・位置 DragFloat3・色 colorEdit3・強度 0..40・範囲 0.5..100、spot は dir・innerConeDeg/outerConeDeg（0..89、AlwaysClamp、0<=inner<outer<=89 になるようもう一方を自動調整、ゼロ方向は無視）を編集。ヘッダは表示値が変わっても ID が変わらないよう `###light` を付ける（外すとドラッグ中に閉じる）。削除ボタンは erase 後に PopID/break。8 灯超過時は赤文字警告。すべて `changed` 経由で JSON 保存。
+- 検証: build OK、playtest ALL OK、validate --strict PASS、portability OK。Studio を起動して動作確認（クラッシュなし）。スキーマ変更なし。

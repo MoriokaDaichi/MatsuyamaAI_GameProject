@@ -1482,6 +1482,78 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
     changed |= ImGui::SliderFloat("ブルーム強度 (bloom)", &st.sceneDef.render.bloom, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     changed |= ImGui::SliderFloat("ブルームしきい値 (bloomThreshold)", &st.sceneDef.render.bloomThreshold, 0.0f, 1.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     ImGui::TextDisabled("MSAA 4x は 4x 対応 GPU で自動適用 (Sprint 10)。変更は再生ビューに即時反映されます。");
+    ImGui::SeparatorText("ローカルライト (render.lights・Sprint 19)");
+    auto& lights = st.sceneDef.render.lights;
+    if (ImGui::Button("＋ ポイントライトを追加")) {
+      if (static_cast<int>(lights.size()) < kMaxSceneLights) {
+        LightDef nl;
+        nl.type = "point";
+        nl.pos = Vec3{0.0f, 4.0f, 0.0f};
+        lights.push_back(nl);
+        changed = true;
+      }
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%d / %d 灯", static_cast<int>(lights.size()), kMaxSceneLights);
+    if (static_cast<int>(lights.size()) > kMaxSceneLights)
+      ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%d 灯を超えています（validate エラー・描画は先頭 %d 灯のみ）",
+                         static_cast<int>(lights.size()), kMaxSceneLights);
+    for (int li = 0; li < static_cast<int>(lights.size()); ++li) {
+      LightDef& l = lights[static_cast<size_t>(li)];
+      ImGui::PushID(7000 + li);
+      // "###light" keeps the header ID stable while the displayed values change (otherwise it closes mid-drag).
+      char hdr[128];
+      std::snprintf(hdr, sizeof(hdr), "%s #%d  (%.1f, %.1f, %.1f)  強度 %.2f###light", l.type.c_str(), li + 1, l.pos.x, l.pos.y,
+                    l.pos.z, l.intensity);
+      if (ImGui::CollapsingHeader(hdr)) {
+        static const char* kLightTypes[2] = {"point", "spot"};
+        int typeIdx = l.type == "spot" ? 1 : 0;
+        if (ImGui::Combo("種類", &typeIdx, kLightTypes, 2)) {
+          l.type = kLightTypes[typeIdx];
+          changed = true;
+        }
+        changed |= dragFloat3("位置", l.pos, 0.05f, -100.0f, 100.0f);
+        if (colorEdit3("ライト色", l.color)) {
+          l.color = Vec3(std::clamp(l.color.x, 0.0f, 1.0f), std::clamp(l.color.y, 0.0f, 1.0f),
+                         std::clamp(l.color.z, 0.0f, 1.0f));
+          changed = true;
+        }
+        changed |= ImGui::DragFloat("強度 (intensity)", &l.intensity, 0.05f, 0.0f, 40.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        changed |= ImGui::DragFloat("範囲 (range)", &l.range, 0.1f, 0.5f, 100.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        if (l.type == "spot") {
+          // loadScene() rejects inner >= outer and validate rejects a zero direction, so never store either.
+          constexpr float kMaxConeDeg = 89.0f;
+          constexpr float kMinConeGapDeg = 0.5f;
+          constexpr float kMinDirLenSq = 1e-4f;
+          Vec3 dir = l.dir;
+          if (dragFloat3("照射方向 (dir)", dir, 0.02f, -5.0f, 5.0f) &&
+              dir.x * dir.x + dir.y * dir.y + dir.z * dir.z > kMinDirLenSq) {
+            l.dir = dir;
+            changed = true;
+          }
+          if (ImGui::SliderFloat("内側コーン (度)", &l.innerConeDeg, 0.0f, kMaxConeDeg - kMinConeGapDeg, "%.1f",
+                                 ImGuiSliderFlags_AlwaysClamp)) {
+            l.outerConeDeg = std::max(l.outerConeDeg, l.innerConeDeg + kMinConeGapDeg);
+            changed = true;
+          }
+          if (ImGui::SliderFloat("外側コーン (度)", &l.outerConeDeg, kMinConeGapDeg, kMaxConeDeg, "%.1f",
+                                 ImGuiSliderFlags_AlwaysClamp)) {
+            l.innerConeDeg = std::min(l.innerConeDeg, l.outerConeDeg - kMinConeGapDeg);
+            changed = true;
+          }
+          ImGui::TextDisabled("内側 < 外側 になるよう自動調整されます (0..89)");
+        }
+        bool removeLight = false;
+        if (ImGui::Button("このライトを削除")) removeLight = true;
+        if (removeLight) {
+          lights.erase(lights.begin() + li);
+          changed = true;
+          ImGui::PopID();
+          break;
+        }
+      }
+      ImGui::PopID();
+    }
   }
   if (ImGui::CollapsingHeader("サウンド設定 (audio)")) {
     AudioCfg& au = st.sceneDef.audio;
