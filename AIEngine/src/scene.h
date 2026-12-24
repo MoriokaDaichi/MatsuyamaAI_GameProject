@@ -59,6 +59,10 @@ struct RenderCfg {
   Vec3 ambient{0.28f, 0.32f, 0.42f};
   Vec3 sunDir{0.45f, 1.0f, 0.35f};
   float fogDensity = 0.012f;
+  // Post-processing (Sprint 9): final FXAA + lightweight bloom pass.
+  bool fxaa = true;
+  float bloom = 0.55f;           // 0 disables bloom
+  float bloomThreshold = 0.65f;  // luminance threshold on the tone-mapped LDR image
   std::vector<LightDef> lights;  // up to kMaxSceneLights point/spot lights
 };
 

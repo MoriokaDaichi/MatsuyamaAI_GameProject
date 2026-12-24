@@ -110,16 +110,21 @@ private:
   Microsoft::WRL::ComPtr<ID3D12Device> device_;
   Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue_;
   Microsoft::WRL::ComPtr<ID3D12Resource> offscreen_;
+  Microsoft::WRL::ComPtr<ID3D12Resource> sceneColor_;  // 3D scene target before post FX/HUD (Sprint 9)
   Microsoft::WRL::ComPtr<ID3D12Resource> depth_;
   Microsoft::WRL::ComPtr<ID3D12Resource> shadowMap_;
   Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtvHeap_;
   Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> dsvHeap_;
   Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> srvHeap_;
+  Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> postSrvHeap_;  // single SRV for sceneColor_ (post pass)
   UINT srvInc_ = 0;
   UINT dsvInc_ = 0;
+  UINT rtvInc_ = 0;
   Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSig_;
+  Microsoft::WRL::ComPtr<ID3D12RootSignature> postRootSig_;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> skyPso_;
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> postPso_;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> shadowPso_;
   MeshGPU meshes_[4];
 
@@ -148,6 +153,7 @@ private:
   std::string shaderPath_;
 
   D3D12_RESOURCE_STATES state_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+  D3D12_RESOURCE_STATES sceneState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   D3D12_RESOURCE_STATES shadowState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
   bool initialized_ = false;
   std::vector<std::string> assetMessages_;
