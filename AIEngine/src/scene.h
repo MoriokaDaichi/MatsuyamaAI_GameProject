@@ -100,6 +100,16 @@ struct EntityDef {
   float triggerRadius = 1.5f;
   // false = starts hidden/inactive (can be shown later with a flow "activate"/"spawn" event; saved as "active": false)
   bool active = true;
+  // deterministic decorative particle emitter (Sprint 11): emits small diamond "motes" around the entity.
+  // Uses color/emissive above for particle appearance; inactive entities emit nothing.
+  bool emitter = false;
+  float emitRate = 8.0f;    // particles per second
+  float emitLife = 1.6f;    // particle lifetime (seconds)
+  float emitSpeed = 0.7f;   // radial launch speed (m/s)
+  float emitSize = 0.11f;   // particle scale (diamond mesh)
+  float emitRise = 0.4f;    // upward drift added to launch velocity (m/s)
+  float emitRadius = 0.3f;  // spawn sphere radius around entity pos
+
   // motion (decorative)
   float bobAmp = 0.0f;
   float bobFreq = 0.0f;
