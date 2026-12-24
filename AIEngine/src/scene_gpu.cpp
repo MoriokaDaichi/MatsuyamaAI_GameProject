@@ -33,7 +33,7 @@ constexpr float kShadowExtent = 26.0f;
 constexpr float kShadowDepthRange = 140.0f;
 constexpr float kShadowBias = 0.0012f;
 constexpr UINT kFrameSlots = 4;
-constexpr UINT kFrameCbFloats = 192;  // 768 bytes per slot (frame + up to 8 lights)
+constexpr UINT kFrameCbFloats = 256;  // 1024 bytes per slot (196 floats used); root CBV addresses must be 256-byte aligned
 constexpr UINT kTextureSrvStart = 1; // SRV index 0 = shadow map, 1 = default white texture
 constexpr UINT kDefaultWhiteSrv = 1;
 constexpr UINT kMaxImageDim = 4096;
@@ -57,8 +57,11 @@ struct FrameConstants {
   float grade[4];         // x exposure, y saturation, z contrast, w unused (Sprint 13)
   float camRight[4];      // xyz camera right vector (billboard particles, Sprint 16)
   float camUp[4];         // xyz camera up vector
+  float sunColor[4];      // rgb sun color multiplier, w sun intensity (Sprint 18)
 };
 static_assert(sizeof(FrameConstants) <= kFrameCbFloats * sizeof(float), "FrameConstants must fit in one CB slot");
+static_assert(kFrameCbFloats * sizeof(float) % D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT == 0,
+              "each CB slot must start on a 256-byte boundary");
 
 std::string hrText(HRESULT hr) {
   char buf[32];
@@ -1290,6 +1293,10 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
       XMStoreFloat4(reinterpret_cast<XMFLOAT4*>(fc.camRight), XMVectorSetW(right, 0.0f));
       XMStoreFloat4(reinterpret_cast<XMFLOAT4*>(fc.camUp), XMVectorSetW(upv, 0.0f));
     }
+    fc.sunColor[0] = rc.sunColor.x;
+    fc.sunColor[1] = rc.sunColor.y;
+    fc.sunColor[2] = rc.sunColor.z;
+    fc.sunColor[3] = std::clamp(rc.sunIntensity, 0.0f, 20.0f);
     std::memcpy(frameCbMapped_ + static_cast<size_t>(slot) * kFrameCbFloats, &fc, sizeof(FrameConstants));
   }
   const UINT usedSlot = (frameSlot_ - 1) % kFrameSlots;
