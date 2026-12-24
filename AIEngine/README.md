@@ -219,6 +219,11 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - **デモ**: `collector.json` に半透明の `glass_cube`（pos [2,1,4], scale 1.6、水色、roughness 0.12、opacity 0.35）を追加（エンティティ数 26）。`watch --frames 12` のスクショで背景のグリッドが透けるガラス調の立方体を確認済み。
 - **制限**: 透過の並び替えはオブジェクト単位（メッシュ内の三角形ソートなし）、影は落とさない、屈折・フレネル反射・半透明テクスチャ・glTF の alphaMode は未対応です。粒子は専用の加算合成パスで別扱いです。
 
+### Studio ライト編集（Sprint 19）
+
+- レンダー設定の「ローカルライト (render.lights)」で、ポイントライトの追加（最大 8 灯）と各ライトの削除ができます。各ライトは折りたたみヘッダに種類・位置・強度を表示し、展開すると **種類（point / spot）・位置・色・強度・範囲**、spot の場合は **照射方向・内側/外側コーン角度** を編集できます。
+- 8 灯を超えた場合は赤い警告を表示（描画は先頭 8 灯、`validate` はエラー）。変更は既存の `changed` → `applySceneEdit` → 保存でシーン JSON の `render.lights` に反映されます。
+
 ### エディタ GUI（`AIEngineStudio.exe`）
 
 ```bat
@@ -447,3 +452,4 @@ AIEngine/
 | **Sprint 16（随時）** | 加算合成ビルボードパーティクル：`DrawItem::sprite`、`particlePso_`（加算ブレンド・深度テストのみ・MSAA 対応）、`ParticleVSMain`/`ParticlePSMain`、Frame 定数に `gCamRight`/`gCamUp`（192/192 float）、`buildDrawList` の粒を平面ビルボード化 | コア完了（`watch --frames 90` スクショで青色・暖色のソフトグローを確認・playtest/validate/移植性ガード OK） |
 | **Sprint 17（随時）** | 半透明メッシュ：`opacity`、b2 を 12 float 化（`gExtra.x`）、`transparentPso_`（α ブレンド・深度書き込みなし・MSAA 対応）、奥から手前のソート、影スキップ、validate/Studio スライダー、デモ `glass_cube` | コア完了（`watch` スクショでガラス調の立方体を確認・playtest ALL OK・validate --strict PASS） |
 | **Sprint 18（随時）** | 太陽色・強度：`render.sunColor` / `sunIntensity`、Frame 定数に `gSunColor`（208 float スロット）、`PSMain` の太陽放射へ反映、parse/save/validate、Studio スライダー、デモ値設定 | コア完了（`watch` スクショ確認・playtest ALL OK・validate --strict PASS・負例 sunIntensity=25 で exit 1） |
+| **Sprint 19（随時）** | Studio ライト編集：`render.lights` の追加（最大 8 灯）・削除、種類 point/spot、位置・色・強度・範囲・照射方向・コーン角度の編集 UI、8 灯超過の警告 | コア完了（ビルド/playtest/validate/移植性ガード OK） |
