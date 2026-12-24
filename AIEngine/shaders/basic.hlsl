@@ -218,6 +218,7 @@ float4 PSMain(PSInput input) : SV_TARGET
         float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
         float invmax = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-8));
         float3 nt = gNormalMap.Sample(gSampler, input.uv).xyz * 2.0 - 1.0;
+        if (gColor.a > 0.5) nt.y = -nt.y;  // glTF normal maps: OpenGL (+Y up) -> engine TBN (+V down)
         n = normalize(T * (nt.x * invmax) + B * (nt.y * invmax) + n * max(nt.z, 0.05));
     }
 
