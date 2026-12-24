@@ -117,6 +117,7 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - `--gpu-debug` … D3D12 デバッグレイヤーを有効化（`play` / `watch` / Studio）。`ID3D12InfoQueue` の ERROR/CORRUPTION を毎フレーム読み出して標準エラーへ出し、1 件でもあれば終了コード 1（`[gpu-error] GPUエラーが N 件検出されたため終了します…`）。起動時・終了時のエラーも読む。Windows の「グラフィックス ツール」が必要で、無い場合は案内を出して停止する
 - `--warp` … WARP（ソフトウェア GPU）を使う（`play` / `watch` / Studio）
 - GPU は `IDXGIFactory6::EnumAdapterByGpuPreference` で高性能 GPU を優先して選び、起動時に `[gpu] <GPU名>  debugLayer=on|off` を表示する（使えない環境では従来の列挙へフォールバック）
+- `play` は Sprint 22 で計算と描画を分離: 1/60 秒固定ステップを実時間アキュムレータで最大4回/描画進め、描画は直前と現在を補間（`buildDrawList(out, alpha)` / `interpolatedCamera(alpha)`）。`settings.json` の `vsync`（既定 true）と `fpsLimit`（既定 60、0=無制限）で垂直同期・FPS上限を設定でき、Studio の設定タブからも変更可能。`watch` は従来どおり1計算=1描画
 - `bench` は `frameMs`（全体）、`cpuWorkMs`（計算と命令記録）、`gpuWaitMs`（フェンス待ち）、`presentMs`、`gpuMs`（影・不透明・半透明・粒子・ポスト・HUD のパス別と合計）を計測し、平均・p50・p95・p99・最大、描画命令数、三角形数、GPU名、解像度、Release/Debug、デバッグ有無、WARP有無を JSON レポートに出力する（GPU時間は `D3D12_QUERY_TYPE_TIMESTAMP`、完了済みフレームのみ読み出し）
 - 負荷用シーンは `tools\make_bench_scenes.ps1` で生成する（`scenes\bench_1k.json` = 1,000エンティティ、`scenes\bench_5k.json` = 5,000エンティティ、固定シード、約半分がカメラ外）。`bench_1k` / `bench_5k` は `--bot idle` で測る
 - F3 デバッグ表示（Studio はデバッグ表示）に `cpu` / `gpu` 時間、`draws`（描画命令数）、`tris`（三角形数）を追加
