@@ -60,9 +60,9 @@ function Make-Scene([int]$count, [string]$name, [string]$path) {
     $extra = ""
     if (($i % 5) -eq 0) {
       $extra = " `"texture`": `"assets/textures/crate.png`", `"normalTexture`": `"assets/textures/crate_normal.png`", `"ormTexture`": `"assets/textures/crate_orm.png`","
-    } elseif (($i % 20) -eq 1) {
+    } elseif ((($i % 40) -eq 1) -or (($i % 40) -eq 22)) {
       $extra = " `"model`": `"assets/models/robot.glb`","
-    } elseif (($i % 20) -eq 2) {
+    } elseif ((($i % 40) -eq 3) -or (($i % 40) -eq 24)) {
       $extra = " `"opacity`": 0.4,"
     }
     $line = "    { `"id`": `"prop_$('{0:D4}' -f $i)`", `"mesh`": `"$mesh`"," + $extra + " `"transform`": { `"pos`": [" + (Fmt $x) + ", " + (Fmt $y) + ", " + (Fmt $z) + "], `"scale`": [" + (Fmt $sx) + ", " + (Fmt $sy) + ", " + (Fmt $sz) + "] }, `"color`": [" + (Fmt $r) + ", " + (Fmt $g) + ", " + (Fmt $b) + "] }"
