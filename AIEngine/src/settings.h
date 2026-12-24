@@ -8,6 +8,8 @@ struct Settings {
   float bgmVolume = 1.0f;
   float sfxVolume = 1.0f;
   std::string language = "ja";
+  bool vsync = true;    // play: Present sync interval 1 when true; ALLOW_TEARING when false (if supported)
+  int fpsLimit = 60;    // play: FPS cap (0 = unlimited)
 
   std::string keyForward = "W";
   std::string keyBack = "S";

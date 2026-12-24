@@ -71,6 +71,7 @@ struct ContactEvent {
 // Deterministic decorative particle (Sprint 11). Simulation-only state; not part of the save state or stateHash.
 struct Particle {
   Vec3 pos;
+  Vec3 prevPos;
   Vec3 vel;
   Vec3 color{1.0f, 1.0f, 1.0f};
   Vec3 emissive{0.0f, 0.0f, 0.0f};
@@ -83,8 +84,10 @@ struct Particle {
 struct Entity {
   EntityDef def;
   Vec3 pos;
+  Vec3 prevPos;
   Vec3 vel;
   float yaw = 0.0f;
+  float prevYaw = 0.0f;
   float phase = 0.0f;
   bool active = true;
   bool collected = false;     // collectible was picked up (distinct from "not active yet" initially-inactive pickups)
@@ -106,6 +109,7 @@ struct Game {
 
   Vec3 playerVel{0.0f, 0.0f, 0.0f};
   float playerYaw = 0.0f;
+  float prevPlayerYaw = 0.0f;
   bool playerGrounded = true;
 
   // Camera rig state (Sprint 2): yaw/pitch in radians for thirdPerson / firstPerson / orbit modes,
@@ -123,6 +127,7 @@ struct Game {
   int framesSinceClear = 0;
 
   CameraState camera;
+  CameraState prevCamera;  // previous fixed step state for play-mode render interpolation (not saved/hashed)
   std::vector<CollectEvent> events;
   std::vector<TriggerEvent> triggerEvents;
   std::vector<ContactEvent> contactEvents;
@@ -147,9 +152,11 @@ struct Game {
   int nearestOrbIndex() const;   // -1 if none active
   float nearestOrbDist() const;  // horizontal distance, 1e9 when none active
 
-  void buildDrawList(std::vector<DrawItem>& out) const;
+  CameraState interpolatedCamera(float alpha) const;
+  void buildDrawList(std::vector<DrawItem>& out, float alpha = 1.0f) const;
 
 private:
+  void snapInterpolation();  // prev = current for reset / load / teleports (prevents render streaks)
   void updateCamera(const InputState& in, float dt);
   int findEntityIndex(const std::string& id) const;
   // Keeps the static collider of a solid entity in the physics world only while the entity is active.
