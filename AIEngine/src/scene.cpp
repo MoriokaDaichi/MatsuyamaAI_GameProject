@@ -106,6 +106,9 @@ void saveScene(const SceneDef& s, const std::string& path) {
   rd.set("fogColor", vec3Json(s.render.fogColor));
   rd.set("ambient", vec3Json(s.render.ambient));
   rd.set("sunDir", vec3Json(s.render.sunDir));
+  if (s.render.sunColor.x != 1.0f || s.render.sunColor.y != 0.93f || s.render.sunColor.z != 0.80f)
+    rd.set("sunColor", vec3Json(s.render.sunColor));
+  if (s.render.sunIntensity != 3.0f) rd.set("sunIntensity", num(s.render.sunIntensity));
   rd.set("fogDensity", num(s.render.fogDensity));
   if (s.render.exposure != 1.0f) rd.set("exposure", num(s.render.exposure));
   if (s.render.saturation != 1.0f) rd.set("saturation", num(s.render.saturation));
@@ -431,6 +434,13 @@ SceneDef loadScene(const std::string& path) {
     s.render.fogColor = readVec3(c, "fogColor", s.render.fogColor);
     s.render.ambient = readVec3(c, "ambient", s.render.ambient);
     s.render.sunDir = readVec3(c, "sunDir", s.render.sunDir);
+    s.render.sunColor = readVec3(c, "sunColor", s.render.sunColor);
+    s.render.sunIntensity = readNum(c, "sunIntensity", s.render.sunIntensity);
+    if (s.render.sunColor.x < 0.0f || s.render.sunColor.y < 0.0f || s.render.sunColor.z < 0.0f || s.render.sunColor.x > 4.0f ||
+        s.render.sunColor.y > 4.0f || s.render.sunColor.z > 4.0f)
+      throw std::runtime_error("scene: 'render.sunColor' components must be in 0..4");
+    if (s.render.sunIntensity < 0.0f || s.render.sunIntensity > 20.0f)
+      throw std::runtime_error("scene: 'render.sunIntensity' must be in 0..20");
     s.render.fogDensity = readNum(c, "fogDensity", s.render.fogDensity);
     s.render.exposure = readNum(c, "exposure", s.render.exposure);
     s.render.saturation = readNum(c, "saturation", s.render.saturation);

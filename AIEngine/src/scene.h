@@ -58,6 +58,8 @@ struct RenderCfg {
   Vec3 fogColor{0.03f, 0.04f, 0.075f};
   Vec3 ambient{0.28f, 0.32f, 0.42f};
   Vec3 sunDir{0.45f, 1.0f, 0.35f};
+  Vec3 sunColor{1.0f, 0.93f, 0.80f};  // linear-ish sun color multiplier (default preserves the original look)
+  float sunIntensity = 3.0f;          // sun radiance multiplier (0..20)
   float fogDensity = 0.012f;
   // Color grading (Sprint 13), applied after ACES tone mapping and before gamma.
   float exposure = 1.0f;    // linear exposure multiplier (0.1..4)

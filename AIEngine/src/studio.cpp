@@ -1464,6 +1464,8 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
     changed |= ImGui::DragFloat("フォグ濃度", &st.sceneDef.render.fogDensity, 0.0005f, 0.0f, 0.2f, "%.4f");
     changed |= colorEdit3("環境光", st.sceneDef.render.ambient);
     changed |= dragFloat3("太陽方向", st.sceneDef.render.sunDir, 0.02f, -5.0f, 5.0f);
+    changed |= colorEdit3("太陽色", st.sceneDef.render.sunColor);
+    changed |= ImGui::SliderFloat("太陽強度 (sunIntensity)", &st.sceneDef.render.sunIntensity, 0.0f, 12.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     ImGui::SeparatorText("露出・グレーディング (Sprint 13)");
     changed |= ImGui::SliderFloat("露出 (exposure)", &st.sceneDef.render.exposure, 0.1f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     changed |= ImGui::SliderFloat("彩度 (saturation)", &st.sceneDef.render.saturation, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);

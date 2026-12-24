@@ -20,6 +20,7 @@ cbuffer Frame : register(b0)
     float4 gGrade;         // x: exposure, y: saturation, z: contrast, w: unused (Sprint 13)
     float4 gCamRight;      // xyz: camera right vector (billboard particles, Sprint 16)
     float4 gCamUp;         // xyz: camera up vector
+    float4 gSunColor;      // rgb: sun color multiplier, w: sun intensity (Sprint 18)
 };
 
 cbuffer Object : register(b1)
@@ -243,7 +244,7 @@ float4 PSMain(PSInput input) : SV_TARGET
     float3 F0 = lerp(float3(0.04, 0.04, 0.04), baseLin, metallic);
 
     float3 ambientLin = toLinear(gAmbient.rgb);
-    float3 sunLin = float3(1.0, 0.93, 0.80);
+    float3 sunLin = max(gSunColor.rgb, 0.0);
 
     float3 L = normalize(gSunDir.xyz);
     float3 V = normalize(gCamPos.xyz - input.worldPos);
@@ -251,7 +252,7 @@ float4 PSMain(PSInput input) : SV_TARGET
 
     // Sun (shadowed) + warm directional specular.
     float shadow = sampleShadow(input.worldPos);
-    float3 color = evalLight(n, V, L, sunLin * 3.0 * shadow, diffuseColor, metallic, roughness, F0);
+    float3 color = evalLight(n, V, L, sunLin * max(gSunColor.w, 0.0) * shadow, diffuseColor, metallic, roughness, F0);
 
     // Local point / spot lights (max 8, no per-light shadows yet).
     [loop] for (int i = 0; i < 8; ++i)

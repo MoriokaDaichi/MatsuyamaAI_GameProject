@@ -23,6 +23,7 @@
     "fogColor": [0.022, 0.030, 0.058],
     "ambient": [0.30, 0.34, 0.46],
     "sunDir": [0.50, 1.00, 0.42],
+    "sunColor": [1.0, 0.90, 0.78], "sunIntensity": 3.1,
     "fogDensity": 0.013,
     "exposure": 1.1, "saturation": 1.08, "contrast": 1.05,
     "fxaa": true, "bloom": 0.6, "bloomThreshold": 0.62,

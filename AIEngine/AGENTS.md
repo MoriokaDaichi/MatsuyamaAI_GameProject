@@ -198,3 +198,9 @@ tools\studio.bat                    :: Studio を AIEngine/ から起動（build
 - **描画順**: 影パスと不透明パスは `opacity < 0.999` の手続きメッシュをスキップ → 不透明描画 → 半透明パス（`it.sprite`・model・opacity>=0.999 を除外し、カメラ eye からの距離二乗で降順ソート、`transparentPso_` でテクスチャ/法線/ORM をバインドして `DrawInstanced`）→ 加算パーティクル → MSAA resolve → ポスト → HUD。
 - **デモ/UI**: collector.json に `glass_cube`（pos [2,1,4], scale 1.6, color [.55,.85,1], roughness .12, opacity .35）を追加（entities 26）。Studio マテリアル欄に「不透明度 (opacity)」スライダー（AlwaysClamp）と注記。
 - **検証**: build OK、playtest ALL OK（hash f3dd4c07d56f5920・628 フレーム）、validate --strict PASS（entities 26）、portability OK。`watch --frames 12` のスクショで背景グリッドが透ける水色の立方体を確認。未対応: 半透明テクスチャ/glTF alphaMode、メッシュ内ソート、影、屈折。
+
+## Sprint 18 メモ（太陽色・強度）
+- `RenderCfg::sunColor`（既定 `{1,0.93,0.80}`、0..4）・`sunIntensity`（既定 3.0、0..20）。scene.cpp parse（範囲外 throw）/save（既定値以外を出力）、validate も範囲 error。collector は `sunColor:[1,0.9,0.78], sunIntensity:3.1`。
+- `kFrameCbFloats` 192→208（832B/slot）。`FrameConstants::sunColor[4]`（rgb + 強度）を末尾に追加、HLSL `Frame` cbuffer に `float4 gSunColor;`。`PSMain` は `sunLin = max(gSunColor.rgb, 0)`、`evalLight(..., sunLin * max(gSunColor.w,0) * shadow, ...)`。デフォルトでは旧 `(1,0.93,0.80)*3.0` と同等の見た目。空の太陽グローは固定色。
+- Studio: 太陽方向の下に `colorEdit3("太陽色")` と `SliderFloat("太陽強度")`（0..12、AlwaysClamp）。
+- 検証: build OK、playtest ALL OK（hash f3dd4c07d56f5920・628 フレーム）、validate --strict PASS、portability OK、`watch --frames 12` スクショ確認、負例 sunIntensity=25 はロードエラー exit 1。
