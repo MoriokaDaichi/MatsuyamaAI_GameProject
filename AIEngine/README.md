@@ -121,6 +121,8 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - `bench` は `frameMs`（全体）、`cpuWorkMs`（計算と命令記録）、`gpuWaitMs`（フェンス待ち）、`presentMs`、`gpuMs`（影・不透明・半透明・粒子・ポスト・HUD のパス別と合計）を計測し、平均・p50・p95・p99・最大、描画命令数、三角形数、GPU名、解像度、Release/Debug、デバッグ有無、WARP有無を JSON レポートに出力する（GPU時間は `D3D12_QUERY_TYPE_TIMESTAMP`、完了済みフレームのみ読み出し）
 - 負荷用シーンは `tools\make_bench_scenes.ps1` で生成する（`scenes\bench_1k.json` = 1,000エンティティ、`scenes\bench_5k.json` = 5,000エンティティ、固定シード、約半分がカメラ外）。`bench_1k` / `bench_5k` は `--bot idle` で測る
 - F3 デバッグ表示（Studio はデバッグ表示）に `cpu` / `gpu` 時間、`draws`（描画命令数）、`tris`（三角形数）を追加
+- bench レポートに `cpuWorkBreakdown`（`simMs` / `buildDrawListMs` / `fileCheckMs` / `otherRecordMs`）と `gpuResources`（`srvSlotsInUse` / `textureResources` / `modelResources` / `textureReloads` / `modelReloads` / `shaderReloads`）を追加（Sprint 23）
+- Sprint 23: テクスチャ・モデルのファイル確認を 0.5 秒キャッシュ、DrawItem を整数ハンドル化、SRV ヒープ 2048 化＋フェンス完了後の SRV 枠・リソース再利用、VB/IB の DEFAULT ヒープ化、シーン読み込み時の一括先読み（`preloadScene`）。ランタイムにもシェーダーホットリロードを追加（0.5 秒ごとに mtime 確認、両フェンス完了後に再初期化）
 
 ### 物理・カメラ・トリガー・入力リプレイ（Sprint 2）
 

@@ -237,3 +237,13 @@ tools\studio.bat                    :: Studio を AIEngine/ から起動（build
 - `settings.json` に `vsync`（既定 true）と `fpsLimit`（既定 0=無制限）を追加。Studio 設定タブで編集可能。`Renderer::init(..., allowTearing=true)` + `setVsyncEnabled(settings.vsync)` を play で使用し、垂直同期OFF時は対応環境で `ALLOW_TEARING`。FPS上限は `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`（不可なら sleep）で待つ。
 - 検証: 同入力（D を 2 秒保持）で fpsLimit 30/60/144/無制限の移動距離は 13.977 / 14.033 / 13.977 / 14.033（差はタイマー・保存タイミング程度）。0-step フレームでの Space 押下（8ms）は 3 回とも y=1.175 で空中になり、ジャンプが1回伝わった。build / playtest ALL OK（hash f3dd4c07d56f5920）/ validate PASS / --gpu-debug（watch/play/Studio）エラー0件。
 - 交互測定（collector 1080p、600 frames、warmup 120、5回交互、安定した再測定バッチ）: 変更前→変更後 frameMs p50 中央値 0.588→0.535ms、p95 中央値 1.034→1.217ms（1回目バッチは変更前 p50 最大/最小=2.198 で不安定のため再測定）。144Hz の滑らかさは未確認（人間が確認）。
+
+## Sprint 23 メモ（毎フレームの無駄取り・アセットハンドル・SRV再利用）
+- D: テクスチャ・モデルのファイル確認を 0.5 秒キャッシュ（`nextCheck`）。失敗エントリは増やさず `nextCheck` だけ更新。
+- E: `asset_ids.*` を新設し、`Game::load()` で `EntityDef` に整数ハンドル（texture/normal/orm/model ID）を割り当て。`DrawItem` から `std::string` を削除。`SceneGpu::ensureTextureId` / `ensureModelId` は ID キャッシュ（fallbackSrv ごとに分離）で文字列比較・結合を回避。
+- J: `kSrvHeapSize=2048`、フリーリストで SRV 枠を再利用。再読み込み時は旧テクスチャ／モデル（モデル内 `<model:...>` テクスチャ含む）を `retiredTextures_` / `retiredModels_` に退避し、Renderer は `frameFence_[idx]`（2フレーム）、Studio は `dx.lastSignaled`（1フレーム）の完了後に `collectGarbage()` で解放（waitIdle 不使用）。失敗時の SRV 枠返却、モデル内画像の失敗時解放、更新時刻の統一（内側の nextCheck を共有）も対応。
+- G: 手続きメッシュ・glTFモデルの VB/IB をステージング経由で DEFAULT ヒープへ移動（`uploadBufferToDefault`）。HUD の頂点バッファは UPLOAD のまま。
+- I: `beginUploadBatch()` / `endUploadBatch()` / `preloadScene(scene)` でシーンのテクスチャ・モデル・VB/IB を一括アップロードし、Execute と待機を1回に集約。ランタイムは `game.load()` 後、Studio はシーン切替時に実行。
+- ランタイムにもシェーダーホットリロードを追加（0.5秒ごとに cwd 優先で mtime 確認、両バックバッファのフェンス完了後に `SceneGpu::init` 再実行）。bench レポートに `cpuWorkBreakdown`（simMs / buildDrawListMs / fileCheckMs / otherRecordMs）と `gpuResources`（srvSlotsInUse / textureResources / modelResources / textureReloads / modelReloads / shaderReloads）を追加。
+- 検証: 画像20回＋モデル20回の実ファイル書き換えを bench（--gpu-debug）中に実施 → `textureReloads=20` / `modelReloads=20` / `srvSlotsInUse=6` / `textureResources=6` / `modelResources=1` / `gpuErrors=0`。ランタイムシェーダ書き換え2回 → `shaderReloads=2` / `gpuErrors=0`。Studio シェーダ書き換え → ログ2回・stderr 0。画像・モデルの Studio 実ファイル書き換えはエラーなし（見た目の変化は未確認）。
+- 交互測定（Sprint 22 先端 f0936a9 vs 変更後、1080p・600 frames・5回交互、中央値）: collector frame p50 0.609→0.527 / p95 1.049→1.199、bench_1k 27.592→0.719 / 29.476→1.187、bench_5k 157.497→4.653 / 217.056→6.807（ms）。変更前 p50 最大/最小=1.182（安定）。Sprint 22 とのスクショ image-diff は meanAbsDiff=0.0000（0 px）。

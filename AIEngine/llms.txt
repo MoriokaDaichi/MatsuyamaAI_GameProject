@@ -51,8 +51,8 @@ bench:  fixed-frame benchmark: vsync off (ALLOW_TEARING when supported; play/wat
         transparent/particle/post/hud + total via D3D12_QUERY_TYPE_TIMESTAMP read from completed frames only).
         Report JSON: scene, sceneName, mode, bot, gpu, warp, debugLayer, buildConfig (Release/Debug), renderWidth/Height,
         windowWidth/Height, vsync, tearingSupported, tearingUsed, warmupFrames, frames, frameMs/cpuWorkMs/gpuWaitMs/presentMs
-        {mean,p50,p95,p99,max}, gpuMs {validFrames,total,shadow,opaque,transparent,particle,post,hud}, drawCalls {mean,max},
-        triangles {mean,max}, gpuErrors.
+        {mean,p50,p95,p99,max}, cpuWorkBreakdown {simMs,buildDrawListMs,fileCheckMs,otherRecordMs}, gpuMs {validFrames,total,shadow,opaque,transparent,particle,post,hud}, drawCalls {mean,max},
+        triangles {mean,max}, gpuErrors, gpuResources {srvSlotsInUse,textureResources,modelResources,textureReloads,modelReloads,shaderReloads}.
 Exit codes: 0 = success/passed/measured, 1 = playtest failed / runtime error / GPU debug error, 2 = CLI usage error.
   GPU errors print `[gpu-error] GPUエラーが N 件検出されたため終了します…`; playtest failures print `[playtest] 不合格により終了します…` (short watch runs exit 1 with the playtest message).
 GPU selection: shared gpu_device helper uses IDXGIFactory6::EnumAdapterByGpuPreference(HIGH_PERFORMANCE) with legacy fallback;

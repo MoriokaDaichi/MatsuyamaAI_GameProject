@@ -289,7 +289,7 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 | 21a 測定基盤 | #25 | | | | | PR作成済み・レビュー待ち |
 | 21b 計測/bench | #26 | frame 3.912 / gpu 0.813 | 7.913 | 50.286 | 4252 | PR作成済み・レビュー待ち |
 | 22 高FPS | #28 | collector 1080p 交互5回中央値: 変更前 0.588 → 変更後 0.535ms (p50) / 1.034 → 1.217ms (p95) | | | | PR作成済み・レビュー待ち |
-| 23 無駄取り | | | | | | 未着手 |
+| 23 無駄取り | | collector 1.049→1.199 | 29.476→1.187 | 217.056→6.807 | 4252 | PR作成済み・レビュー待ち |
 | 24 カリング | | | | | | 未着手 |
 | 25 テクスチャ | | | | | | 未着手 |
 | 26 HDR | | | | | | 未着手 |
@@ -299,4 +299,4 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 | 30 ライト | | | | | | 未着手 |
 | 31 アニメーション | | | | | | 未着手 |
 
-※ 21b の数値は 1920×1080・Release・デバッグなし・600 frames（warmup 120）を3回実行した平均（frameMs はフレーム開始から次のフレーム開始まで）。collector は frameMs p95 / gpuMs p95、bench_1k / bench_5k は frameMs p95 と描画命令数（bench_1k）。bench シーンにテクスチャ/モデルを混ぜたため、現時点では CPU 側（毎フレームのファイル確認・文字列コピー）が支配的（Sprint 23 で改善予定）。
+※ 23 の数値は Sprint 22 先端（f0936a9）と変更後を 1920×1080・Release・600 frames（warmup 120）で交互に5回測った中央値（frameMs p95）。p50 中央値は collector 0.609→0.527、bench_1k 27.592→0.719、bench_5k 157.497→4.653ms。変更前 p50 の最大/最小は bench_5k で 1.182（≤1.3、安定）。内訳の参考値（084da4c、1080p・300 frames）: bench_1k cpuWorkMs 10.244→1.056ms（fileCheck 8.792→0）、bench_5k 49.879→4.616ms（fileCheck 43.766→0）。最終の cpuWorkMs p50 中央値は collector 0.116 / bench_1k 0.459 / bench_5k 2.025ms。
