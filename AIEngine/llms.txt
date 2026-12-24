@@ -265,7 +265,7 @@ vecmath.h       Vec3 {x,y,z}, vlen, vlenXZ, clampf
 
 ## Sprint 18 (Sun color & intensity)
 - Scene JSON `render.sunColor` (default [1.0,0.93,0.80], components 0..4) and `render.sunIntensity` (default 3.0, 0..20). loadScene throws on bad range; saveScene writes non-default only; validate errors out of range; collector uses sunColor [1,0.9,0.78], sunIntensity 3.1. Studio render settings adds sun color picker and intensity slider.
-- kFrameCbFloats 192 -> 208 (832 bytes/slot); FrameConstants appends sunColor[4] (rgb + intensity); HLSL Frame cbuffer adds float4 gSunColor. PSMain uses sunLin = max(gSunColor.rgb,0) and radiance multiplier max(gSunColor.w,0) instead of hardcoded (1,0.93,0.80)*3.0. Sky sun glow remains fixed color.
+- kFrameCbFloats 192 -> 256 (1024 bytes/slot, 196 floats used; slot size must stay a multiple of 256 bytes for the root CBV); FrameConstants appends sunColor[4] (rgb + intensity); HLSL Frame cbuffer adds float4 gSunColor. PSMain uses sunLin = max(gSunColor.rgb,0) and radiance multiplier max(gSunColor.w,0) instead of hardcoded (1,0.93,0.80)*3.0. Sky sun glow remains fixed color.
 - Verified: build OK, playtest ALL OK (hash f3dd4c07d56f5920, 628 frames), validate --strict PASS, portability OK, watch --frames 12 screenshot checked; sunIntensity=25 -> load error exit 1.
 
 ## Sprint 19 (Studio local-light editor)
