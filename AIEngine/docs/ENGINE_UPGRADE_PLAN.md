@@ -280,7 +280,7 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 | Sprint | PR | collector p95 (CPU/GPU ms) | bench_1k p95 | bench_5k p95 | 描画命令数 (1k) | 状態 |
 |---|---|---|---|---|---|---|
 | 21a 測定基盤 | #25 | | | | | PR作成済み・レビュー待ち |
-| 21b 計測/bench | | frame 3.290 / gpu 1.306 | 3.944 | 6.095 | 2002 | PR作成済み・レビュー待ち |
+| 21b 計測/bench | #26 | frame 3.290 / gpu 1.306 | 3.944 | 6.095 | 2002 | PR作成済み・レビュー待ち |
 | 22 高FPS | | | | | | 未着手 |
 | 23 無駄取り | | | | | | 未着手 |
 | 24 カリング | | | | | | 未着手 |
