@@ -137,7 +137,7 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 - 負荷用シーンを作るスクリプト `tools\make_bench_scenes.ps1` と、`scenes\bench_1k.json`（1,000個）、`scenes\bench_5k.json`（5,000個）。メッシュ・色・大きさを混ぜ、約半分がカメラの外に出る配置。乱数はシード固定。`bench_1k` / `bench_5k` はカメラが動かないよう idle ボットで測る。`collector` は greedy で測る。
 - レポートに入れる値: 上記の時間の平均・p50・p95・p99・最大、パス別GPU時間、描画命令数、三角形数、GPU名、解像度、Release/Debug、デバッグ有無、WARP有無。
 - F3の表示（Studioはデバッグ表示）にCPU/GPU時間と描画命令数を足す。
-- CI: `bench --warp --warmup 0 --frames 10` を実行してシェーダとパイプラインの作成まで通す。exit 1 を許容するラッパーは作らない。ランナーで動かない場合は、ログを添えて報告する（無理に通さない）。
+- CI: `bench --warp --warmup 0 --frames 10` を実行してシェーダとパイプラインの作成まで通す。exit 1 を許容するラッパーは作らない。ランナーで動かない場合は、ログを添えて報告する（無理に通さない）。※CI の WARP 描画ステップは PR #27（feature/ci-warp-bench）で対応。
 - D3D12の名前は使う前にWindows SDKのヘッダーで実在を確認する（例: タイムスタンプは `D3D12_QUERY_TYPE_TIMESTAMP`。`D3D12_QUERY_DATA_PAYMENT_COUNTER` は使わない）。
 
 合格条件: `bench` の数値が取れること。同じ条件で3回実行し、p50のばらつきを報告する。
