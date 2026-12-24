@@ -429,6 +429,9 @@ void SceneGpu::shutdown() {
   retiredTextures_.clear();
   retiredModels_.clear();
   retireFenceHint_ = 0;
+  uploadBatch_ = false;
+  batchHasCommands_ = false;
+  batchStaging_.clear();
   pso_.Reset();
   skyPso_.Reset();
   postPso_.Reset();
@@ -468,8 +471,10 @@ void SceneGpu::uploadBufferToDefault(const void* data, UINT64 bytes, ComPtr<ID3D
   check(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
                                          IID_PPV_ARGS(out.GetAddressOf())),
         "SceneGpu create default buffer");
-  check(uploadAlloc_->Reset(), "SceneGpu upload allocator Reset");
-  check(uploadCmd_->Reset(uploadAlloc_.Get(), nullptr), "SceneGpu upload cmd Reset");
+  if (!uploadBatch_) {
+    check(uploadAlloc_->Reset(), "SceneGpu upload allocator Reset");
+    check(uploadCmd_->Reset(uploadAlloc_.Get(), nullptr), "SceneGpu upload cmd Reset");
+  }
   uploadCmd_->CopyBufferRegion(out.Get(), 0, staging.Get(), 0, bytes);
   D3D12_RESOURCE_BARRIER barrier{};
   barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -478,8 +483,48 @@ void SceneGpu::uploadBufferToDefault(const void* data, UINT64 bytes, ComPtr<ID3D
   barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
   barrier.Transition.StateAfter = finalState;
   uploadCmd_->ResourceBarrier(1, &barrier);
-  check(uploadCmd_->Close(), "SceneGpu upload cmd Close");
-  runUploadCommands();
+  if (uploadBatch_) {
+    batchStaging_.push_back(staging);
+    batchHasCommands_ = true;
+  } else {
+    check(uploadCmd_->Close(), "SceneGpu upload cmd Close");
+    runUploadCommands();
+  }
+}
+
+void SceneGpu::beginUploadBatch() {
+  if (uploadBatch_) return;
+  uploadBatch_ = true;
+  batchHasCommands_ = false;
+  batchStaging_.clear();
+  check(uploadAlloc_->Reset(), "SceneGpu batch upload allocator Reset");
+  check(uploadCmd_->Reset(uploadAlloc_.Get(), nullptr), "SceneGpu batch upload cmd Reset");
+}
+
+void SceneGpu::endUploadBatch() {
+  if (!uploadBatch_) return;
+  check(uploadCmd_->Close(), "SceneGpu batch upload cmd Close");
+  if (batchHasCommands_) runUploadCommands();
+  batchStaging_.clear();
+  uploadBatch_ = false;
+  batchHasCommands_ = false;
+}
+
+void SceneGpu::preloadScene(const SceneDef& scene) {
+  beginUploadBatch();
+  try {
+    for (const EntityDef& e : scene.entities) {
+      if (e.textureId >= 0) ensureTextureId(e.textureId);
+      if (e.normalTextureId >= 0) ensureTextureId(e.normalTextureId, flatNormalSrv_);
+      if (e.ormTextureId >= 0) ensureTextureId(e.ormTextureId, defaultOrmSrv_);
+      if (e.modelId >= 0) ensureModelId(e.modelId);
+    }
+  } catch (...) {
+    // Close the partially recorded batch before propagating.
+    try { endUploadBatch(); } catch (...) {}
+    throw;
+  }
+  endUploadBatch();
 }
 
 void SceneGpu::createMesh(int slot, const std::vector<float>& verts) {
@@ -611,7 +656,9 @@ UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, 
                                               nullptr, IID_PPV_ARGS(tex.GetAddressOf())))) {
     return fail();
   }
-  if (FAILED(uploadAlloc_->Reset()) || FAILED(uploadCmd_->Reset(uploadAlloc_.Get(), nullptr))) return fail();
+  if (!uploadBatch_) {
+    if (FAILED(uploadAlloc_->Reset()) || FAILED(uploadCmd_->Reset(uploadAlloc_.Get(), nullptr))) return fail();
+  }
   D3D12_TEXTURE_COPY_LOCATION srcLoc{};
   srcLoc.pResource = upload.Get();
   srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -632,8 +679,13 @@ UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, 
   barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
   barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
   uploadCmd_->ResourceBarrier(1, &barrier);
-  if (FAILED(uploadCmd_->Close())) return fail();
-  runUploadCommands();
+  if (uploadBatch_) {
+    batchStaging_.push_back(upload);
+    batchHasCommands_ = true;
+  } else {
+    if (FAILED(uploadCmd_->Close())) return fail();
+    runUploadCommands();
+  }
 
   D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
   srv.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -973,6 +1025,9 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
   retiredTextures_.clear();
   retiredModels_.clear();
   retireFenceHint_ = 0;
+  uploadBatch_ = false;
+  batchHasCommands_ = false;
+  batchStaging_.clear();
 
   // ----- Descriptor heaps
   {

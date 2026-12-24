@@ -52,6 +52,7 @@ public:
   double lastCpuRecordMs() const { return lastCpuRecordMs_; }
   double lastFileCheckMs() const { return lastFileCheckMs_; }
   UINT srvSlotsInUse() const { return scene_.srvSlotsInUse(); }
+  void preloadScene(const SceneDef& scene) { scene_.preloadScene(scene); }
   UINT liveTextureResources() const { return scene_.liveTextureResources(); }
   UINT liveModelResources() const { return scene_.liveModelResources(); }
   bool hasCompletedStats() const { return hasCompletedStats_; }

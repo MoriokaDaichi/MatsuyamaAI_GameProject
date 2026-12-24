@@ -459,6 +459,7 @@ static int runPlay(const Options& opt, const SceneDef& def) {
   rend.pollGpuErrors();
   Game game;
   game.load(def);
+  rend.preloadScene(game.scene);
   Localization loc;
   loc.load(lang, "");
   AudioEngine audio;
@@ -830,6 +831,7 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
   std::cout << "[gpu] " << rend.adapterName() << (opt.warp ? " (WARP)" : "")
             << "  debugLayer=" << (rend.debugLayerActive() ? "on" : "off") << "\n";
   rend.pollGpuErrors();
+  rend.preloadScene(game.scene);
   std::cout << "[watch] scene=\"" << game.scene.name << "\" bot=" << bot.name() << " maxFrames=" << maxFrames;
   if (shotsEnabled) std::cout << " shots=" << opt.shots;
   std::cout << "\n";
@@ -1118,6 +1120,7 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
 
   Game game;
   game.load(def);
+  rend.preloadScene(game.scene);
   Bot bot;
   bot.init(opt.bot, game.scene.seed);
   const Settings settings = loadSettings("settings.json");

@@ -76,6 +76,7 @@ public:
   // then collectGarbage(completedFenceValue) once that fence has completed (no waitIdle).
   void setRetireFence(UINT64 fenceValue) { retireFenceHint_ = fenceValue; }
   void collectGarbage(UINT64 completedFenceValue);
+  void preloadScene(const SceneDef& scene);  // Sprint 23 (I): preload all textures/models for a scene in one batch
   UINT srvSlotsInUse() const;
   UINT liveTextureResources() const;
   UINT liveModelResources() const;
@@ -132,6 +133,12 @@ private:
   void createMeshes();
   void uploadBufferToDefault(const void* data, UINT64 bytes, Microsoft::WRL::ComPtr<ID3D12Resource>& out,
                              D3D12_RESOURCE_STATES finalState);
+  // Sprint 23 (I): batch uploads at scene load (one Execute + one wait for all textures/models/VB/IB).
+  void beginUploadBatch();
+  void endUploadBatch();
+  bool uploadBatch_ = false;
+  bool batchHasCommands_ = false;
+  std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> batchStaging_;
 
   // Descriptor / resource helpers
   D3D12_CPU_DESCRIPTOR_HANDLE srvCpu(UINT index) const;

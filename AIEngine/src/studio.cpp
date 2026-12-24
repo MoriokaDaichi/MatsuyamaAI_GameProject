@@ -2916,6 +2916,7 @@ int main(int argc, char** argv) {
   double simAccumulator = 0.0;
   const std::string shaderWatchPath = studioResolve("shaders/basic.hlsl");
   uint64_t shaderWatchMtime = fileMtime(shaderWatchPath);
+  std::string preloadedScenePath;
 
   while (!done) {
     MSG msg;
@@ -2938,6 +2939,14 @@ int main(int argc, char** argv) {
     // texture previews or release cached textures synchronously.
     dx.waitIdle();
     if (dx.lastSignaled > 0) sceneGpu.collectGarbage(dx.lastSignaled);
+    if (st.scenePath != preloadedScenePath) {
+      try {
+        sceneGpu.preloadScene(st.game.scene);
+        preloadedScenePath = st.scenePath;
+      } catch (const std::exception& e) {
+        logf(LogLevel::Error, "シーンアセットの先読みに失敗しました: %s", e.what());
+      }
+    }
     if (st.uiFrame > 0) {
       FrameStats fs;
       if (sceneGpu.readSlotStats(sceneGpu.lastRecordedSlot(), fs)) {
