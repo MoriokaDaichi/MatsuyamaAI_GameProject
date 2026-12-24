@@ -17,7 +17,7 @@
 
 | 機能 | 内容 |
 |---|---|
-| **ネイティブ 3D 描画** | Win32 ウィンドウ + Direct3D 12（追加の描画ライブラリなし）。透視カメラ、深度バッファ、メッシュ描画、グリッド床、フォグ、リムライト。**シャドウマップ（2048²・PCF 3×3）**、**PNG テクスチャ**、**glTF/GLB 静的モデル**（複数プリミティブ・ノード変換・baseColor 係数/テクスチャ）、グラデーション空（星・太陽グロー）、リニアライティング、フィルミックトーンマップ＋ガンマ補正 |
+| **ネイティブ 3D 描画** | Win32 ウィンドウ + Direct3D 12（追加の描画ライブラリなし）。透視カメラ、深度バッファ、メッシュ描画、グリッド床、フォグ。**シャドウマップ（2048²・PCF 3×3）**、**PNG テクスチャ**、**glTF/GLB 静的モデル**（複数プリミティブ・ノード変換・baseColor 係数/テクスチャ・metallic/roughness 係数）、グラデーション空（星・太陽グロー）、**PBR ライティング（Cook-Torrance GGX・メタリック/ラフネス・手続き IBL）**、**ローカルライト最大 8 灯（point / spot）**、リニアライティング、フィルミックトーンマップ＋ガンマ補正 |
 | **メッシュ** | `sphere` / `cube` / `plane` / `diamond` を手続き生成（テクスチャ UV 付き）＋ glTF/GLB 静的モデル |
 | **シーン** | `scenes/collector.json`（テキスト JSON）。カメラリグ、プレイヤー、ライティング、HUD、サウンド、ゲームフロー、エンティティ、コンポーネントを定義 |
 | **物理（Jolt Physics 5.7.0）** | 60Hz 固定ステップ・決定論的（シングルスレッド JobSystem）。プレイヤーは `CharacterVirtual`（球・不可視のアリーナ境界壁）、動く球は動的剛体、床・壁・`solid` エンティティ（立方体→静的箱コライダー）は静的ボックス。`PhysicsWorld::raycast()`（静的のみ指定可）、Jolt `ContactListener` による接触 begin/end イベント、球トリガー（`trigger`）の enter/exit イベント |
@@ -26,6 +26,7 @@
 | **サウンド（XAudio2）** | Windows 標準 XAudio2 で WAV（16bit PCM）を再生。シーン `"audio"` で BGM（ループ・フェード/クロスフェード）と効果音（`collect` / `jump` / `clear` / `trigger`、カメラ基準の 3D 距離減衰）を定義。`Game::step` は決定論的な `soundEvents` を出力し、`sim` レポートに記録（音はシミュレーション状態に影響しない）。デバイスなしでも無音で動作 |
 | **設定 / キーコンフィグ / セーブ** | `settings.json`（音量・言語・キー割当）、`saves/slot1.json`（プレイヤー位置・取得済み結晶・トリガー・動く球・**フローイベントの発火状態/アクティブ状態/移動済みエンティティ**を JSON で保存/復元。手動プレイは F5/F9、CLI は `--load-save` / `--save-state`、Studio「設定」タブからも操作） |
 | **フローイベント（Sprint 6）** | シーン JSON の `"flow": { "events": [...] }` で、**タイマー**（`time:<秒>` / `frame:<n>`）・**収集数**（`collected:<n>`）・**トリガー**（`trigger:<id>:enter|exit`）・**クリア**（`cleared`）を条件に、**`activate` / `deactivate` / `spawn`**（非アクティブエンティティの出現、`at:[x,y,z]` で位置指定可）を実行。エンティティは `"active": false` で初期非表示にできる。決定論的で `sim` / `watch` でも動作、`sim` レポートで検証可能 |
+| **PBR マテリアル＋複数ライト（Sprint 7）** | エンティティに `"metallic"`（0..1）・`"roughness"`（0..1）を追加（既定 0 / 0.5）。シェーダは Cook-Torrance GGX＋Schlick Fresnel＋Smith 幾何項で太陽光とローカルライトを評価し、半球アンビエント＋簡易環境反射（IBL）を加算。`render.lights` に最大 8 灯の `point` / `spot` ライト（`pos`・`color`・`intensity`・`range`、spot は `dir`・`innerConeDeg`・`outerConeDeg`）。glTF の `metallicFactor` / `roughnessFactor` も読み込み。`validate` がライト/マテリアル範囲を検査 |
 | **ローカライズ / ゲームフロー** | `locales/ja.json`・`locales/en.json` のキー→文字列テーブル（HUD の `textKey`）。手動プレイはタイトル（`flow.titleScreen`: Space/Enter でスタート）→ プレイ → クリア → R リトライ、P でポーズ。手動プレイ・`watch` は 60Hz 実時間ペーシング |
 | **コンポーネント** | `transform`, `color/emissive`, `grid`, `solid`（静的箱コライダー）, `body`（動く球）, `collectible`, `trigger`（球トリガー）, `motion`（回転・上下） |
 | **ゲームルール（デモ）** | 9 個の結晶を集めるとクリア。`R` でリセット |
@@ -45,7 +46,7 @@
 ### まだ無いもの（今後の候補）
 - インタラクティブ UI キット（ボタン/メニュー操作・UI イベント）と OGG 音源（音は WAV のみ）、音の左右パンニング（現状は距離減衰のみ）
 - 汎用の状態機械・タイマー・スポーン・シーン遷移（現状は結晶収集クリア＋トリガー/接触イベント・タイトル/ポーズ/クリアまで）、カプセル/メッシュ/複合コライダー
-- スキンメッシュアニメーション・モーフターゲット、PBR メタリック/ラフネス・IBL、SSAO/ブルーム/FXAA などのポストプロセス、パーティクル・透過描画
+- スキンメッシュアニメーション・モーフターゲット、法線マップ/ORM テクスチャ、SSAO/ブルーム/FXAA/MSAA などのポストプロセス、ライトごとの影、パーティクル・透過描画
 - ランタイムの可変解像度・フルスクリーン、インスタンシング/LOD（Studio のウィンドウはリサイズ対応）
 - Studio：ギズモ操作、マテリアル/アセットサムネイルの一覧表示、PR 承認待ちキューの直接連携（レビュータブは git status / diff / log の表示まで）
 - Steamworks 実 SDK の組み込み（現状は動的ロードの差し込み口のみ）、実ゲームとしてのコンテンツ制作
@@ -162,6 +163,14 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - **検証**: `validate` は存在しない `target`・存在しない/トリガーでない `trigger:` 参照・プレイヤーの `deactivate` を error、初期アクティブな対象への `spawn` を warning にします。
 - **当たり判定と再出現**: 非アクティブな `solid` エンティティは当たり判定も無くなり、`activate` / `spawn` で戻ります（後から現れる壁・消える扉に使えます）。取得済みのコレクティブルは `activate` / `spawn` しても再出現しません（取得数の二重加算を防ぐため）。
 - **制限**: `deactivate` は描画・収集・トリガーを止めますが、動く球の Jolt ボディは残ります（動く球を物理ごと消す用途は未対応）。`bobAmp` 付きコレクティブルは y が定義位置基準で上下します（`spawn ... at` の x/z は有効）。フローからのシーン遷移（`nextScene`）は未実装で、次スライス候補。
+
+### PBR マテリアルとライト（Sprint 7）
+
+- **エンティティ**: `"metallic": 0..1`（既定 0＝誘電体）、`"roughness": 0..1`（既定 0.5）を追加。`color`（と `texture`）がベースカラー、`metallic` が 1 に近いほど拡散反射が減り環境反射が強くなります。値域外はロード時にエラー、`validate` でも検査します。glTF/GLB モデルはマテリアルの `metallicFactor` / `roughnessFactor` を使用します（エンティティの `metallic` / `roughness` は手続きメッシュ用）。
+- **ローカルライト**: `render.lights` に最大 8 灯（`kMaxSceneLights`）の配列。`{ "type": "point" | "spot", "pos": [x,y,z], "color": [r,g,b], "intensity": 2.0, "range": 10.0 }`。`spot` はさらに `dir`（照射方向）、`innerConeDeg`（既定 25）・`outerConeDeg`（既定 40、`0 <= inner < outer <= 89`）を持ちます。減衰は `(1 - dist/range)^2`、spot はコーン内を `smoothstep` で減衰。太陽光（`sunDir`）はシャドウマップ付き、ローカルライトは現状シャドウ無しです。
+- **シェーダ**: `shaders/basic.hlsl` の `PSMain`。GGX 法線分布・Smith 幾何項・Schlick Fresnel による Cook-Torrance スペキュラ＋金属度に応じた拡散反射。IBL は半球アンビエント（拡散）＋`ambient` から作る空/地面グラデーションの環境反射（ラフネスで減衰）。色は従来どおり `color`・`ambient`・ライト色を sRGB 風としてリニア化し、フォグ→ACES 風トーンマップ→ガンマの順で出力します。
+- **シーン例**: `collector.json` の `render.lights` に暖色ポイント・寒色ポイント・白スポットの 3 灯、柱/結晶/クリスタル/床/木箱/自機に `metallic` / `roughness` を設定しています。
+- **制限**: 影は太陽光の 1 枚のみ、ローカルライトは最大 8 灯（超過は `validate` が error、描画は先頭 8 灯）、ライトごとの影・法線マップ・ORM テクスチャ・ポストプロセス（SSAO/ブルーム/FXAA）は未対応です。
 
 ### エディタ GUI（`AIEngineStudio.exe`）
 
@@ -379,3 +388,4 @@ AIEngine/
 | **Sprint 4** | 公開・AI ループ全部：MCP サーバー、ホットリロード完全版、デバッグオーバーレイ、動画/GIF 記録、シーン検証コマンド、CI、配布用パッケージング、クラッシュログ、Steamworks 差し込み口、AI レビュー＋画像比較。Studio：変更レビュー、承認待ちキュー | コア完了（`validate`・`image-diff`・`mcp`（5 ツール）・`--gif` 録画・F3 デバッグオーバーレイ・クラッシュレポート・Steamworks 動的ロード差し込み口・CI workflow・`tools\package.bat`・Studio シェーダーホットリロード/デバッグ情報/レビュータブ。動画（MP4/WebM）録画は GIF のみ、PR 承認待ちキューの直接連携は未実施） |
 | **Sprint 5（随時）** | インタラクティブ UI：HUD の `button` ウィジェット（ホバー/押下/クリック・action 実行）、ランタイムのマウス入力（`Window` のクライアント座標・押下位置保持）、タイトル/ポーズ/クリア画面のボタン化。移植性ガード `tools\portability_check.bat` と CI ステップ | コア完了（button の start/pause/resume/restart/quit/save/load、`play` でのクリック動作を確認。Studio ビューポート内のボタンクリックは対象外＝ツールバー操作） |
 | **Sprint 6（随時）** | 宣言的フローイベント：`flow.events`（`time:` / `frame:` / `collected:` / `trigger:<id>:enter|exit` / `cleared` → `activate` / `deactivate` / `spawn` + `at`）、初期非表示 `active:false`、セーブへのフロー状態保存 | コア完了（タイマー/トリガー/収集/クリアの各条件・validate 検査・セーブ再開一致を確認。`nextScene` によるシーン遷移・状態機械の明示的ステートは未実装） |
+| **Sprint 7（随時）** | 表現力強化：PBR マテリアル（Cook-Torrance GGX・metallic/roughness・glTF 係数読み込み）、手続き IBL、最大 8 灯の point / spot ライト、`render.lights` と `metallic`/`roughness` の parse/save/validate、デモシーンへのライト配置 | コア完了（`watch` スクショで描画確認・`validate --strict` PASS・playtest ALL OK。法線マップ/ORM、ポストプロセス、ライトごとの影、スキニングは次の候補） |

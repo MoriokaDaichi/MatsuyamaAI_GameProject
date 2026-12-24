@@ -24,6 +24,7 @@ struct ValidationResult {
   int dynamicCount = 0;
   int hudWidgetCount = 0;
   int sfxCount = 0;
+  int lightCount = 0;
 
   bool valid() const { return errorCount == 0; }
   Json toJson(const std::string& scenePath, const std::string& sceneName, bool strict) const;

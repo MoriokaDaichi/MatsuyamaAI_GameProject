@@ -1,5 +1,5 @@
-// AIEngine Sprint 1 shader: textured/vertex-lit meshes, directional shadow map (PCF),
-// gradient sky pass, linear lighting + filmic tone mapping + gamma.
+// AIEngine shader: PBR-lite Cook-Torrance (GGX metallic/roughness) sun + local point/spot lights
+// + procedural IBL ambient, directional shadow map (PCF), gradient sky pass, fog, filmic tone map + gamma.
 // Compiled at startup by the engine with D3DCompile, so shader edits do not need a C++ rebuild.
 
 #pragma pack_matrix(row_major)
@@ -13,6 +13,10 @@ cbuffer Frame : register(b0)
     float4 gAmbient;       // rgb: ambient light color (sRGB-authored)
     float4 gFogColor;      // rgb: fog / horizon color (sRGB-authored)
     float4 gShadowParams;  // x: texel size, y: depth bias, z: normal offset, w: enabled
+    float4 gLightPos[8];   // xyz: world position, w: range (0 = unused)
+    float4 gLightColor[8]; // rgb: authored color, w: intensity
+    float4 gLightDir[8];   // xyz: normalized spot direction, w: type (0 point, 1 spot)
+    float4 gLightCone[8];  // x: cos(outer), y: cos(inner)
 };
 
 cbuffer Object : register(b1)
@@ -23,6 +27,7 @@ cbuffer Object : register(b1)
 cbuffer Material : register(b2)
 {
     float4 gColor;         // rgb: base color (multiplied with texture, sRGB-authored)
+    float4 gMaterial;      // x: metallic (0..1), y: roughness (0..1)
 };
 
 cbuffer Material2 : register(b3)
@@ -87,6 +92,61 @@ float sampleShadow(float3 worldPos)
     return sum / 9.0;
 }
 
+// ------------------------------------------------------------------ PBR helpers (Cook-Torrance GGX)
+
+static const float kPI = 3.14159265;
+
+float distributionGGX(float NdotH, float roughness)
+{
+    float a = max(roughness * roughness, 0.002);
+    float a2 = a * a;
+    float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
+    return a2 / max(kPI * denom * denom, 1e-5);
+}
+
+float geometrySchlickGGX(float NdotV, float roughness)
+{
+    float r = roughness + 1.0;
+    float k = (r * r) / 8.0;
+    return NdotV / max(NdotV * (1.0 - k) + k, 1e-5);
+}
+
+float geometrySmith(float NdotV, float NdotL, float roughness)
+{
+    return geometrySchlickGGX(NdotV, roughness) * geometrySchlickGGX(NdotL, roughness);
+}
+
+float3 fresnelSchlick(float cosTheta, float3 F0)
+{
+    return F0 + (1.0 - F0) * pow(saturate(1.0 - cosTheta), 5.0);
+}
+
+float3 fresnelSchlickRoughness(float cosTheta, float3 F0, float roughness)
+{
+    float3 oneMinusRoughness = float3(1.0 - roughness, 1.0 - roughness, 1.0 - roughness);
+    return F0 + (max(oneMinusRoughness, F0) - F0) * pow(saturate(1.0 - cosTheta), 5.0);
+}
+
+// Direct lighting from one light (radiance already includes color * intensity * attenuation).
+float3 evalLight(float3 n, float3 v, float3 l, float3 radiance, float3 diffuseColor,
+                 float metallic, float roughness, float3 F0)
+{
+    float NdotL = saturate(dot(n, l));
+    if (NdotL <= 0.0) return 0.0;
+    float3 h = normalize(v + l);
+    float NdotV = max(saturate(dot(n, v)), 1e-4);
+    float NdotH = saturate(dot(n, h));
+    float VdotH = saturate(dot(v, h));
+
+    float D = distributionGGX(NdotH, roughness);
+    float G = geometrySmith(NdotV, NdotL, roughness);
+    float3 F = fresnelSchlick(VdotH, F0);
+    float3 spec = (D * G * F) / max(4.0 * NdotV * NdotL, 1e-4);
+    float3 kd = (1.0 - F) * (1.0 - metallic);
+    float3 diffuse = kd * diffuseColor / kPI;
+    return (diffuse + spec) * radiance * NdotL;
+}
+
 // ------------------------------------------------------------------ Main mesh pass
 
 struct VSInput
@@ -119,7 +179,6 @@ PSInput VSMain(VSInput input)
 
 float4 PSMain(PSInput input) : SV_TARGET
 {
-    float3 n = normalize(input.nrm);
     float3 texRgb = gTexture.Sample(gSampler, input.uv).rgb;
     float3 baseSrgb = input.color.rgb * texRgb;
 
@@ -138,28 +197,62 @@ float4 PSMain(PSInput input) : SV_TARGET
         emissiveLin += float3(0.0025, 0.009, 0.020) * gridLine * fade;
     }
 
+    float metallic = saturate(gMaterial.x);
+    float roughness = clamp(gMaterial.y, 0.045, 1.0);
     float3 baseLin = toLinear(baseSrgb);
+    float3 diffuseColor = baseLin * (1.0 - metallic);
+    float3 F0 = lerp(float3(0.04, 0.04, 0.04), baseLin, metallic);
+
     float3 ambientLin = toLinear(gAmbient.rgb);
     float3 sunLin = float3(1.0, 0.93, 0.80);
 
+    float3 n = normalize(input.nrm);
     float3 L = normalize(gSunDir.xyz);
     float3 V = normalize(gCamPos.xyz - input.worldPos);
-    float3 H = normalize(L + V);
+    float NdotV = max(saturate(dot(n, V)), 1e-4);
 
+    // Sun (shadowed) + warm directional specular.
     float shadow = sampleShadow(input.worldPos);
-    float ndlRaw = saturate(dot(n, L));
-    float ndl = ndlRaw * shadow;
-    float spec = pow(saturate(dot(n, H)), 48.0) * 0.50 * ndl;
-    float rim = pow(1.0 - saturate(dot(n, V)), 3.3) * 0.45;
+    float3 color = evalLight(n, V, L, sunLin * 3.0 * shadow, diffuseColor, metallic, roughness, F0);
+
+    // Local point / spot lights (max 8, no per-light shadows yet).
+    [loop] for (int i = 0; i < 8; ++i)
+    {
+        float range = gLightPos[i].w;
+        if (range <= 0.0) continue;
+        float3 toLight = gLightPos[i].xyz - input.worldPos;
+        float dist2 = dot(toLight, toLight);
+        if (dist2 >= range * range) continue;
+        float dist = sqrt(max(dist2, 1e-6));
+        float3 l = toLight / dist;
+        float att = saturate(1.0 - dist / range);
+        att *= att;
+        if (gLightDir[i].w > 0.5)
+        {
+            float cone = smoothstep(gLightCone[i].x, gLightCone[i].y, dot(-l, gLightDir[i].xyz));
+            att *= cone;
+        }
+        if (att <= 0.0) continue;
+        float3 radiance = toLinear(saturate(gLightColor[i].rgb)) * gLightColor[i].w * att * 2.8;
+        color += evalLight(n, V, l, radiance, diffuseColor, metallic, roughness, F0);
+    }
+
+    // Procedural IBL: hemisphere ambient diffuse + rough environment reflection.
     float hemi = 0.65 + 0.35 * saturate(n.y * 0.5 + 0.5);
+    color += diffuseColor * ambientLin * hemi;
 
-    float3 color = baseLin * (ambientLin * hemi + sunLin * ndl)
-                 + sunLin * spec
-                 + emissiveLin
-                 + baseLin * rim;
+    float3 R = reflect(-V, n);
+    float envUp = saturate(R.y);
+    float3 envSky = ambientLin * 2.4 + float3(0.030, 0.045, 0.075);
+    float3 envGround = ambientLin * 0.80;
+    float3 env = lerp(envGround, envSky, pow(envUp, 0.6));
+    float3 Fenv = fresnelSchlickRoughness(NdotV, F0, roughness);
+    color += env * Fenv * (1.0 - roughness * 0.65);
 
-    float dist = length(gCamPos.xyz - input.worldPos);
-    float fog = saturate(1.0 - exp(-dist * gSunDir.w));
+    color += emissiveLin;
+
+    float distCam = length(gCamPos.xyz - input.worldPos);
+    float fog = saturate(1.0 - exp(-distCam * gSunDir.w));
     color = lerp(color, toLinear(gFogColor.rgb), fog);
 
     return float4(grade(color), 1.0);

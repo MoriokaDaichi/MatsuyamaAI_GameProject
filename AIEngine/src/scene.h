@@ -38,12 +38,28 @@ struct PlayerCfg {
   float gravity = -18.0f;
 };
 
+// Scene light for PBR shading (Sprint 7): local point or spot light.
+// color is authored like the scene colors (sRGB-ish); intensity/range are in world units.
+struct LightDef {
+  std::string type = "point";  // "point" | "spot"
+  Vec3 pos{0.0f, 3.0f, 0.0f};
+  Vec3 color{1.0f, 1.0f, 1.0f};
+  float intensity = 2.0f;
+  float range = 10.0f;
+  Vec3 dir{0.0f, -1.0f, 0.0f};  // spot: direction the light points
+  float innerConeDeg = 25.0f;
+  float outerConeDeg = 40.0f;
+};
+
+static constexpr int kMaxSceneLights = 8;
+
 struct RenderCfg {
   Vec3 clearColor{0.03f, 0.04f, 0.075f};
   Vec3 fogColor{0.03f, 0.04f, 0.075f};
   Vec3 ambient{0.28f, 0.32f, 0.42f};
   Vec3 sunDir{0.45f, 1.0f, 0.35f};
   float fogDensity = 0.012f;
+  std::vector<LightDef> lights;  // up to kMaxSceneLights point/spot lights
 };
 
 struct EntityDef {
@@ -55,9 +71,11 @@ struct EntityDef {
   // transform
   Vec3 pos{0.0f, 0.0f, 0.0f};
   Vec3 scale{1.0f, 1.0f, 1.0f};
-  // render
+  // render (PBR-lite material: metallic 0..1, roughness 0..1; see Sprint 7)
   Vec3 color{0.8f, 0.8f, 0.8f};
   Vec3 emissive{0.0f, 0.0f, 0.0f};
+  float metallic = 0.0f;
+  float roughness = 0.5f;
   bool grid = false;
   bool solid = false;  // static box collider (cube mesh: half extents = scale * 0.5)
   // body (dynamic sphere physics, Phase 0)

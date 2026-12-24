@@ -30,6 +30,8 @@ struct DrawItem {
   Vec3 scale{1.0f, 1.0f, 1.0f};
   Vec3 color{1.0f, 1.0f, 1.0f};
   Vec3 emissive{0.0f, 0.0f, 0.0f};
+  float metallic = 0.0f;  // 0 = dielectric, 1 = metal
+  float roughness = 0.5f; // 0 = mirror, 1 = rough
   float yaw = 0.0f;
   bool grid = false;
   std::string texture;  // optional PNG texture for procedural meshes

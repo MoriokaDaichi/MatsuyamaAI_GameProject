@@ -694,6 +694,8 @@ void Game::buildDrawList(std::vector<DrawItem>& out) const {
     d.scale = e.def.scale;
     d.color = e.def.color;
     d.emissive = e.def.emissive;
+    d.metallic = e.def.metallic;
+    d.roughness = e.def.roughness;
     d.yaw = (i == playerIndex) ? playerYaw : e.yaw;
     d.grid = e.def.grid;
     d.texture = e.def.texture;
