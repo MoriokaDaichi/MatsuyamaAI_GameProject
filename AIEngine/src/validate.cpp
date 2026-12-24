@@ -160,6 +160,10 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
       addError(out, where + ": metallic must be in 0..1 (got " + std::to_string(e.metallic) + ")");
     if (e.roughness < 0.0f || e.roughness > 1.0f)
       addError(out, where + ": roughness must be in 0..1 (got " + std::to_string(e.roughness) + ")");
+    if (e.opacity < 0.0f || e.opacity > 1.0f)
+      addError(out, where + ": opacity must be in 0..1 (got " + std::to_string(e.opacity) + ")");
+    if (!e.model.empty() && e.opacity < 0.999f)
+      addWarning(out, where + ": opacity is ignored for glTF/GLB models (transparent models are not supported yet)");
     if (e.solid && e.mesh != MeshKind::Cube)
       addWarning(out, where + ": 'solid' uses a box collider sized by 'scale'; this mesh is not a cube");
     if (e.collectible) {

@@ -215,6 +215,7 @@ void saveScene(const SceneDef& s, const std::string& path) {
     ej.set("emissive", vec3Json(e.emissive));
     if (e.metallic != 0.0f) ej.set("metallic", num(e.metallic));
     if (e.roughness != 0.5f) ej.set("roughness", num(e.roughness));
+    if (e.opacity != 1.0f) ej.set("opacity", num(e.opacity));
     if (e.grid) ej.set("grid", Json::makeBool(true));
     if (e.solid) ej.set("solid", Json::makeBool(true));
     if (e.dynamic) {
@@ -665,6 +666,12 @@ SceneDef loadScene(const std::string& path) {
       e.roughness = ej.at("roughness").f(0.5f);
       if (e.roughness < 0.0f || e.roughness > 1.0f)
         throw std::runtime_error("scene: entity '" + e.id + "' roughness must be in 0..1");
+    }
+    if (ej.has("opacity")) {
+      if (!ej.at("opacity").isNumber()) throw std::runtime_error("scene: entity '" + e.id + "' opacity must be a number");
+      e.opacity = ej.at("opacity").f(1.0f);
+      if (e.opacity < 0.0f || e.opacity > 1.0f)
+        throw std::runtime_error("scene: entity '" + e.id + "' opacity must be in 0..1");
     }
     if (ej.has("grid")) e.grid = ej.at("grid").boolean(false);
     if (ej.has("solid")) e.solid = ej.at("solid").boolean(false);

@@ -1346,6 +1346,8 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
       changed |= colorEdit3("発光色", e.emissive, kHdr);
       changed |= ImGui::SliderFloat("金属度 (metallic)", &e.metallic, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
       changed |= ImGui::SliderFloat("粗さ (roughness)", &e.roughness, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+      changed |= ImGui::SliderFloat("不透明度 (opacity)", &e.opacity, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+      if (e.opacity < 0.999f) ImGui::TextDisabled("不透明 < 1 で半透明パス（深度書き込みなし・奥から描画）。glTF モデルは対象外");
       if (!e.ormTexture.empty()) ImGui::TextDisabled("ORM テクスチャ指定中は metallic/roughness より ORM が優先されます");
       changed |= ImGui::Checkbox("グリッド床シェーダー", &e.grid);
     }

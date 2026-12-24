@@ -88,6 +88,7 @@ struct EntityDef {
   Vec3 emissive{0.0f, 0.0f, 0.0f};
   float metallic = 0.0f;
   float roughness = 0.5f;
+  float opacity = 1.0f;  // < 1 enables alpha-blended transparent pass (procedural meshes only, Sprint 17)
   bool grid = false;
   bool solid = false;  // static box collider (cube mesh: half extents = scale * 0.5)
   // body (dynamic sphere physics, Phase 0)

@@ -28,6 +28,7 @@
 | **フローイベント（Sprint 6）** | シーン JSON の `"flow": { "events": [...] }` で、**タイマー**（`time:<秒>` / `frame:<n>`）・**収集数**（`collected:<n>`）・**トリガー**（`trigger:<id>:enter|exit`）・**クリア**（`cleared`）を条件に、**`activate` / `deactivate` / `spawn`**（非アクティブエンティティの出現、`at:[x,y,z]` で位置指定可）を実行。エンティティは `"active": false` で初期非表示にできる。決定論的で `sim` / `watch` でも動作、`sim` レポートで検証可能 |
 | **PBR マテリアル＋複数ライト（Sprint 7/8）** | エンティティに `"metallic"`・`"roughness"`（0..1、既定 0 / 0.5）と、任意の **`"normalTexture"`**（接空間法線マップ PNG）・**`"ormTexture"`**（R=AO / G=roughness / B=metallic の PNG）を追加。新規 `"texture"` と同様に PNG 実体を `validate` が検査。シェーダは Cook-Torrance GGX＋Schlick Fresnel＋Smith 幾何項で太陽光とローカルライトを評価し、半球アンビエント＋簡易環境反射（IBL）を加算。法線マップはUV微分から接空間を生成して適用、ORM はメタリック/ラフネスを上書きし AO を間接光に乗算。`render.lights` に最大 8 灯の `point` / `spot` ライト（`pos`・`color`・`intensity`・`range`、spot は `dir`・`innerConeDeg`・`outerConeDeg`）。glTF の `metallicFactor` / `roughnessFactor` も読み込み |
 | **ポストプロセス（Sprint 9）** | 3D シーンを専用オフスクリーン `sceneColor_` に描画し、フルスクリーン 1 パスで **FXAA**（輝度エッジ方向のブレンド）＋**軽量ブルーム**（トーンマップ後 LDR の輝度しきい値＋8 方向×2 半径サンプル）を適用して最終ターゲットへ出力、その上に HUD を重ねます。`render.fxaa`（既定 true）・`render.bloom`（0..3、既定 0.55、0 で無効）・`render.bloomThreshold`（0..1.5、既定 0.65）で調整可能。`validate` が範囲を検査します |
+| **半透明メッシュ（Sprint 17）** | エンティティに `"opacity": 0..1`（既定 1）を追加。1 未満の手続きメッシュは不透明描画の後に **奥から手前へソート**して `transparentPso_`（α ブレンド `SRC_ALPHA / INV_SRC_ALPHA`、深度テストあり・深度書き込みなし、MSAA 対応）で描画。影は落としません。`validate` が範囲を検査し、glTF/GLB モデルでは opacity 無視を警告。Studio インスペクターに不透明度スライダーを追加 |
 | **決定論的パーティクル（Sprint 11）** | エンティティに `"emitter": { "rate": 10, "life": 2.2, "speed": 0.55, "size": 0.11, "rise": 0.35, "radius": 0.25 }` を付けると、アクティブな間だけ `color` / `emissive` を継承した加算合成ビルボードの光の粒（Sprint 16 で平面ビルボード＋ソフトグロー化）を周囲に放出します。`Game::updateParticles` が固定ステップ内で決定論的 xorshift（シードは `scene.seed`）により更新し、`buildDrawList` が既存の PBR パス用 `DrawItem` として追加（最大 512 粒）。`validate` が範囲を検査します。粒はセーブ対象外・`stateHash` 非影響、リセットで消去 |
 | **ローカライズ / ゲームフロー** | `locales/ja.json`・`locales/en.json` のキー→文字列テーブル（HUD の `textKey`）。手動プレイはタイトル（`flow.titleScreen`: Space/Enter でスタート）→ プレイ → クリア → R リトライ、P でポーズ。手動プレイ・`watch` は 60Hz 実時間ペーシング |
 | **コンポーネント** | `transform`, `color/emissive`, `grid`, `solid`（静的箱コライダー）, `body`（動く球）, `collectible`, `trigger`（球トリガー）, `motion`（回転・上下） |
@@ -48,7 +49,7 @@
 ### まだ無いもの（今後の候補）
 - インタラクティブ UI キット（ボタン/メニュー操作・UI イベント）と OGG 音源（音は WAV のみ）
 - 汎用の状態機械・タイマー・スポーン・シーン遷移（現状は結晶収集クリア＋トリガー/接触イベント・タイトル/ポーズ/クリアまで）、カプセル/メッシュ/複合コライダー
-- スキンメッシュアニメーション・モーフターゲット、SSAO・TAA・本格的な HDR ブルーム／露出調整などのポストプロセス、ライトごとの影、半透明テクスチャ・ソフトパーティクル・透過描画（パーティクル自体は加算合成ビルボードまで対応）
+- スキンメッシュアニメーション・モーフターゲット、SSAO・TAA・本格的な HDR ブルーム／露出調整などのポストプロセス、ライトごとの影、半透明テクスチャ・ソフトパーティクル（メッシュの α ブレンド透過は Sprint 17 で対応、glTF/GLB の透過は未対応）
 - ランタイムの可変解像度・フルスクリーン、インスタンシング/LOD（Studio のウィンドウはリサイズ対応）
 - Studio：ギズモ操作、マテリアル/アセットサムネイルの一覧表示、PR 承認待ちキューの直接連携（レビュータブは git status / diff / log の表示まで）
 - Steamworks 実 SDK の組み込み（現状は動的ロードの差し込み口のみ）、実ゲームとしてのコンテンツ制作
@@ -208,6 +209,14 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - **XAudio2**: モノラルクリップ（`nChannels == 1`）かつマスターボイスが 2ch のとき、`IXAudio2Voice::SetOutputMatrix(master, 1, 2, matrix)` で左右ゲインを設定（中央 1/1、右へ寄るほど左を減衰、左へ寄るほど右を減衰）。ステレオクリップや 2ch 以外の出力では従来どおり距離減衰のみです。
 - **呼び出し**: `main.cpp` の play / watch と `studio.cpp` の再生ループが `game.camera.eye/target` から右ベクトルを計算して渡します。音声のシミュレーション（`SoundEvent`・`soundEvents`・`stateHash`）は従来どおり位置と音量のみで不変です。
 - **制限**: OGG 等の圧縮音源は未対応（WAV 16bit PCM のみ）。XAudio2 の出力マトリクスはモノラル→ステレオのみ有効で、ステレオ音源の回転・HRTF は未対応。難聴環境での自動テストはできません（ビルド・playtest・validate のみ確認）。
+
+### 半透明メッシュ（Sprint 17）
+
+- **シーン JSON**: エンティティに `"opacity": 0..1`（既定 1）を追加。1 未満の手続きメッシュは半透明として扱います。値域外はロード時エラー、`validate` でも error。glTF/GLB モデルに指定した場合は無視され warning になります（モデルは不透明のまま）。
+- **描画**: 不透明パスと影パスは `opacity < 1` の項目をスキップし、不透明メッシュの後にカメラ距離の遠い順（バック・トゥ・フロント）で `transparentPso_` に切り替えて描画します。ブレンドは `SRC_ALPHA / INV_SRC_ALPHA`、深度テストは `LESS_EQUAL`、**深度書き込みなし**、MSAA の色ターゲットにそのまま描画されます。続くパーティクルの加算パス → MSAA 解決 → ポスト → HUD の順は変わりません。
+- **シェーダ**: b2 ルート定数を 8 → **12 float** に拡張し（`Material` に `float4 gExtra` を追加）、`gExtra.x` を不透明度として `PSMain` が `float4(grade(color), opacity)` を返します。既存の不透明描画は 1.0 を渡します。
+- **デモ**: `collector.json` に半透明の `glass_cube`（pos [2,1,4], scale 1.6、水色、roughness 0.12、opacity 0.35）を追加（エンティティ数 26）。`watch --frames 12` のスクショで背景のグリッドが透けるガラス調の立方体を確認済み。
+- **制限**: 透過の並び替えはオブジェクト単位（メッシュ内の三角形ソートなし）、影は落とさない、屈折・フレネル反射・半透明テクスチャ・glTF の alphaMode は未対応です。粒子は専用の加算合成パスで別扱いです。
 
 ### エディタ GUI（`AIEngineStudio.exe`）
 
@@ -434,4 +443,5 @@ AIEngine/
 | **Sprint 13（随時）** | 露出・カラーグレーディング：`render.exposure`/`saturation`/`contrast`、`grade()` を 露出→ACES→ガンマ→彩度→コントラスト に更新、Frame 定数に `gGrade`、validate 検査、デモ値設定 | コア完了（スクショで明るさ・彩度の変化を確認・ビルド/playtest/validate/移植性ガード OK） |
 | **Sprint 14（随時）** | Studio インスペクター拡張：エンティティの `normalTexture`/`ormTexture` パス・`metallic`/`roughness` スライダー、`emitter` パラメータ（rate/life/speed/size/rise/radius）編集、レンダー設定に露出/彩度/コントラスト・FXAA・ブルーム強度/しきい値スライダーを追加 | コア完了（ビルド/playtest/validate/移植性ガード OK・Studio 起動確認） |
 | **Sprint 15（随時）** | glTF マテリアルマップ：`normalTexture`（緑反転フラグを gColor.a で伝搬）と `metallicRoughnessTexture`（ORM として AO/roughness/metallic を適用）を読み込み、モデル描画で t3/t4 とフラグを設定 | コア完了（一時的な埋め込みテクスチャ glTF で読み込み・描画確認、playtest/validate/移植性ガード OK） |
-| **Sprint 16（随時）** | 加算合成ビルボードパーティクル：`DrawItem::sprite`、`particlePso_`（加算ブレンド・深度テストのみ・MSAA 対応）、`ParticleVSMain`/`ParticlePSMain`、Frame 定数に `gCamRight`/`gCamUp`（192/192 float）、`buildDrawList` の粒を平面ビルボード化 | コア完了（`watch --frames 90` スクショで青色・暖色のソフトグローを確認・playtest/validate/移植性ガード OK。半透明テクスチャ/ソフトパーティクルは次の候補） |
+| **Sprint 16（随時）** | 加算合成ビルボードパーティクル：`DrawItem::sprite`、`particlePso_`（加算ブレンド・深度テストのみ・MSAA 対応）、`ParticleVSMain`/`ParticlePSMain`、Frame 定数に `gCamRight`/`gCamUp`（192/192 float）、`buildDrawList` の粒を平面ビルボード化 | コア完了（`watch --frames 90` スクショで青色・暖色のソフトグローを確認・playtest/validate/移植性ガード OK） |
+| **Sprint 17（随時）** | 半透明メッシュ：`opacity`、b2 を 12 float 化（`gExtra.x`）、`transparentPso_`（α ブレンド・深度書き込みなし・MSAA 対応）、奥から手前のソート、影スキップ、validate/Studio スライダー、デモ `glass_cube` | コア完了（`watch` スクショでガラス調の立方体を確認・playtest ALL OK・validate --strict PASS。半透明テクスチャ・屈折・glTF alphaMode は次の候補） |

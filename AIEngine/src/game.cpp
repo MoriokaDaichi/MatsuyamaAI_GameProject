@@ -754,6 +754,7 @@ void Game::buildDrawList(std::vector<DrawItem>& out) const {
     d.emissive = e.def.emissive;
     d.metallic = e.def.metallic;
     d.roughness = e.def.roughness;
+    d.opacity = e.def.model.empty() ? e.def.opacity : 1.0f;  // glTF/GLB models stay opaque for now
     d.yaw = (i == playerIndex) ? playerYaw : e.yaw;
     d.grid = e.def.grid;
     d.texture = e.def.texture;
