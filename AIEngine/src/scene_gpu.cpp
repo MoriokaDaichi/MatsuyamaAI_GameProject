@@ -640,6 +640,7 @@ int SceneGpu::ensureModel(const std::string& relPath) {
 
   // Textures referenced by the glTF materials (embedded in GLB or external image files).
   std::vector<UINT> texSrv(gm.textures.size(), kDefaultWhiteSrv);
+  std::vector<bool> texOk(gm.textures.size(), false);
   for (size_t i = 0; i < gm.textures.size(); ++i) {
     std::vector<uint8_t> pixels;
     int w = 0, h = 0;
@@ -657,6 +658,7 @@ int SceneGpu::ensureModel(const std::string& relPath) {
       const UINT srv = uploadTextureFromBgra(pixels, w, h, &created);
       if (created) textures_.back().key = "<model:" + relPath + ":" + std::to_string(i) + ">";
       texSrv[i] = srv;
+      texOk[i] = true;
     } else {
       addAssetMessage("model texture decode failed (" + err + "): " + relPath);
     }
@@ -698,6 +700,16 @@ int SceneGpu::ensureModel(const std::string& relPath) {
     part.roughness = std::clamp(gp.roughness, 0.0f, 1.0f);
     part.texSrvIndex = (gp.textureIndex >= 0 && gp.textureIndex < static_cast<int>(texSrv.size())) ? texSrv[static_cast<size_t>(gp.textureIndex)]
                                                                                                    : kDefaultWhiteSrv;
+    if (gp.normalTextureIndex >= 0 && gp.normalTextureIndex < static_cast<int>(texSrv.size()) &&
+        texOk[static_cast<size_t>(gp.normalTextureIndex)]) {
+      part.hasNormal = true;
+      part.normalSrvIndex = texSrv[static_cast<size_t>(gp.normalTextureIndex)];
+    }
+    if (gp.ormTextureIndex >= 0 && gp.ormTextureIndex < static_cast<int>(texSrv.size()) &&
+        texOk[static_cast<size_t>(gp.ormTextureIndex)]) {
+      part.hasOrm = true;
+      part.ormSrvIndex = texSrv[static_cast<size_t>(gp.ormTextureIndex)];
+    }
     primitiveToPart[pi] = static_cast<int>(entry->parts.size());
     entry->parts.push_back(std::move(part));
   }
@@ -1335,15 +1347,16 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
           XMFLOAT4X4 mf;
           XMStoreFloat4x4(&mf, m);
           cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
+          // gColor.a carries the normal-map green-channel flip flag for glTF (OpenGL +Y normal maps).
           const float col[8] = {part.baseColor[0] * it.color.x, part.baseColor[1] * it.color.y,
-                                part.baseColor[2] * it.color.z, 0.0f,
-                                part.metallic, part.roughness, 0.0f, 0.0f};
+                                part.baseColor[2] * it.color.z, part.hasNormal ? 1.0f : 0.0f,
+                                part.metallic, part.roughness, part.hasNormal ? 1.0f : 0.0f, part.hasOrm ? 1.0f : 0.0f};
           cmd->SetGraphicsRoot32BitConstants(2, 8, col, 0);
           const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, 0.0f};
           cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);
           cmd->SetGraphicsRootDescriptorTable(4, srvGpu(part.texSrvIndex));
-          cmd->SetGraphicsRootDescriptorTable(6, srvGpu(flatNormalSrv_));
-          cmd->SetGraphicsRootDescriptorTable(7, srvGpu(defaultOrmSrv_));
+          cmd->SetGraphicsRootDescriptorTable(6, srvGpu(part.hasNormal ? part.normalSrvIndex : flatNormalSrv_));
+          cmd->SetGraphicsRootDescriptorTable(7, srvGpu(part.hasOrm ? part.ormSrvIndex : defaultOrmSrv_));
           cmd->IASetVertexBuffers(0, 1, &part.vbv);
           cmd->IASetIndexBuffer(&part.ibv);
           cmd->DrawIndexedInstanced(part.indexCount, 1, 0, 0, 0);

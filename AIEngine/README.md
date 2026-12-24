@@ -48,7 +48,7 @@
 ### まだ無いもの（今後の候補）
 - インタラクティブ UI キット（ボタン/メニュー操作・UI イベント）と OGG 音源（音は WAV のみ）
 - 汎用の状態機械・タイマー・スポーン・シーン遷移（現状は結晶収集クリア＋トリガー/接触イベント・タイトル/ポーズ/クリアまで）、カプセル/メッシュ/複合コライダー
-- スキンメッシュアニメーション・モーフターゲット、glTF の法線/ORM テクスチャ読み込み（現状は手続きメッシュ用のエンティティ指定のみ）、SSAO・TAA・本格的な HDR ブルーム／露出調整などのポストプロセス、ライトごとの影、ビルボード／加算合成の半透明パーティクルと透過描画
+- スキンメッシュアニメーション・モーフターゲット、SSAO・TAA・本格的な HDR ブルーム／露出調整などのポストプロセス、ライトごとの影、ビルボード／加算合成の半透明パーティクルと透過描画
 - ランタイムの可変解像度・フルスクリーン、インスタンシング/LOD（Studio のウィンドウはリサイズ対応）
 - Studio：ギズモ操作、マテリアル/アセットサムネイルの一覧表示、PR 承認待ちキューの直接連携（レビュータブは git status / diff / log の表示まで）
 - Steamworks 実 SDK の組み込み（現状は動的ロードの差し込み口のみ）、実ゲームとしてのコンテンツ制作
@@ -181,7 +181,7 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - **ORM マップ**: チャンネルは **R=AO / G=roughness / B=metallic**。指定したエンティティでは `metallic` / `roughness` のスカラー値より ORM を優先し、AO はアンビエント拡散と IBL スペキュラ（間接光）に乗算します。直接光（太陽・ローカルライト）は AO の影響を受けません。
 - **シェーダ/ルートシグネチャ**: テクスチャレジスタ `t0`（ベース）・`t1`（シャドウ）に加え、`t3`（法線マップ）・`t4`（ORM）を追加。ルートシグネチャは descriptor table 4 本（param4..7）になりました。b2 の `gMaterial = (metallic, roughness, hasNormalMap, hasOrmMap)` でサンプリング有無を切り替えます。既定テクスチャは初期化時に SRV ヒープへ 1×1 で作成します。
 - **デモ**: `crate_01` / `crate_02` に `crate_normal.png` / `crate_orm.png` を設定。`crate.png` の輝度からプランクの溝を法線に、彩度の低い金属バー・ビスを metallic にする ORM を生成しています（`assets/textures/crate_{normal,orm}.png`）。
-- **制限**: glTF/GLB モデルの `normalTexture` / `occlusionTexture` / `metallicRoughnessTexture` はまだ読み込みません（モデルは従来どおり baseColor・metallicFactor・roughnessFactor のみ）。ORM は AO を 1 枚に統合した形式のみ、法線マップは DirectX 規約・接空間 TBN は微分ベース（ミップ付きテクスチャは 1 レベルのみ）です。
+- **glTF/GLB マップ（Sprint 15）**: モデルのマテリアルから `normalTexture`（緑チャネルは glTF の +Y 規約に合わせてシェーダ内で反転）と `metallicRoughnessTexture`（G=roughness / B=metallic、R=AO として ORM と同様に使用）を読み込み、モデル描画でも法線マップ・ORM を適用します。テクスチャは GLB 埋め込み・data URI・外部画像に対応。`occlusionTexture` 単独の指定は未使用です（メタリック/ラフネステクスチャに AO が同梱されている ORM 前提）。glTF の metallic/roughness 係数はテクスチャがある場合 ORM 値で上書きされます（乗算ではなく置換）。一時的なデータ URI 埋め込み glTF（木箱テクスチャ＋法線＋ORM）で読み込み・描画を確認済みです。
 
 ### ポストプロセス：FXAA・軽量ブルーム（Sprint 9）／MSAA 4x（Sprint 10）
 
@@ -432,4 +432,5 @@ AIEngine/
 | **Sprint 11（随時）** | 決定論的パーティクル：`emitter` コンポーネント（rate/life/speed/size/rise/radius）、`Game::updateParticles`（xorshift・固定ステップ）、ダイヤメッシュの `DrawItem` 追加、validate 検査、デモに青・暖色の 2 エミッター | コア完了（`watch --frames 90` スクショで粒を確認・`validate --strict` PASS・playtest ALL OK・hash 維持） |
 | **Sprint 12（随時）** | 音のステレオ定位：`audioListenerRight`＋`playEvent` のパン値、XAudio2 `SetOutputMatrix`（モノラル→ステレオの左右ゲイン）、play/watch/Studio の呼び出し更新 | コア完了（ビルド・playtest・validate・移植性ガード OK。OGG/HRTF・実機聴感テストは未対応） |
 | **Sprint 13（随時）** | 露出・カラーグレーディング：`render.exposure`/`saturation`/`contrast`、`grade()` を 露出→ACES→ガンマ→彩度→コントラスト に更新、Frame 定数に `gGrade`、validate 検査、デモ値設定 | コア完了（スクショで明るさ・彩度の変化を確認・ビルド/playtest/validate/移植性ガード OK） |
-| **Sprint 14（随時）** | Studio インスペクター拡張：エンティティの `normalTexture`/`ormTexture` パス・`metallic`/`roughness` スライダー、`emitter` パラメータ（rate/life/speed/size/rise/radius）編集、レンダー設定に露出/彩度/コントラスト・FXAA・ブルーム強度/しきい値スライダーを追加 | コア完了（ビルド/playtest/validate/移植性ガード OK・Studio 起動確認。SSAO/TAA/本格 HDR ブルーム・ギズモは次の候補） |
+| **Sprint 14（随時）** | Studio インスペクター拡張：エンティティの `normalTexture`/`ormTexture` パス・`metallic`/`roughness` スライダー、`emitter` パラメータ（rate/life/speed/size/rise/radius）編集、レンダー設定に露出/彩度/コントラスト・FXAA・ブルーム強度/しきい値スライダーを追加 | コア完了（ビルド/playtest/validate/移植性ガード OK・Studio 起動確認） |
+| **Sprint 15（随時）** | glTF マテリアルマップ：`normalTexture`（緑反転フラグを gColor.a で伝搬）と `metallicRoughnessTexture`（ORM として AO/roughness/metallic を適用）を読み込み、モデル描画で t3/t4 とフラグを設定 | コア完了（一時的な埋め込みテクスチャ glTF で読み込み・描画確認、playtest/validate/移植性ガード OK。スキニング・occlusion 単独テクスチャ・透過は次の候補） |

@@ -180,6 +180,8 @@ GltfModel loadGltfModel(const std::string& path) {
         gp.metallic = mat.pbr_metallic_roughness.metallic_factor;
         gp.roughness = mat.pbr_metallic_roughness.roughness_factor;
         gp.textureIndex = textureSourceForTexture(mat.pbr_metallic_roughness.base_color_texture.texture);
+        gp.normalTextureIndex = textureSourceForTexture(mat.normal_texture.texture);
+        gp.ormTextureIndex = textureSourceForTexture(mat.pbr_metallic_roughness.metallic_roughness_texture.texture);
       }
       out.primitives.push_back(std::move(gp));
       meshPrimitiveIndices[m].push_back(static_cast<int>(out.primitives.size() - 1));

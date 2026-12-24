@@ -176,3 +176,9 @@ tools\studio.bat                    :: Studio を AIEngine/ から起動（build
 - `studio.cpp` の `drawInspector` のみ変更。エンティティ: テクスチャ欄の下に `法線マップ (normalTexture)` / `ORMマップ (ormTexture)` の `inputStringField`、マテリアル欄に `金属度 (metallic)` / `粗さ (roughness)` スライダー（ORM 指定時は ORM 優先の注記）、モーション欄の下に「パーティクル (emitter)」ヘッダ（チェックボックス＋ rate/life/speed/size/rise/radius の DragFloat、色はマテリアル設定を継承する注記）。
 - レンダー設定: `太陽方向` の下に「露出・グレーディング (Sprint 13)」（exposure 0.1..4 / saturation 0..2 / contrast 0.5..2 スライダー）と「ポストプロセス (Sprint 9)」（FXAA チェックボックス、bloom 0..3、bloomThreshold 0..1.5）。いずれも `changed` に OR され `applySceneEdit(st)` → 保存で JSON に反映。
 - 検証: build OK（AIEngineStudio 再リンク）、playtest ALL OK、validate --strict PASS、portability OK、Studio を起動して 4 秒以上生存（クラッシュなし）を確認。スキーマ変更なし。
+
+## Sprint 15 メモ（glTF マテリアルマップ読み込み）
+- `gltf_loader`: `GltfPrimitive` に `normalTextureIndex` / `ormTextureIndex`（既定 -1）を追加し、`normalTexture.texture` と `pbr_metallic_roughness.metallic_roughness_texture.texture` を `textureSourceForTexture` で画像ソース化。occlusionTexture 単独は使用しない（metallicRoughness テクスチャの R を AO とみなす ORM 前提）。GLB 埋め込み・data URI・外部画像に対応。
+- `scene_gpu`: `ensureModel` で gm.textures ごとに `texOk` を記録し、`ModelPart` に `hasNormal`/`normalSrvIndex`/`hasOrm`/`ormSrvIndex` を追加。モデル描画時は b2 の z/w にフラグ、t3/t4 に対応 SRV をバインド（無ければフォールバック）。`gColor.a`（b2 の 4 float 目、従来未使用）を glTF 法線マップの緑反転フラグに使用し、シェーダで `if (gColor.a > 0.5) nt.y = -nt.y;`（glTF は OpenGL +Y 規約）。
+- 確認: robot.glb はマップ無しのため flags 0 の従来動作。一時的な data URI 埋め込み glTF（木箱ベースカラー＋法線＋ORM の四角形メッシュ）を temp に生成して `watch` で読み込み・描画を確認（木箱テクスチャのモデルが表示）。build / playtest ALL OK（hash 維持）/ validate --strict PASS / portability OK。
+- 未対応: テクスチャあり時の metallic/roughness 係数乗算（ORM がスカラーを上書き）、occlusionTexture の独立使用、スキニング、透過、KHR 拡張。

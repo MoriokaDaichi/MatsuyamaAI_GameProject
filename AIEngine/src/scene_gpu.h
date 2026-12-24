@@ -73,6 +73,10 @@ private:
     float metallic = 0.0f;
     float roughness = 0.5f;
     UINT texSrvIndex = 1;
+    UINT normalSrvIndex = 1;
+    UINT ormSrvIndex = 1;
+    bool hasNormal = false;
+    bool hasOrm = false;
   };
 
   struct ModelInstance {
