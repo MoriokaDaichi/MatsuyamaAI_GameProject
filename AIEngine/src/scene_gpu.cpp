@@ -38,6 +38,8 @@ constexpr UINT kTextureSrvStart = 1; // SRV index 0 = shadow map, 1 = default wh
 constexpr UINT kDefaultWhiteSrv = 1;
 constexpr UINT kMaxImageDim = 4096;
 constexpr int kMaxLights = kMaxSceneLights;
+constexpr float kOrmNoAo = 1.0f;    // gMaterial.w: ORM map supplies roughness / metallic only
+constexpr float kOrmWithAo = 2.0f;  // gMaterial.w: ORM map also supplies AO in R
 
 struct FrameConstants {
   XMFLOAT4X4 viewProj;
@@ -53,6 +55,8 @@ struct FrameConstants {
   float lightDir[8][4];   // xyz spot direction, w type (0 point, 1 spot)
   float lightCone[8][4];  // x cos(outer), y cos(inner)
   float grade[4];         // x exposure, y saturation, z contrast, w unused (Sprint 13)
+  float camRight[4];      // xyz camera right vector (billboard particles, Sprint 16)
+  float camUp[4];         // xyz camera up vector
 };
 static_assert(sizeof(FrameConstants) <= kFrameCbFloats * sizeof(float), "FrameConstants must fit in one CB slot");
 
@@ -409,6 +413,7 @@ void SceneGpu::shutdown() {
   pso_.Reset();
   skyPso_.Reset();
   postPso_.Reset();
+  particlePso_.Reset();
   shadowPso_.Reset();
   rootSig_.Reset();
   postRootSig_.Reset();
@@ -708,6 +713,7 @@ int SceneGpu::ensureModel(const std::string& relPath) {
     if (gp.ormTextureIndex >= 0 && gp.ormTextureIndex < static_cast<int>(texSrv.size()) &&
         texOk[static_cast<size_t>(gp.ormTextureIndex)]) {
       part.hasOrm = true;
+      part.ormHasAo = gp.ormHasAo;
       part.ormSrvIndex = texSrv[static_cast<size_t>(gp.ormTextureIndex)];
     }
     primitiveToPart[pi] = static_cast<int>(entry->parts.size());
@@ -1139,6 +1145,29 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
     ppd.RTVFormats[0] = kColorFormat;
     ppd.SampleDesc.Count = 1;
     check(device_->CreateGraphicsPipelineState(&ppd, IID_PPV_ARGS(postPso_.GetAddressOf())), "SceneGpu CreateGraphicsPipelineState (post)");
+
+    // Additive billboard particles (Sprint 16): main root signature + additive blend, depth test on, depth write off.
+    ComPtr<ID3DBlob> particleVs = compileShader(src, shaderPath, "ParticleVSMain", "vs_5_0");
+    ComPtr<ID3DBlob> particlePs = compileShader(src, shaderPath, "ParticlePSMain", "ps_5_0");
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC partd = pd;
+    partd.VS = {particleVs->GetBufferPointer(), particleVs->GetBufferSize()};
+    partd.PS = {particlePs->GetBufferPointer(), particlePs->GetBufferSize()};
+    partd.BlendState.AlphaToCoverageEnable = FALSE;
+    partd.BlendState.IndependentBlendEnable = FALSE;
+    partd.BlendState.RenderTarget[0].BlendEnable = TRUE;
+    partd.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
+    partd.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_ONE;
+    partd.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
+    partd.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
+    partd.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ONE;
+    partd.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    partd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    partd.DepthStencilState.DepthEnable = TRUE;
+    partd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    partd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+    partd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    check(device_->CreateGraphicsPipelineState(&partd, IID_PPV_ARGS(particlePso_.GetAddressOf())),
+          "SceneGpu CreateGraphicsPipelineState (particles)");
   }
 
   createMeshes();
@@ -1229,6 +1258,18 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     fc.grade[1] = std::clamp(rc.saturation, 0.0f, 2.0f);
     fc.grade[2] = std::clamp(rc.contrast, 0.5f, 2.0f);
     fc.grade[3] = 1.0f;
+    // Camera right/up for billboard particles (horizontal right from forward x worldUp).
+    {
+      const XMVECTOR fwdRaw = XMVectorSet(cam.target.x - cam.eye.x, cam.target.y - cam.eye.y, cam.target.z - cam.eye.z, 0.0f);
+      const float fl = XMVectorGetX(XMVector3Length(fwdRaw));
+      const XMVECTOR fwd = fl > 1e-6f ? XMVectorScale(fwdRaw, 1.0f / fl) : XMVectorSet(0.0f, 0.0f, -1.0f, 0.0f);
+      XMVECTOR right = XMVector3Cross(fwd, XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f));
+      const float rl = XMVectorGetX(XMVector3Length(right));
+      right = rl > 1e-4f ? XMVectorScale(right, 1.0f / rl) : XMVectorSet(1.0f, 0.0f, 0.0f, 0.0f);
+      XMVECTOR upv = XMVector3Cross(right, fwd);
+      XMStoreFloat4(reinterpret_cast<XMFLOAT4*>(fc.camRight), XMVectorSetW(right, 0.0f));
+      XMStoreFloat4(reinterpret_cast<XMFLOAT4*>(fc.camUp), XMVectorSetW(upv, 0.0f));
+    }
     std::memcpy(frameCbMapped_ + static_cast<size_t>(slot) * kFrameCbFloats, &fc, sizeof(FrameConstants));
   }
   const UINT usedSlot = (frameSlot_ - 1) % kFrameSlots;
@@ -1261,7 +1302,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
     for (const DrawItem& it : items) {
-      if (it.grid) continue;  // floor receives shadows but does not cast
+      if (it.grid || it.sprite) continue;  // floor receives shadows but does not cast; billboard particles do not cast
       if (!it.model.empty()) {
         const int mi = ensureModel(it.model);
         if (mi < 0) continue;
@@ -1335,6 +1376,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
 
   cmd->SetPipelineState(pso_.Get());
   for (const DrawItem& it : items) {
+    if (it.sprite) continue;  // additive billboards are drawn in the particle pass below
     if (!it.model.empty()) {
       const int mi = ensureModel(it.model);
       if (mi >= 0) {
@@ -1350,7 +1392,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
           // gColor.a carries the normal-map green-channel flip flag for glTF (OpenGL +Y normal maps).
           const float col[8] = {part.baseColor[0] * it.color.x, part.baseColor[1] * it.color.y,
                                 part.baseColor[2] * it.color.z, part.hasNormal ? 1.0f : 0.0f,
-                                part.metallic, part.roughness, part.hasNormal ? 1.0f : 0.0f, part.hasOrm ? 1.0f : 0.0f};
+                                part.metallic, part.roughness, part.hasNormal ? 1.0f : 0.0f, part.hasOrm ? (part.ormHasAo ? kOrmWithAo : kOrmNoAo) : 0.0f};
           cmd->SetGraphicsRoot32BitConstants(2, 8, col, 0);
           const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, 0.0f};
           cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);
@@ -1377,7 +1419,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     const UINT normalSrv = ensureTexture(it.normalTexture, flatNormalSrv_, &normalOk);
     const UINT ormSrv = ensureTexture(it.ormTexture, defaultOrmSrv_, &ormOk);
     const float col[8] = {color.x, color.y, color.z, 0.0f, it.metallic, it.roughness,
-                          normalOk ? 1.0f : 0.0f, ormOk ? 1.0f : 0.0f};
+                          normalOk ? 1.0f : 0.0f, ormOk ? kOrmWithAo : 0.0f};
     cmd->SetGraphicsRoot32BitConstants(2, 8, col, 0);
     const float flags = it.grid ? 1.0f : 0.0f;
     const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, flags};
@@ -1389,6 +1431,36 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     const MeshGPU& mesh = meshes_[static_cast<int>(kind)];
     cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
     cmd->DrawInstanced(mesh.count, 1, 0, 0);
+  }
+
+  // ------------------------------------------------------------ Additive billboard particles (Sprint 16)
+  {
+    bool anySprite = false;
+    for (const DrawItem& it : items) {
+      if (it.sprite) {
+        anySprite = true;
+        break;
+      }
+    }
+    if (anySprite) {
+      cmd->SetPipelineState(particlePso_.Get());  // same main root signature / srvHeap as the opaque pass
+      for (const DrawItem& it : items) {
+        if (!it.sprite) continue;
+        XMFLOAT4X4 mf;
+        XMStoreFloat4x4(&mf, entityMatrix(it));
+        cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
+        const float col[8] = {it.color.x, it.color.y, it.color.z, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        cmd->SetGraphicsRoot32BitConstants(2, 8, col, 0);
+        const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, 0.0f};
+        cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);
+        cmd->SetGraphicsRootDescriptorTable(4, srvGpu(kDefaultWhiteSrv));
+        cmd->SetGraphicsRootDescriptorTable(6, srvGpu(flatNormalSrv_));
+        cmd->SetGraphicsRootDescriptorTable(7, srvGpu(defaultOrmSrv_));
+        const MeshGPU& mesh = meshes_[static_cast<int>(MeshKind::Plane)];
+        cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
+        cmd->DrawInstanced(mesh.count, 1, 0, 0);
+      }
+    }
   }
 
   // ------------------------------------------------------------ Resolve MSAA + Post pass (FXAA + lightweight bloom)
