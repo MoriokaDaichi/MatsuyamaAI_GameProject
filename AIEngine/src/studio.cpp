@@ -2937,6 +2937,7 @@ int main(int argc, char** argv) {
     // Make sure the previous frame has finished on the GPU before building the UI: UI code may upload
     // texture previews or release cached textures synchronously.
     dx.waitIdle();
+    if (dx.lastSignaled > 0) sceneGpu.collectGarbage(dx.lastSignaled);
     if (st.uiFrame > 0) {
       FrameStats fs;
       if (sceneGpu.readSlotStats(sceneGpu.lastRecordedSlot(), fs)) {
@@ -3047,6 +3048,7 @@ int main(int argc, char** argv) {
         hudInput.debugLines = &debugLines;
       }
     }
+    sceneGpu.setRetireFence(dx.fenceValue + 1);
     sceneGpu.record(dx.cmd.Get(), cam, st.game.scene.render, items,
                     (st.showHud || st.showDebugOverlay) ? &hudInput : nullptr);
 

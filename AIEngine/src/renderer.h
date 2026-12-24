@@ -51,6 +51,9 @@ public:
   double lastPresentMs() const { return lastPresentMs_; }
   double lastCpuRecordMs() const { return lastCpuRecordMs_; }
   double lastFileCheckMs() const { return lastFileCheckMs_; }
+  UINT srvSlotsInUse() const { return scene_.srvSlotsInUse(); }
+  UINT liveTextureResources() const { return scene_.liveTextureResources(); }
+  UINT liveModelResources() const { return scene_.liveModelResources(); }
   bool hasCompletedStats() const { return hasCompletedStats_; }
   const FrameStats& lastCompletedStats() const { return lastCompletedStats_; }
   unsigned long long lastCompletedFrameIndex() const { return lastCompletedFrameIndex_; }

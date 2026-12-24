@@ -29,7 +29,7 @@ namespace {
 constexpr DXGI_FORMAT kColorFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
 constexpr DXGI_FORMAT kDepthFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
 constexpr UINT kShadowSize = 2048;
-constexpr UINT kSrvHeapSize = 256;
+constexpr UINT kSrvHeapSize = 2048;
 constexpr UINT kDsvCount = 2;
 constexpr float kShadowExtent = 26.0f;
 constexpr float kShadowDepthRange = 140.0f;
@@ -425,6 +425,10 @@ void SceneGpu::shutdown() {
   modelIndex_.clear();
   texIdCache_.clear();
   modelIdCache_.clear();
+  freeSrvIndices_.clear();
+  retiredTextures_.clear();
+  retiredModels_.clear();
+  retireFenceHint_ = 0;
   pso_.Reset();
   skyPso_.Reset();
   postPso_.Reset();
@@ -509,10 +513,73 @@ void SceneGpu::runUploadCommands() {
   }
 }
 
+UINT SceneGpu::allocSrvIndex() {
+  if (!freeSrvIndices_.empty()) {
+    const UINT idx = freeSrvIndices_.back();
+    freeSrvIndices_.pop_back();
+    return idx;
+  }
+  if (nextSrvIndex_ >= kSrvHeapSize) return 0;
+  return nextSrvIndex_++;
+}
+
+void SceneGpu::retireTextureEntry(const TexEntry& entry) {
+  if (!entry.res) return;  // failed/fallback entries own no GPU resource or SRV slot
+  RetiredTexture rt;
+  rt.res = entry.res;
+  rt.srvIndex = entry.srvIndex;
+  rt.retireFence = retireFenceHint_;
+  retiredTextures_.push_back(std::move(rt));
+}
+
+void SceneGpu::retireModelEntry(std::unique_ptr<ModelEntry>&& entry) {
+  if (!entry) return;
+  RetiredModel rm;
+  rm.entry = std::move(entry);
+  rm.retireFence = retireFenceHint_;
+  retiredModels_.push_back(std::move(rm));
+}
+
+void SceneGpu::collectGarbage(UINT64 completedFenceValue) {
+  for (size_t i = 0; i < retiredTextures_.size();) {
+    if (retiredTextures_[i].retireFence <= completedFenceValue) {
+      freeSrvIndices_.push_back(retiredTextures_[i].srvIndex);
+      retiredTextures_.erase(retiredTextures_.begin() + static_cast<std::ptrdiff_t>(i));
+    } else {
+      ++i;
+    }
+  }
+  for (size_t i = 0; i < retiredModels_.size();) {
+    if (retiredModels_[i].retireFence <= completedFenceValue) {
+      retiredModels_.erase(retiredModels_.begin() + static_cast<std::ptrdiff_t>(i));
+    } else {
+      ++i;
+    }
+  }
+}
+
+UINT SceneGpu::srvSlotsInUse() const {
+  const UINT high = nextSrvIndex_ > kTextureSrvStart ? nextSrvIndex_ - kTextureSrvStart : 0;
+  return high - static_cast<UINT>(freeSrvIndices_.size());
+}
+
+UINT SceneGpu::liveTextureResources() const {
+  UINT n = 0;
+  for (const TexEntry& t : textures_) if (t.res) ++n;
+  return n;
+}
+
+UINT SceneGpu::liveModelResources() const {
+  UINT n = 0;
+  for (const auto& m : models_) if (m) ++n;
+  return n;
+}
+
 UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, int h, bool* outCreated) {
   if (outCreated) *outCreated = false;
-  if (w <= 0 || h <= 0 || nextSrvIndex_ >= kSrvHeapSize) return kDefaultWhiteSrv;
-  const UINT srvIndex = nextSrvIndex_++;
+  if (w <= 0 || h <= 0) return kDefaultWhiteSrv;
+  const UINT srvIndex = allocSrvIndex();
+  if (srvIndex == 0) return kDefaultWhiteSrv;
   const UINT rowPitch = (static_cast<UINT>(w) * 4u + 255u) & ~255u;
   const UINT64 uploadSize = static_cast<UINT64>(rowPitch) * static_cast<UINT64>(h);
 
@@ -606,6 +673,17 @@ UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool*
     }
   }
   const double nextCheck = nowSec + 0.5;
+  auto removeOldTextureEntries = [&](const std::string& path) {
+    for (size_t i = 0; i < textures_.size();) {
+      const bool match = textures_[i].key == path || textures_[i].key.rfind(path + "|fallback=", 0) == 0;
+      if (match) {
+        retireTextureEntry(textures_[i]);
+        textures_.erase(textures_.begin() + static_cast<std::ptrdiff_t>(i));
+      } else {
+        ++i;
+      }
+    }
+  };
   const auto fcStart = std::chrono::steady_clock::now();
   const std::string resolved = resolveAssetFile(relPath);
   if (resolved.empty()) {
@@ -616,6 +694,8 @@ UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool*
         return fallbackSrv;
       }
     }
+    // File disappeared: retire any previously loaded real texture for this path.
+    removeOldTextureEntries(relPath);
     addAssetMessage("texture not found: " + relPath);
     TexEntry failed;
     failed.key = failKey;
@@ -642,6 +722,7 @@ UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool*
   int w = 0, h = 0;
   std::string err;
   if (!decodeImageFile(resolved, pixels, w, h, err)) {
+    removeOldTextureEntries(relPath);
     addAssetMessage("texture decode failed (" + err + "): " + relPath);
     TexEntry failed;
     failed.key = failKey;
@@ -651,6 +732,8 @@ UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool*
     textures_.push_back(std::move(failed));
     return fallbackSrv;
   }
+  // Reload: retire the previous entry (SRV slot + resource) and reuse it after the fence completes.
+  removeOldTextureEntries(relPath);
   bool created = false;
   const UINT srv = uploadTextureFromBgra(pixels, w, h, &created);
   if (created) {
@@ -725,6 +808,8 @@ int SceneGpu::ensureModel(const std::string& relPath) {
   }
   auto markFailed = [&](const std::string& why) -> int {
     addAssetMessage("model failed (" + why + "): " + relPath);
+    if (found != modelIndex_.end() && found->second >= 0 && found->second < static_cast<int>(models_.size()))
+      retireModelEntry(std::move(models_[static_cast<size_t>(found->second)]));
     auto e = std::make_unique<ModelEntry>();
     e->path = relPath;
     e->mtime = m;
@@ -825,6 +910,8 @@ int SceneGpu::ensureModel(const std::string& relPath) {
     std::memcpy(&mi.matrix, gi.matrix.data(), 16 * sizeof(float));
     entry->instances.push_back(mi);
   }
+  if (found != modelIndex_.end() && found->second >= 0 && found->second < static_cast<int>(models_.size()))
+    retireModelEntry(std::move(models_[static_cast<size_t>(found->second)]));
   const int idx = static_cast<int>(models_.size());
   models_.push_back(std::move(entry));
   modelIndex_[relPath] = idx;
@@ -844,6 +931,10 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
   modelIndex_.clear();
   texIdCache_.clear();
   modelIdCache_.clear();
+  freeSrvIndices_.clear();
+  retiredTextures_.clear();
+  retiredModels_.clear();
+  retireFenceHint_ = 0;
 
   // ----- Descriptor heaps
   {

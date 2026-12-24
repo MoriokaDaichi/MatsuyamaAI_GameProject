@@ -72,6 +72,14 @@ public:
   bool gpuTimingEnabled() const { return timingEnabled_; }
   double lastFrameFileCheckMs() const { return frameFileCheckMs_; }
 
+  // Sprint 23 (J): deferred GPU resource reuse. Call setRetireFence(nextFenceValue) before record(),
+  // then collectGarbage(completedFenceValue) once that fence has completed (no waitIdle).
+  void setRetireFence(UINT64 fenceValue) { retireFenceHint_ = fenceValue; }
+  void collectGarbage(UINT64 completedFenceValue);
+  UINT srvSlotsInUse() const;
+  UINT liveTextureResources() const;
+  UINT liveModelResources() const;
+
 private:
   struct MeshGPU {
     Microsoft::WRL::ComPtr<ID3D12Resource> buf;
@@ -200,6 +208,22 @@ private:
 
   std::vector<TexEntry> textures_;
   UINT nextSrvIndex_ = 2;  // 0 = shadow map, 1 = default white
+  std::vector<UINT> freeSrvIndices_;
+  struct RetiredTexture {
+    Microsoft::WRL::ComPtr<ID3D12Resource> res;
+    UINT srvIndex = 0;
+    UINT64 retireFence = 0;
+  };
+  std::vector<RetiredTexture> retiredTextures_;
+  struct RetiredModel {
+    std::unique_ptr<ModelEntry> entry;
+    UINT64 retireFence = 0;
+  };
+  std::vector<RetiredModel> retiredModels_;
+  UINT64 retireFenceHint_ = 0;
+  UINT allocSrvIndex();
+  void retireTextureEntry(const TexEntry& entry);
+  void retireModelEntry(std::unique_ptr<ModelEntry>&& entry);
   UINT flatNormalSrv_ = 1;  // default flat normal map (128,128,255)
   UINT defaultOrmSrv_ = 1;  // default ORM (AO 1, roughness 1, metallic 0)
   std::vector<std::unique_ptr<ModelEntry>> models_;

@@ -257,6 +257,7 @@ void Renderer::render(const CameraState& cam, const RenderCfg& rc, const std::ve
   const int idx = (int)swap_->GetCurrentBackBufferIndex();
   const SteadyClock::time_point waitStart = SteadyClock::now();
   waitForFence(frameFence_[idx]);
+  scene_.collectGarbage(frameFence_[idx]);
   // The backbuffer fence guarantees the frame that previously used this slot has finished on the GPU.
   if (pendingValid_[idx]) {
     FrameStats st;
@@ -273,6 +274,7 @@ void Renderer::render(const CameraState& cam, const RenderCfg& rc, const std::ve
   check(cmd_->Reset(allocators_[idx].Get(), nullptr), "command list Reset");
 
   // Scene pass (+ optional HUD 2D pass) into offscreen target (ends in PIXEL_SHADER_RESOURCE state).
+  scene_.setRetireFence(fenceValue_ + 1);
   scene_.record(cmd_.Get(), cam, rc, items, hud);
   lastFileCheckMs_ = scene_.lastFrameFileCheckMs();
   ID3D12Resource* color = scene_.colorResource();

@@ -1215,6 +1215,9 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
     triangles.push_back(st.triangles);
   }
 
+  const UINT srvInUse = rend.srvSlotsInUse();
+  const UINT texResources = rend.liveTextureResources();
+  const UINT modelResources = rend.liveModelResources();
   rend.pollGpuErrors();
   rend.shutdown();
   win.destroy();
@@ -1274,6 +1277,13 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   rep.set("drawCalls", countSummaryJson(drawCalls));
   rep.set("triangles", countSummaryJson(triangles));
   rep.set("gpuErrors", Json::makeNumber(static_cast<double>(gpuErrors)));
+  {
+    Json res = Json::makeObject();
+    res.set("srvSlotsInUse", Json::makeNumber(static_cast<double>(srvInUse)));
+    res.set("textureResources", Json::makeNumber(static_cast<double>(texResources)));
+    res.set("modelResources", Json::makeNumber(static_cast<double>(modelResources)));
+    rep.set("gpuResources", res);
+  }
 
   if (!opt.report.empty()) {
     ensureParentDir(opt.report);
