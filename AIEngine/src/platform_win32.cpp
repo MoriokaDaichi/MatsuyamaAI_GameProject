@@ -1,6 +1,7 @@
 #include "platform_win32.h"
 
 #include <filesystem>
+#include <cstdio>
 
 std::wstring exeDirWide() {
   wchar_t buf[MAX_PATH];
@@ -15,6 +16,12 @@ bool Window::create(const std::wstring& title, int width, int height, std::strin
   height_ = height;
   quit_ = false;
   for (bool& k : keys_) k = false;
+  mouseX_ = width / 2;
+  mouseY_ = height / 2;
+  clickX_ = width / 2;
+  clickY_ = height / 2;
+  mouseDown_ = false;
+  mouseClicked_ = false;
 
   HINSTANCE hInst = GetModuleHandleW(nullptr);
   const wchar_t* cls = L"AIEngineWindowClass";
@@ -94,8 +101,27 @@ LRESULT CALLBACK Window::wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SYSKEYUP:
       if (wp < 256) self->keys_[wp] = false;
       break;
+    case WM_MOUSEMOVE:
+      self->mouseX_ = static_cast<int>(static_cast<short>(LOWORD(lp)));
+      self->mouseY_ = static_cast<int>(static_cast<short>(HIWORD(lp)));
+      break;
+    case WM_LBUTTONDOWN:
+      self->mouseX_ = static_cast<int>(static_cast<short>(LOWORD(lp)));
+      self->mouseY_ = static_cast<int>(static_cast<short>(HIWORD(lp)));
+      self->mouseDown_ = true;
+      self->mouseClicked_ = true;
+      self->clickX_ = self->mouseX_;
+      self->clickY_ = self->mouseY_;
+      break;
+    case WM_LBUTTONUP:
+      self->mouseX_ = static_cast<int>(static_cast<short>(LOWORD(lp)));
+      self->mouseY_ = static_cast<int>(static_cast<short>(HIWORD(lp)));
+      self->mouseDown_ = false;
+      break;
     case WM_KILLFOCUS:
       for (bool& k : self->keys_) k = false;
+      self->mouseDown_ = false;
+      self->mouseClicked_ = false;
       break;
     case WM_CLOSE:
       DestroyWindow(hwnd);

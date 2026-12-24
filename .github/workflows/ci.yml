@@ -16,6 +16,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Portability check (no dev-PC absolute paths / BOM / missing vendored files)
+        shell: cmd
+        run: tools\portability_check.bat
+
       - name: Build (Release)
         shell: cmd
         run: tools\build.bat

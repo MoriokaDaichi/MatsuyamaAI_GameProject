@@ -6,5 +6,10 @@
   "hud.restart": "Press R to retry",
   "hud.paused": "PAUSED  (Press P to resume)",
   "hud.title": "Collector Playground",
-  "hud.titleStart": "Press Space / Enter to start"
+  "hud.titleStart": "Press Space / Enter or click to start",
+  "hud.start": "START",
+  "hud.resume": "Resume",
+  "hud.reset": "Reset",
+  "hud.retry": "Retry",
+  "hud.quit": "Quit"
 }

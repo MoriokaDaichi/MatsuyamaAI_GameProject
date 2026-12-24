@@ -70,6 +70,7 @@ static const char* usageText() {
       "      Opens a window for manual play.\n"
       "      WASD / Arrow keys: move   Space: jump   Q / E: turn camera (thirdPerson / firstPerson)\n"
       "      P: pause   R: reset   F5: save   F9: load   F3: debug overlay   Esc: quit\n"
+      "      HUD buttons (type \"button\": start/resume/restart/quit/save/load) are clickable with the mouse.\n"
       "      --overlay                    start with the debug overlay visible\n"
       "      --gif <file> [--gif-fps <n>] record the session as an animated GIF (320x180, default 20 fps)\n"
       "      Gamepad: left stick move, right stick camera, A jump, Start reset\n"
@@ -416,6 +417,7 @@ static int runPlay(const Options& opt, const SceneDef& def) {
   bool overlayOn = opt.overlay;
   bool paused = false;
   bool title = def.titleScreen;
+  bool quitRequested = false;
   bool steamFirstOrb = false;
   bool steamCleared = false;
   auto lastFrameT = std::chrono::steady_clock::now();
@@ -431,9 +433,11 @@ static int runPlay(const Options& opt, const SceneDef& def) {
   }
   auto kd = [&](int vk) { return vk != 0 && win.keyDown(vk); };
   auto nextFrame = std::chrono::steady_clock::now();
-  while (win.pump()) {
+  while (win.pump() && !quitRequested) {
     if (win.keyDown(VK_ESCAPE)) break;
     const GamepadState pad = pollGamepad();
+    const float mouseX = static_cast<float>(win.mouseX());
+    const float mouseY = static_cast<float>(win.mouseY());
     {
       const auto frameNow = std::chrono::steady_clock::now();
       const double frameDt = std::chrono::duration<double>(frameNow - lastFrameT).count();
@@ -444,6 +448,68 @@ static int runPlay(const Options& opt, const SceneDef& def) {
       if (f3 && !prevF3) overlayOn = !overlayOn;
       prevF3 = f3;
     }
+
+    // HUD buttons (type "button"): hit-test in target pixels (window client == render size 1280x720).
+    if (win.mouseClicked()) {
+      win.clearMouseClick();
+      HudFrameInput clickHud;
+      clickHud.cfg = &game.scene.hud;
+      clickHud.ctx = game.hudContext();
+      clickHud.ctx.paused = paused;
+      clickHud.ctx.title = title;
+      clickHud.loc = &loc;
+      // Use the position captured at WM_LBUTTONDOWN (mouseX/Y may already have moved to a later cursor position).
+      const int hit = hudHitTest(clickHud, static_cast<float>(win.clickX()), static_cast<float>(win.clickY()),
+                                 static_cast<float>(win.width()), static_cast<float>(win.height()));
+      if (hit >= 0 && hit < static_cast<int>(game.scene.hud.widgets.size())) {
+        const std::string& action = game.scene.hud.widgets[static_cast<size_t>(hit)].action;
+        if (action == "start") {
+          if (title) {
+            title = false;
+            paused = false;
+            std::cout << "[play] start (click)\n";
+          }
+        } else if (action == "resume") {
+          if (paused) {
+            paused = false;
+            std::cout << "[play] resumed (click)\n";
+          }
+        } else if (action == "pause") {
+          if (!title && !paused) {
+            paused = true;
+            std::cout << "[play] paused (click)\n";
+          }
+        } else if (action == "restart") {
+          game.reset();
+          soundCursor = 0;
+          paused = false;
+          title = false;
+          std::cout << "[play] reset (click)\n";
+        } else if (action == "save") {
+          if (!title) {
+            if (writeSaveFile("saves/slot1.json", game))
+              std::cout << "[play] saved saves/slot1.json (frame " << game.frame << ")\n";
+            else
+              std::cout << "[play] save failed\n";
+          }
+        } else if (action == "load") {
+          if (!title) {
+            std::string loadErr;
+            if (readSaveFile("saves/slot1.json", game, loadErr)) {
+              soundCursor = 0;
+              paused = false;
+              std::cout << "[play] loaded saves/slot1.json (frame " << game.frame << ")\n";
+            } else {
+              std::cout << "[play] load failed: " << loadErr << "\n";
+            }
+          }
+        } else if (action == "quit") {
+          quitRequested = true;
+          std::cout << "[play] quit (click)\n";
+        }
+      }
+    }
+    if (quitRequested) break;
 
     // Title screen: any confirm input (Space / Enter / gamepad A / Start) starts the run.
     const bool startHeld = win.keyDown(VK_SPACE) || win.keyDown(VK_RETURN) || pad.jump || pad.start;
@@ -522,6 +588,9 @@ static int runPlay(const Options& opt, const SceneDef& def) {
     hud.ctx.paused = paused;
     hud.ctx.title = title;
     hud.loc = &loc;
+    hud.hoveredWidget = hudHitTest(hud, mouseX, mouseY, static_cast<float>(win.width()), static_cast<float>(win.height()));
+    hud.pressedWidget = win.mouseDown() ? hud.hoveredWidget : -1;
+    SetCursor(LoadCursorW(nullptr, hud.hoveredWidget >= 0 ? IDC_HAND : IDC_ARROW));
     if (overlayOn) {
       const std::string extra = "mode play  audio voices " + std::to_string(audio.activeVoiceCount()) +
                                 (steamOn ? "  steam on" : "  steam off") + (gifRec.active() ? "  gif REC" : "");
