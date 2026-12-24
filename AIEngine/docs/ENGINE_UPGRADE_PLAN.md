@@ -142,10 +142,10 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 
 合格条件: `bench` の数値が取れること。同じ条件で3回実行し、p50のばらつきを報告する。
 
-**性能目標（仮、基準PC: RTX 4060 Ti・1080p・144Hz）:**
-- `bench_1k`: 1080p で `frameMs` の p95 が 6.9ms 以下（144FPS）
-- `bench_5k`: 1080p で `frameMs` の p95 が 16.6ms 以下（60FPS）
-- Sprint 24 の後に実測を見て人間が確定する。
+**性能目標（すべて 1080p、frameMs の p95）:**
+- Sprint 24 の完了時: `bench_5k` が 6.9ms 以下
+- Sprint 30 の完了時: 画質「高」の全機能ONで、`bench_1k` が 6.9ms 以下
+- 画質を上げるSprintでは、増えたGPU時間をパス別に書く
 
 #### Sprint 22 — 高FPS化（計算と描画の分離）
 - 対象は `play`。`watch` は「1計算=1描画」のまま残す（スクショとテストの再現性のため）。
@@ -280,7 +280,7 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 | Sprint | PR | collector p95 (CPU/GPU ms) | bench_1k p95 | bench_5k p95 | 描画命令数 (1k) | 状態 |
 |---|---|---|---|---|---|---|
 | 21a 測定基盤 | #25 | | | | | PR作成済み・レビュー待ち |
-| 21b 計測/bench | #26 | frame 3.290 / gpu 1.306 | 3.944 | 6.095 | 2002 | PR作成済み・レビュー待ち |
+| 21b 計測/bench | #26 | frame 3.912 / gpu 0.813 | 13.353 | 58.357 | 4252 | PR作成済み・レビュー待ち |
 | 22 高FPS | | | | | | 未着手 |
 | 23 無駄取り | | | | | | 未着手 |
 | 24 カリング | | | | | | 未着手 |
@@ -292,4 +292,4 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 | 30 ライト | | | | | | 未着手 |
 | 31 アニメーション | | | | | | 未着手 |
 
-※ 21b の数値は 1920×1080・Release・デバッグなし・600 frames（warmup 120）を3回実行した平均。collector は frameMs p95 / gpuMs p95、bench_1k / bench_5k は frameMs p95 と描画命令数（bench_1k）。仮目標: bench_1k ≤6.9ms、bench_5k ≤16.6ms（Sprint 24 後に確定）。
+※ 21b の数値は 1920×1080・Release・デバッグなし・600 frames（warmup 120）を3回実行した平均（frameMs はフレーム開始から次のフレーム開始まで）。collector は frameMs p95 / gpuMs p95、bench_1k / bench_5k は frameMs p95 と描画命令数（bench_1k）。bench シーンにテクスチャ/モデルを混ぜたため、現時点では CPU 側（毎フレームのファイル確認・文字列コピー）が支配的（Sprint 23 で改善予定）。

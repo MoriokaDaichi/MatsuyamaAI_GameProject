@@ -35,14 +35,14 @@ function Make-Scene([int]$count, [string]$name, [string]$path) {
   }
   $propCount = $count - 10
   for ($i = 1; $i -le $propCount; $i++) {
-    $mesh = $meshes[[int](Next01) * 4 % 4]
+    $mesh = $meshes[[int][Math]::Floor((Next01) * 4) % 4]
     $inside = (($i % 2) -eq 1)
     if ($inside) {
       $x = -13.0 + 26.0 * (Next01)
       $z = -9.0 + 18.0 * (Next01)
       $y = 0.5 + 4.0 * (Next01)
     } else {
-      $zone = [int]((Next01) * 4.0) % 4
+      $zone = [int][Math]::Floor((Next01) * 4.0) % 4
       switch ($zone) {
         0 { $x = -(18.0 + 47.0 * (Next01)); $z = -45.0 + 90.0 * (Next01) }
         1 { $x = 18.0 + 47.0 * (Next01); $z = -45.0 + 90.0 * (Next01) }
@@ -57,7 +57,15 @@ function Make-Scene([int]$count, [string]$name, [string]$path) {
     $r = 0.15 + 0.8 * (Next01)
     $g = 0.15 + 0.8 * (Next01)
     $b = 0.15 + 0.8 * (Next01)
-    $line = "    { `"id`": `"prop_$('{0:D4}' -f $i)`", `"mesh`": `"$mesh`", `"transform`": { `"pos`": [" + (Fmt $x) + ", " + (Fmt $y) + ", " + (Fmt $z) + "], `"scale`": [" + (Fmt $sx) + ", " + (Fmt $sy) + ", " + (Fmt $sz) + "] }, `"color`": [" + (Fmt $r) + ", " + (Fmt $g) + ", " + (Fmt $b) + "] }"
+    $extra = ""
+    if (($i % 5) -eq 0) {
+      $extra = " `"texture`": `"assets/textures/crate.png`", `"normalTexture`": `"assets/textures/crate_normal.png`", `"ormTexture`": `"assets/textures/crate_orm.png`","
+    } elseif (($i % 20) -eq 1) {
+      $extra = " `"model`": `"assets/models/robot.glb`","
+    } elseif (($i % 20) -eq 2) {
+      $extra = " `"opacity`": 0.4,"
+    }
+    $line = "    { `"id`": `"prop_$('{0:D4}' -f $i)`", `"mesh`": `"$mesh`"," + $extra + " `"transform`": { `"pos`": [" + (Fmt $x) + ", " + (Fmt $y) + ", " + (Fmt $z) + "], `"scale`": [" + (Fmt $sx) + ", " + (Fmt $sy) + ", " + (Fmt $sz) + "] }, `"color`": [" + (Fmt $r) + ", " + (Fmt $g) + ", " + (Fmt $b) + "] }"
     if ($i -lt $propCount) { $line += "," }
     [void]$sb.AppendLine($line)
   }

@@ -1075,12 +1075,18 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   bool aborted = false;
   const int total = warmup + frames;
   int measuredCount = 0;
+  BenchClock::time_point prevStart{};
+  int prevIndex = -1;
   for (int f = 0; f < total; ++f) {
     if (!win.pump()) {
       aborted = true;
       break;
     }
     const BenchClock::time_point frameStart = BenchClock::now();
+    // frameMs = previous frame start -> this frame start (includes window pumping and all per-frame work).
+    if (prevIndex >= warmup) frameMs.push_back(benchMs(prevStart, frameStart));
+    prevStart = frameStart;
+    prevIndex = f;
     const InputState in = bot.decide(game);
     game.step(in, kFixedDt);
     game.buildDrawList(items);
@@ -1093,16 +1099,18 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
     hud.loc = &loc;
     rend.render(game.camera, game.scene.render, items, nullptr, &hud, nullptr, 320, 180);
     rend.pollGpuErrors();
-    const BenchClock::time_point frameEnd = BenchClock::now();
     if (rend.hasCompletedStats()) statsByIndex[rend.lastCompletedFrameIndex()] = rend.lastCompletedStats();
 
     if (f >= warmup) {
       ++measuredCount;
-      frameMs.push_back(benchMs(frameStart, frameEnd));
       cpuWorkMs.push_back(simMs + rend.lastCpuRecordMs());
       gpuWaitMs.push_back(rend.lastGpuWaitMs());
       presentMs.push_back(rend.lastPresentMs());
     }
+  }
+  if (!aborted && prevIndex >= warmup) {
+    win.pump();  // close the last frame interval at the next frame start (includes window processing)
+    frameMs.push_back(benchMs(prevStart, BenchClock::now()));
   }
 
   rend.waitIdle();
