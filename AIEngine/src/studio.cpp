@@ -40,6 +40,7 @@
 #include "bot.h"
 #include "crashlog.h"
 #include "game.h"
+#include "gpu_device.h"
 #include "input.h"
 #include "json.h"
 #include "localization.h"
@@ -224,6 +225,10 @@ struct SrvHeapAllocator {
 
 struct Dx12Host {
   ComPtr<ID3D12Device> device;
+  ComPtr<ID3D12InfoQueue> infoQueue;
+  std::string adapterName;
+  bool debugLayerActive = false;
+  std::size_t gpuErrorCount = 0;
   ComPtr<ID3D12CommandQueue> queue;
   ComPtr<IDXGISwapChain3> swap;
   ComPtr<ID3D12DescriptorHeap> rtvHeap;
@@ -249,6 +254,19 @@ struct Dx12Host {
   }
   void waitIdle() { waitValue(lastSignaled); }
 
+  void pollGpuErrors() {
+    std::vector<std::string> messages;
+    const std::size_t count = drainGpuErrors(infoQueue.Get(), messages);
+    for (const std::string& line : messages) {
+      studioLog(LogLevel::Error, line);
+      std::fprintf(stderr, "%s\n", line.c_str());
+    }
+    if (count > 0) {
+      std::fflush(stderr);
+      gpuErrorCount += count;
+    }
+  }
+
   void createRenderTargets() {
     const UINT inc = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     D3D12_CPU_DESCRIPTOR_HANDLE h = rtvHeap->GetCPUDescriptorHandleForHeapStart();
@@ -264,15 +282,17 @@ struct Dx12Host {
     for (int i = 0; i < kBackBuffers; ++i) backbuffers[i].Reset();
   }
 
-  bool init(HWND hwnd, int w, int h, std::string& err) {
+  bool init(HWND hwnd, int w, int h, const GpuDeviceOptions& gpuOptions, std::string& err) {
     width = w;
     height = h;
-    ComPtr<IDXGIFactory4> factory;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf())))) { err = "CreateDXGIFactory1 failed"; return false; }
-    if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(device.GetAddressOf())))) {
-      err = "D3D12CreateDevice failed";
-      return false;
-    }
+    GpuDevice gpu;
+    if (!createGpuDevice(gpuOptions, gpu, err)) return false;
+    ComPtr<IDXGIFactory4> factory = gpu.factory;
+    device = gpu.device;
+    infoQueue = gpu.infoQueue;
+    adapterName = gpu.adapterName;
+    debugLayerActive = gpu.debugLayerActive;
+    gpuErrorCount = 0;
     D3D12_COMMAND_QUEUE_DESC qd{};
     qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     qd.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
@@ -317,6 +337,7 @@ struct Dx12Host {
     factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
 
     createRenderTargets();
+    pollGpuErrors();
     return true;
   }
 
@@ -337,6 +358,7 @@ struct Dx12Host {
 
   void shutdown() {
     waitIdle();
+    pollGpuErrors();
     releaseRenderTargets();
     if (fenceEvent) { CloseHandle(fenceEvent); fenceEvent = nullptr; }
     cmd.Reset();
@@ -346,6 +368,7 @@ struct Dx12Host {
     srvHeap.Reset();
     swap.Reset();
     queue.Reset();
+    infoQueue.Reset();
     device.Reset();
   }
 };
@@ -2624,14 +2647,20 @@ int main(int argc, char** argv) {
 
   std::string sceneArg = "scenes/collector.json";
   bool helpAsked = false;
+  bool gpuDebug = false;
+  bool warp = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--help" || a == "-h") helpAsked = true;
     else if (a == "--scene" && i + 1 < argc) sceneArg = argv[++i];
+    else if (a == "--gpu-debug") gpuDebug = true;
+    else if (a == "--warp") warp = true;
   }
   if (helpAsked) {
     std::printf("AIEngine Studio - native editor GUI (Dear ImGui + Direct3D 12)\n"
-                "Usage: AIEngineStudio.exe [--scene <file>]\n"
+                "Usage: AIEngineStudio.exe [--scene <file>] [--gpu-debug] [--warp]\n"
+                "  --gpu-debug  enable the D3D12 debug layer (needs Windows Graphics Tools)\n"
+                "  --warp       use the WARP software GPU\n"
                 "Editor layout: menu + play toolbar, Hierarchy (left), Viewport (center), Inspector (right),\n"
                 "Content / Playtest / Console / AI Notes (bottom). Ctrl+S saves the scene back to JSON.\n"
                 "Inspector edits are written to the same text JSON the CLI and AI use.\n");
@@ -2699,7 +2728,10 @@ int main(int argc, char** argv) {
 
   Dx12Host dx;
   std::string err;
-  if (!dx.init(hwnd, clientW, clientH, err)) {
+  GpuDeviceOptions gpuOptions;
+  gpuOptions.debugLayer = gpuDebug;
+  gpuOptions.warp = warp;
+  if (!dx.init(hwnd, clientW, clientH, gpuOptions, err)) {
     fatalBox("Direct3D 12 の初期化に失敗しました: " + err);
     return 1;
   }
@@ -2831,6 +2863,9 @@ int main(int argc, char** argv) {
   st.viewportTex = (ImTextureID)vpSrvGpu.ptr;
   std::string openErr;
   studioLog(LogLevel::Info, "AIEngine Studio 0.1 を起動しました");
+  logf(LogLevel::Info, "GPU: %s%s  debugLayer=%s", dx.adapterName.c_str(), warp ? " (WARP)" : "",
+       dx.debugLayerActive ? "on" : "off");
+  dx.pollGpuErrors();
   if (!openSceneFile(st, scenePath, false, openErr)) {
     logf(LogLevel::Error, "シーンの読み込みに失敗: %s", openErr.c_str());
   } else {
@@ -3017,6 +3052,7 @@ int main(int argc, char** argv) {
     if (FAILED(dx.queue->Signal(dx.fence.Get(), sig))) { studioLog(LogLevel::Error, "fence Signal failed"); break; }
     dx.lastSignaled = sig;
     const HRESULT hrp = dx.swap->Present(1, 0);
+    dx.pollGpuErrors();
     if (FAILED(hrp)) {
       logf(LogLevel::Error, "Present failed (%s)", hrText(hrp).c_str());
       break;
@@ -3025,19 +3061,26 @@ int main(int argc, char** argv) {
   }
 
   studioLog(LogLevel::Info, "終了処理中...");
-  for (const LogLine& l : g_log) std::printf("[%s] %s\n", l.time.c_str(), l.text.c_str());
-  std::fflush(stdout);
   st.audio.shutdown();
   dx.waitIdle();
+  dx.pollGpuErrors();
   ImGui_ImplDX12_Shutdown();
   ImGui_ImplWin32_Shutdown();
   g_imguiWin32Ready = false;
   ImGui::DestroyContext();
   sceneGpu.shutdown();
+  dx.pollGpuErrors();
   dx.shutdown();
   g_dxPtr = nullptr;
+  if (dx.gpuErrorCount > 0) {
+    logf(LogLevel::Error,
+         "[gpu-error] GPUエラーが %d 件検出されたため終了します（終了コード1: GPUエラーによる終了）",
+         static_cast<int>(dx.gpuErrorCount));
+  }
+  for (const LogLine& l : g_log) std::printf("[%s] %s\n", l.time.c_str(), l.text.c_str());
+  std::fflush(stdout);
   if (hwnd) DestroyWindow(hwnd);
   UnregisterClassW(wc.lpszClassName, wc.hInstance);
   CoUninitialize();
-  return 0;
+  return dx.gpuErrorCount > 0 ? 1 : 0;
 }

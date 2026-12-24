@@ -69,14 +69,33 @@ void Renderer::waitForFence(UINT64 value) {
   }
 }
 
-void Renderer::init(HWND hwnd, int width, int height, const std::string& shaderPath) {
+void Renderer::pollGpuErrors() {
+  if (!infoQueue_) return;
+  std::vector<std::string> messages;
+  const std::size_t count = drainGpuErrors(infoQueue_.Get(), messages);
+  for (const std::string& line : messages) std::fprintf(stderr, "%s\n", line.c_str());
+  if (count > 0) {
+    std::fflush(stderr);
+    gpuErrorCount_ += count;
+  }
+}
+
+void Renderer::init(HWND hwnd, int width, int height, const std::string& shaderPath,
+                    const GpuDeviceOptions& gpuOptions) {
   shutdown();
   width_ = width;
   height_ = height;
 
-  // --- Factory + device + queue
-  check(CreateDXGIFactory1(IID_PPV_ARGS(factory_.GetAddressOf())), "CreateDXGIFactory1");
-  check(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(device_.GetAddressOf())), "D3D12CreateDevice");
+  // --- Factory + device + queue (shared helper: debug layer, high-performance GPU, WARP)
+  GpuDevice gpu;
+  std::string gpuErr;
+  if (!createGpuDevice(gpuOptions, gpu, gpuErr)) throw std::runtime_error("gpu: " + gpuErr);
+  factory_ = gpu.factory;
+  device_ = gpu.device;
+  infoQueue_ = gpu.infoQueue;
+  adapterName_ = gpu.adapterName;
+  debugLayerActive_ = gpu.debugLayerActive;
+  gpuErrorCount_ = 0;
 
   D3D12_COMMAND_QUEUE_DESC qd{};
   qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
@@ -146,6 +165,7 @@ void Renderer::shutdown() {
     }
   } catch (...) {
   }
+  pollGpuErrors();
   initialized_ = false;
   scene_.shutdown();
   cmd_.Reset();
@@ -161,6 +181,7 @@ void Renderer::shutdown() {
   fence_.Reset();
   swap_.Reset();
   queue_.Reset();
+  infoQueue_.Reset();
   device_.Reset();
   factory_.Reset();
   fenceValue_ = 0;
