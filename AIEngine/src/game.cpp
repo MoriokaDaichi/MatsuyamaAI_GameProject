@@ -699,6 +699,8 @@ void Game::buildDrawList(std::vector<DrawItem>& out) const {
     d.yaw = (i == playerIndex) ? playerYaw : e.yaw;
     d.grid = e.def.grid;
     d.texture = e.def.texture;
+    d.normalTexture = e.def.normalTexture;
+    d.ormTexture = e.def.ormTexture;
     d.model = e.def.model;
     out.push_back(d);
   }

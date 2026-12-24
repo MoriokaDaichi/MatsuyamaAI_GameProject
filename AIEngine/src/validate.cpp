@@ -179,14 +179,20 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
         addWarning(out, where + ": player start is below ground and will be lifted to y=radius");
     }
     // Asset references
-    if (!e.texture.empty()) {
-      const std::string tp = resolveFile(rootDir, e.texture);
+    auto checkPngRef = [&](const char* field, const std::string& rel) {
+      if (rel.empty()) return;
+      const std::string tp = resolveFile(rootDir, rel);
       if (tp.empty()) {
-        addError(out, where + ": texture file not found: " + e.texture);
+        addError(out, where + ": " + field + " file not found: " + rel);
       } else if (!fileStartsWith(tp, "\x89PNG\r\n\x1a\n", 8)) {
-        addError(out, where + ": texture is not a PNG file (expected PNG signature): " + e.texture);
+        addError(out, where + ": " + field + " is not a PNG file (expected PNG signature): " + rel);
       }
-    }
+    };
+    checkPngRef("texture", e.texture);
+    checkPngRef("normalTexture", e.normalTexture);
+    checkPngRef("ormTexture", e.ormTexture);
+    if (!e.model.empty() && (!e.normalTexture.empty() || !e.ormTexture.empty()))
+      addWarning(out, where + ": normalTexture/ormTexture apply to procedural meshes only; model materials are used for glTF/GLB");
     if (!e.model.empty()) {
       const std::string mp = resolveFile(rootDir, e.model);
       if (mp.empty()) {

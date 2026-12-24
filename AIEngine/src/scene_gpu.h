@@ -99,7 +99,8 @@ private:
   // outCreated (optional) is set to true only when a new texture entry was appended.
   UINT uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, int h, bool* outCreated = nullptr);
   UINT createWhiteTexture();
-  UINT ensureTexture(const std::string& relPath);
+  // RelPath empty/not found/undecodable -> fallbackSrv. outOk (optional) reports whether a real texture was bound.
+  UINT ensureTexture(const std::string& relPath, UINT fallbackSrv = 1, bool* outOk = nullptr);
   int ensureModel(const std::string& relPath);
   void runUploadCommands();
   void addAssetMessage(const std::string& msg);
@@ -136,6 +137,8 @@ private:
 
   std::vector<TexEntry> textures_;
   UINT nextSrvIndex_ = 2;  // 0 = shadow map, 1 = default white
+  UINT flatNormalSrv_ = 1;  // default flat normal map (128,128,255)
+  UINT defaultOrmSrv_ = 1;  // default ORM (AO 1, roughness 1, metallic 0)
   std::vector<std::unique_ptr<ModelEntry>> models_;
   std::unordered_map<std::string, int> modelIndex_;
 

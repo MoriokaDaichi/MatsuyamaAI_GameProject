@@ -34,8 +34,10 @@ struct DrawItem {
   float roughness = 0.5f; // 0 = mirror, 1 = rough
   float yaw = 0.0f;
   bool grid = false;
-  std::string texture;  // optional PNG texture for procedural meshes
-  std::string model;    // optional static glTF/GLB model path (replaces the procedural mesh)
+  std::string texture;        // optional PNG texture for procedural meshes
+  std::string normalTexture;  // optional tangent-space normal map PNG (procedural meshes)
+  std::string ormTexture;     // optional ORM PNG: R=AO, G=roughness, B=metallic
+  std::string model;          // optional static glTF/GLB model path (replaces the procedural mesh)
 };
 
 struct CollectEvent {
