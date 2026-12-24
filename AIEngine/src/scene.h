@@ -82,6 +82,11 @@ struct EntityDef {
   // ORM map (R = ambient occlusion, G = roughness, B = metallic). PNG paths.
   std::string normalTexture;
   std::string ormTexture;
+  // Sprint 23 (E): integer asset handles assigned at Game::load(); not saved to JSON.
+  int textureId = -1;
+  int normalTextureId = -1;
+  int ormTextureId = -1;
+  int modelId = -1;
   // transform
   Vec3 pos{0.0f, 0.0f, 0.0f};
   Vec3 scale{1.0f, 1.0f, 1.0f};

@@ -16,6 +16,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "asset_ids.h"
 #include "gltf_loader.h"
 #include "hud_gpu.h"
 #include "font_atlas.h"
@@ -422,6 +423,8 @@ void SceneGpu::shutdown() {
   textures_.clear();
   models_.clear();
   modelIndex_.clear();
+  texIdCache_.clear();
+  modelIdCache_.clear();
   pso_.Reset();
   skyPso_.Reset();
   postPso_.Reset();
@@ -583,6 +586,13 @@ UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool*
   const auto fcStart = std::chrono::steady_clock::now();
   const std::string resolved = resolveAssetFile(relPath);
   if (resolved.empty()) {
+    frameFileCheckMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fcStart).count();
+    for (TexEntry& t : textures_) {
+      if (t.key == failKey && t.mtime == 0) {
+        t.nextCheck = nextCheck;
+        return fallbackSrv;
+      }
+    }
     addAssetMessage("texture not found: " + relPath);
     TexEntry failed;
     failed.key = failKey;
@@ -590,7 +600,6 @@ UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool*
     failed.nextCheck = nextCheck;
     failed.srvIndex = fallbackSrv;
     textures_.push_back(std::move(failed));
-    frameFileCheckMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fcStart).count();
     return fallbackSrv;
   }
   const uint64_t m = fileMtimeOf(resolved);
@@ -636,6 +645,38 @@ UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool*
     return fallbackSrv;
   }
   return srv;
+}
+
+UINT SceneGpu::ensureTextureId(int id, UINT fallbackSrv, bool* outOk) {
+  if (outOk) *outOk = false;
+  if (id < 0) return fallbackSrv;
+  const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  if (id >= static_cast<int>(texIdCache_.size())) texIdCache_.resize(static_cast<size_t>(id) + 1);
+  TexIdCache& c = texIdCache_[static_cast<size_t>(id)];
+  if (c.valid && c.nextCheck > nowSec) {
+    if (outOk) *outOk = c.ok;
+    return c.srv;
+  }
+  bool ok = false;
+  const UINT srv = ensureTexture(textureAssetPath(id), fallbackSrv, &ok);
+  c.srv = srv;
+  c.ok = ok;
+  c.valid = true;
+  c.nextCheck = nowSec + 0.5;
+  if (outOk) *outOk = ok;
+  return srv;
+}
+
+int SceneGpu::ensureModelId(int id) {
+  if (id < 0) return -1;
+  const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  if (id >= static_cast<int>(modelIdCache_.size())) modelIdCache_.resize(static_cast<size_t>(id) + 1);
+  ModelIdCache& c = modelIdCache_[static_cast<size_t>(id)];
+  if (c.valid && c.nextCheck > nowSec) return c.index;
+  c.index = ensureModel(modelAssetPath(id));
+  c.valid = true;
+  c.nextCheck = nowSec + 0.5;
+  return c.index;
 }
 
 int SceneGpu::ensureModel(const std::string& relPath) {
@@ -789,6 +830,8 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
   textures_.clear();
   models_.clear();
   modelIndex_.clear();
+  texIdCache_.clear();
+  modelIdCache_.clear();
 
   // ----- Descriptor heaps
   {
@@ -1406,8 +1449,8 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
 
     for (const DrawItem& it : items) {
       if (it.grid || it.sprite || it.opacity < 0.999f) continue;  // floor/particles/transparent objects do not cast shadows
-      if (!it.model.empty()) {
-        const int mi = ensureModel(it.model);
+      if (it.modelId >= 0) {
+        const int mi = ensureModelId(it.modelId);
         if (mi < 0) continue;
         const ModelEntry& me = *models_[mi];
         const XMMATRIX entM = entityMatrix(it);
@@ -1485,9 +1528,9 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   cmd->SetPipelineState(pso_.Get());
   for (const DrawItem& it : items) {
     if (it.sprite) continue;  // additive billboards are drawn in the particle pass below
-    if (it.model.empty() && it.opacity < 0.999f) continue;  // alpha-blended transparent meshes use the transparent pass
-    if (!it.model.empty()) {
-      const int mi = ensureModel(it.model);
+    if (it.modelId < 0 && it.opacity < 0.999f) continue;  // alpha-blended transparent meshes use the transparent pass
+    if (it.modelId >= 0) {
+      const int mi = ensureModelId(it.modelId);
       if (mi >= 0) {
         const ModelEntry& me = *models_[mi];
         const XMMATRIX entM = entityMatrix(it);
@@ -1521,15 +1564,15 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     }
 
     Vec3 color = it.color;
-    if (!it.model.empty()) color = Vec3(1.0f, 0.1f, 0.8f);
+    if (it.modelId >= 0) color = Vec3(1.0f, 0.1f, 0.8f);
     XMFLOAT4X4 mf;
     XMStoreFloat4x4(&mf, entityMatrix(it));
     cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
     bool normalOk = false;
     bool ormOk = false;
-    const UINT texSrv = ensureTexture(it.texture);
-    const UINT normalSrv = ensureTexture(it.normalTexture, flatNormalSrv_, &normalOk);
-    const UINT ormSrv = ensureTexture(it.ormTexture, defaultOrmSrv_, &ormOk);
+    const UINT texSrv = ensureTextureId(it.textureId);
+    const UINT normalSrv = ensureTextureId(it.normalTextureId, flatNormalSrv_, &normalOk);
+    const UINT ormSrv = ensureTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk);
     const float col[12] = {color.x, color.y, color.z, 0.0f, it.metallic, it.roughness,
                            normalOk ? 1.0f : 0.0f, ormOk ? kOrmWithAo : 0.0f,
                            1.0f, 0.0f, 0.0f, 0.0f};
@@ -1540,7 +1583,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     cmd->SetGraphicsRootDescriptorTable(4, srvGpu(texSrv));
     cmd->SetGraphicsRootDescriptorTable(6, srvGpu(normalSrv));
     cmd->SetGraphicsRootDescriptorTable(7, srvGpu(ormSrv));
-    const MeshKind kind = it.model.empty() ? it.mesh : MeshKind::Cube;
+    const MeshKind kind = it.modelId < 0 ? it.mesh : MeshKind::Cube;
     const MeshGPU& mesh = meshes_[static_cast<int>(kind)];
     cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
     cmd->DrawInstanced(mesh.count, 1, 0, 0);
@@ -1559,7 +1602,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     std::vector<TransItem> trans;
     for (size_t i = 0; i < items.size(); ++i) {
       const DrawItem& it = items[i];
-      if (it.sprite || !it.model.empty() || it.opacity >= 0.999f) continue;
+      if (it.sprite || it.modelId >= 0 || it.opacity >= 0.999f) continue;
       const float dx = it.pos.x - cam.eye.x;
       const float dy = it.pos.y - cam.eye.y;
       const float dz = it.pos.z - cam.eye.z;
@@ -1575,9 +1618,9 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
         cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
         bool normalOk = false;
         bool ormOk = false;
-        const UINT texSrv = ensureTexture(it.texture);
-        const UINT normalSrv = ensureTexture(it.normalTexture, flatNormalSrv_, &normalOk);
-        const UINT ormSrv = ensureTexture(it.ormTexture, defaultOrmSrv_, &ormOk);
+        const UINT texSrv = ensureTextureId(it.textureId);
+        const UINT normalSrv = ensureTextureId(it.normalTextureId, flatNormalSrv_, &normalOk);
+        const UINT ormSrv = ensureTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk);
         const float col[12] = {it.color.x, it.color.y, it.color.z, 0.0f, it.metallic, it.roughness,
                                normalOk ? 1.0f : 0.0f, ormOk ? kOrmWithAo : 0.0f,
                                std::clamp(it.opacity, 0.0f, 1.0f), 0.0f, 0.0f, 0.0f};

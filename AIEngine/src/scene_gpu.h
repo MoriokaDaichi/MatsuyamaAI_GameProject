@@ -134,6 +134,13 @@ private:
   // RelPath empty/not found/undecodable -> fallbackSrv. outOk (optional) reports whether a real texture was bound.
   UINT ensureTexture(const std::string& relPath, UINT fallbackSrv = 1, bool* outOk = nullptr);
   int ensureModel(const std::string& relPath);
+  // Sprint 23 (E): integer-handle fast paths (avoid per-draw string comparisons on cache hits).
+  UINT ensureTextureId(int id, UINT fallbackSrv = 1, bool* outOk = nullptr);
+  int ensureModelId(int id);
+  struct TexIdCache { UINT srv = 1; bool ok = false; bool valid = false; double nextCheck = 0.0; };
+  struct ModelIdCache { int index = -1; bool valid = false; double nextCheck = 0.0; };
+  std::vector<TexIdCache> texIdCache_;
+  std::vector<ModelIdCache> modelIdCache_;
   void runUploadCommands();
   void addAssetMessage(const std::string& msg);
 

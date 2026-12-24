@@ -1,5 +1,7 @@
 #include "game.h"
 
+#include "asset_ids.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -25,6 +27,13 @@ float lerpAngle(float a, float b, float t) {
 
 void Game::load(const SceneDef& def) {
   scene = def;
+  // Sprint 23 (E): assign integer asset handles once per scene load (no GPU/Win32 dependency).
+  for (EntityDef& e : scene.entities) {
+    e.textureId = internTextureAsset(e.texture);
+    e.normalTextureId = internTextureAsset(e.normalTexture);
+    e.ormTextureId = internTextureAsset(e.ormTexture);
+    e.modelId = internModelAsset(e.model);
+  }
   playerIndex = -1;
   for (int i = 0; i < (int)scene.entities.size(); ++i) {
     if (scene.entities[i].id == "player") {
@@ -797,13 +806,13 @@ void Game::buildDrawList(std::vector<DrawItem>& out, float alpha) const {
     d.emissive = e.def.emissive;
     d.metallic = e.def.metallic;
     d.roughness = e.def.roughness;
-    d.opacity = e.def.model.empty() ? e.def.opacity : 1.0f;  // glTF/GLB models stay opaque for now
+    d.opacity = e.def.modelId < 0 ? e.def.opacity : 1.0f;  // glTF/GLB models stay opaque for now
     d.yaw = (i == playerIndex) ? lerpAngle(prevPlayerYaw, playerYaw, t) : lerpAngle(e.prevYaw, e.yaw, t);
     d.grid = e.def.grid;
-    d.texture = e.def.texture;
-    d.normalTexture = e.def.normalTexture;
-    d.ormTexture = e.def.ormTexture;
-    d.model = e.def.model;
+    d.textureId = e.def.textureId;
+    d.normalTextureId = e.def.normalTextureId;
+    d.ormTextureId = e.def.ormTextureId;
+    d.modelId = e.def.modelId;
     out.push_back(d);
   }
   // Additive billboard particles (Sprint 16): camera-facing quads rendered by ParticlePSMain in a blended pass.

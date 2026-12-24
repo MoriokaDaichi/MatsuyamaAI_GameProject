@@ -37,10 +37,10 @@ struct DrawItem {
   float yaw = 0.0f;
   bool grid = false;
   bool sprite = false;  // additive camera-facing billboard particle (Sprint 16; uses emissive + color)
-  std::string texture;        // optional PNG texture for procedural meshes
-  std::string normalTexture;  // optional tangent-space normal map PNG (procedural meshes)
-  std::string ormTexture;     // optional ORM PNG: R=AO, G=roughness, B=metallic
-  std::string model;          // optional static glTF/GLB model path (replaces the procedural mesh)
+  int textureId = -1;        // Sprint 23 (E): integer handles (resolved by SceneGpu; no strings per draw)
+  int normalTextureId = -1;
+  int ormTextureId = -1;
+  int modelId = -1;
 };
 
 struct CollectEvent {
