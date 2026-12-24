@@ -24,6 +24,7 @@
     "ambient": [0.30, 0.34, 0.46],
     "sunDir": [0.50, 1.00, 0.42],
     "fogDensity": 0.013,
+    "exposure": 1.1, "saturation": 1.08, "contrast": 1.05,
     "fxaa": true, "bloom": 0.6, "bloomThreshold": 0.62,
     "lights": [
       { "type": "point", "pos": [-5.0, 4.8, 2.5], "color": [1.0, 0.42, 0.18], "intensity": 1.8, "range": 18.0 },

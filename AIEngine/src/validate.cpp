@@ -261,7 +261,13 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
   if (scene.camera.mode == "thirdPerson" && scene.camera.distance <= 0.5f)
     addError(out, "camera.distance must be > 0.5 in thirdPerson mode");
 
-  // ------------------------------------------------------------ Lighting (Sprint 7 PBR) + post-processing (Sprint 9)
+  // ------------------------------------------------------------ Lighting (Sprint 7 PBR) + post-processing (Sprint 9/13)
+  if (scene.render.exposure < 0.1f || scene.render.exposure > 4.0f)
+    addError(out, "render.exposure must be in 0.1..4 (got " + std::to_string(scene.render.exposure) + ")");
+  if (scene.render.saturation < 0.0f || scene.render.saturation > 2.0f)
+    addError(out, "render.saturation must be in 0..2 (got " + std::to_string(scene.render.saturation) + ")");
+  if (scene.render.contrast < 0.5f || scene.render.contrast > 2.0f)
+    addError(out, "render.contrast must be in 0.5..2 (got " + std::to_string(scene.render.contrast) + ")");
   if (scene.render.bloom < 0.0f || scene.render.bloom > 3.0f)
     addError(out, "render.bloom must be in 0..3 (got " + std::to_string(scene.render.bloom) + ")");
   if (scene.render.bloomThreshold < 0.0f || scene.render.bloomThreshold > 1.5f)

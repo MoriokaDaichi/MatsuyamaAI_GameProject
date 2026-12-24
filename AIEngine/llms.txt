@@ -81,6 +81,7 @@ name (string), arenaHalf (number >= 2, default 13), seed (int, default 1)
 camera { distance (14.5), height (10.0), lookY (0.6), lookZ (-0.6), fovDeg (50) }
 player { radius (0.5), moveSpeed (7), accel (42), decel (34), jumpSpeed (6), gravity (-18) }
 render { clearColor [r,g,b], fogColor [r,g,b], ambient [r,g,b], sunDir [x,y,z] (direction TO the sun), fogDensity (0.012),
+         exposure (0.1..4, default 1), saturation (0..2, default 1), contrast (0.5..2, default 1; display-space pivot 0.5),
          fxaa (bool, default true), bloom (0..3, default 0.55; 0 = off), bloomThreshold (0..1.5, default 0.65),
          lights? [ { type "point"|"spot" (default point), pos [x,y,z], color [r,g,b], intensity (2.0), range (10.0 > 0),
                      dir [x,y,z] (spot), innerConeDeg (25), outerConeDeg (40; 0 <= inner < outer <= 89) } ] (max 8; extra -> validate error) }
@@ -99,7 +100,7 @@ entities (array, required): each object:
   collectible { radius (1.1) }                                                    -- pickup when XZ distance to player <= radius
   emitter (object, optional): { rate (8), life (1.6), speed (0.7), size (0.11), rise (0.4), radius (0.3) } -- deterministic decorative diamond-mesh particles inheriting entity color/emissive; inactive entities do not emit
   motion { bobAmp (0), bobFreq (0), spin (0, rad/s around Y) }                    -- decorative
-Saved scenes: keys in this order id, mesh, [texture], [normalTexture], [ormTexture], [model], transform(pos,scale), color, emissive, [metallic != 0], [roughness != 0.5], [grid], [body(radius,velocity,restitution,gravity)], [collectible(radius)], [trigger(radius)], [active:false], [emitter(rate,life,speed,size,rise,radius)], [motion(bobAmp,bobFreq,spin)]; render.lights saved only when non-empty; render.fxaa/bloom/bloomThreshold saved only when non-default (false / !=0.55 / !=0.65); floats "%.6g" via saveScene(); UTF-8 (BOM tolerated on read).
+Saved scenes: keys in this order id, mesh, [texture], [normalTexture], [ormTexture], [model], transform(pos,scale), color, emissive, [metallic != 0], [roughness != 0.5], [grid], [body(radius,velocity,restitution,gravity)], [collectible(radius)], [trigger(radius)], [active:false], [emitter(rate,life,speed,size,rise,radius)], [motion(bobAmp,bobFreq,spin)]; render.lights saved only when non-empty; render.exposure/saturation/contrast and fxaa/bloom/bloomThreshold saved only when non-default (!=1 / false / !=0.55 / !=0.65); floats "%.6g" via saveScene(); UTF-8 (BOM tolerated on read).
 Game rules (demo "Collector Playground"): collect every collectible; 9 orbs; player clamped to |x|,|z| <= arenaHalf - player.radius.
 Coordinates: +X right on screen, -Z away from camera, +Z toward camera. Y up. Camera follows player from (+Z, +Y).
 Scene file: scenes/collector.json
@@ -234,3 +235,9 @@ vecmath.h       Vec3 {x,y,z}, vlen, vlenXZ, clampf
 - audio.cpp: Impl::masterChannels from mastering voice GetChannelMask popcount; Voice::pan/appliedPan; startVoice(..., pan=0); applyPan sets `SetOutputMatrix(master, 1, 2, {L,R})` only for mono clips with stereo master (linear balance: center 1/1, pan>0 L=1-pan, pan<0 R=1+pan). playEvent computes pan = clamp(dot(normalized horizontal rel, normalized listenerRight), -1..1)*0.85 and passes to startVoice. Stereo clips remain un-panned.
 - Callers: main.cpp play/watch and studio.cpp replay loop pass audioListenerRight(camera.eye, camera.target). SoundEvent/soundEvents/stateHash unchanged.
 - Verified: build OK, playtest ALL OK (hash f3dd4c07d56f5920, 628 frames), validate --strict PASS, portability OK. Not yet: OGG, HRTF, stereo-clip panning, audible listening test.
+
+## Sprint 13 (Exposure + color grading)
+- Scene JSON `render`: `exposure` (0.1..4, default 1), `saturation` (0..2, default 1), `contrast` (0.5..2, default 1). loadScene throws on out-of-range; saveScene writes non-default only; validate errors on out-of-range. collector.json: exposure 1.1, saturation 1.08, contrast 1.05.
+- FrameConstants::grade[4] = {exposure, saturation, contrast, 1} appended after lightCone[8] (184 floats <= 192; HLSL Frame cbuffer adds `float4 gGrade;`). kExposure removed.
+- Shader grade(): toneMap(linear * exposure) -> toGamma -> saturation lerp around Rec.709 luma -> contrast `saturate((c-0.5)*contrast+0.5)` in display space. IMPORTANT: contrast must be applied after gamma; applying pivot 0.5 in linear post-tonemap space crushes shadows to black. Sky and mesh both call grade().
+- Verified: build OK, playtest ALL OK (hash f3dd4c07d56f5920, 628 frames), validate --strict PASS, portability OK, 12-frame watch screenshot visually checked (slightly brighter/saturated). Negative exposure=5 -> load error exit 1. Not yet: SSAO/TAA/true HDR bloom, Studio inspector UI for exposure/grading.

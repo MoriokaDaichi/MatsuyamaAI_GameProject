@@ -107,6 +107,9 @@ void saveScene(const SceneDef& s, const std::string& path) {
   rd.set("ambient", vec3Json(s.render.ambient));
   rd.set("sunDir", vec3Json(s.render.sunDir));
   rd.set("fogDensity", num(s.render.fogDensity));
+  if (s.render.exposure != 1.0f) rd.set("exposure", num(s.render.exposure));
+  if (s.render.saturation != 1.0f) rd.set("saturation", num(s.render.saturation));
+  if (s.render.contrast != 1.0f) rd.set("contrast", num(s.render.contrast));
   if (!s.render.fxaa) rd.set("fxaa", Json::makeBool(false));
   if (s.render.bloom != 0.55f) rd.set("bloom", num(s.render.bloom));
   if (s.render.bloomThreshold != 0.65f) rd.set("bloomThreshold", num(s.render.bloomThreshold));
@@ -428,6 +431,15 @@ SceneDef loadScene(const std::string& path) {
     s.render.ambient = readVec3(c, "ambient", s.render.ambient);
     s.render.sunDir = readVec3(c, "sunDir", s.render.sunDir);
     s.render.fogDensity = readNum(c, "fogDensity", s.render.fogDensity);
+    s.render.exposure = readNum(c, "exposure", s.render.exposure);
+    s.render.saturation = readNum(c, "saturation", s.render.saturation);
+    s.render.contrast = readNum(c, "contrast", s.render.contrast);
+    if (s.render.exposure < 0.1f || s.render.exposure > 4.0f)
+      throw std::runtime_error("scene: 'render.exposure' must be in 0.1..4");
+    if (s.render.saturation < 0.0f || s.render.saturation > 2.0f)
+      throw std::runtime_error("scene: 'render.saturation' must be in 0..2");
+    if (s.render.contrast < 0.5f || s.render.contrast > 2.0f)
+      throw std::runtime_error("scene: 'render.contrast' must be in 0.5..2");
     if (c.has("fxaa")) {
       if (!c.at("fxaa").isBool()) throw std::runtime_error("scene: 'render.fxaa' must be a boolean");
       s.render.fxaa = c.at("fxaa").boolean(true);

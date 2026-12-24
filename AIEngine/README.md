@@ -191,7 +191,8 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - **シェーダ**: `PostVSMain`（SV_VertexID のフルスクリーン三角形）/`PostPSMain`（`basic.hlsl` 末尾）。FXAA は 4 近傍＋中央の輝度からエッジ方向を求め、最大 ±8 テクセルで 2 タップ／4 タップのブレンドを行う簡易 FXAA 3.11 方式。ブルームは LDR 画像の輝度が `bloomThreshold` を超えた成分だけを、8 方向×2 半径（5／13 テクセル）で集めて加算する単一パスの近似（本格的な HDR ダウンサンプル/ガウスブラーではありません）。
 - **バインディング**: ポスト専用ルートシグネチャ（param0 = ルート定数 `b5` 8 dword: texelX, texelY, bloomStrength, bloomThreshold, fxaaEnabled, ...／param1 = `t5` の SRV テーブル／静的サンプラ `s5` リニアクランプ）。`sceneColor_` の SRV は専用の 1 記述子ヒープ `postSrvHeap_` に置き、既存 SRV ヒープの index 割り当ては変えていません。RTV ヒープは 2 個（0 = 最終 `offscreen_`、1 = `sceneColor_`）。
 - **デモ**: `collector.json` は `"fxaa": true, "bloom": 0.6, "bloomThreshold": 0.62`。FXAA/ブルーム OFF の同一フレームと `image-diff` で比較し、約 5200 ピクセル（エッジと高輝度オーブ周辺）の差を確認しています。
-- **制限**: ブルームは LDR 単一パス近似（広いにじみ・HDR しきい値・露出調整は未対応）、アンチエイリアスは FXAA＋4x MSAA のみ（SSAO/TAA なし）、ポストと MSAA は HUD の前まで。`render.fxaa`/`bloom` の Studio インスペクター項目は未追加です（JSON 編集または AI から変更可能）。MSAA の ON/OFF 切替は未対応（4x 対応デバイスでは常時 4x）。
+- **露出・グレーディング（Sprint 13）**: `render.exposure`（0.1..4、既定 1）、`render.saturation`（0..2、既定 1）、`render.contrast`（0.5..2、既定 1）を追加。シェーダの `grade()` は `露出 → ACES 風トーンマップ → ガンマ → 彩度（Rec.709 ルーマ）→ コントラスト（表示空間の 0.5 中心）` の順で適用し、空・メッシュ双方に効きます。既定値と異なる場合のみ `saveScene` が出力、ロード時と `validate` で範囲検査。デモは `exposure:1.1, saturation:1.08, contrast:1.05`。Frame 定数 CB に `gGrade`（4 float、合計 184/192 float）を追加。
+- **制限**: ブルームは LDR 単一パス近似（広いにじみ・HDR しきい値は未対応）、アンチエイリアスは FXAA＋4x MSAA のみ（SSAO/TAA なし）、ポストと MSAA は HUD の前まで。`render.fxaa`/`bloom`/グレーディングの Studio インスペクター項目は未追加です（JSON 編集または AI から変更可能）。MSAA の ON/OFF 切替は未対応（4x 対応デバイスでは常時 4x）。
 
 ### パーティクルエミッター（Sprint 11）
 
@@ -430,3 +431,4 @@ AIEngine/
 | **Sprint 10（随時）** | MSAA 4x：3D シーンを 4x MSAA ターゲットへ描画し `ResolveSubresource` で `sceneColor_` へ解決。深度 4x、フォールバック 1x 自動判定、ポスト/HUD は 1x のまま、`shutdown` のリソース解放整理 | コア完了（Sprint 9 スクショとの image-diff で全オブジェクト輪郭に 1304 px の差を確認・`validate --strict` PASS・playtest ALL OK） |
 | **Sprint 11（随時）** | 決定論的パーティクル：`emitter` コンポーネント（rate/life/speed/size/rise/radius）、`Game::updateParticles`（xorshift・固定ステップ）、ダイヤメッシュの `DrawItem` 追加、validate 検査、デモに青・暖色の 2 エミッター | コア完了（`watch --frames 90` スクショで粒を確認・`validate --strict` PASS・playtest ALL OK・hash 維持） |
 | **Sprint 12（随時）** | 音のステレオ定位：`audioListenerRight`＋`playEvent` のパン値、XAudio2 `SetOutputMatrix`（モノラル→ステレオの左右ゲイン）、play/watch/Studio の呼び出し更新 | コア完了（ビルド・playtest・validate・移植性ガード OK。OGG/HRTF・実機聴感テストは未対応） |
+| **Sprint 13（随時）** | 露出・カラーグレーディング：`render.exposure`/`saturation`/`contrast`、`grade()` を 露出→ACES→ガンマ→彩度→コントラスト に更新、Frame 定数に `gGrade`、validate 検査、デモ値設定 | コア完了（スクショで明るさ・彩度の変化を確認・ビルド/playtest/validate/移植性ガード OK。SSAO/TAA/本格 HDR ブルームは次の候補） |
