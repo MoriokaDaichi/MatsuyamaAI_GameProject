@@ -37,6 +37,8 @@ cbuffer Material2 : register(b3)
 
 Texture2D gTexture : register(t0);
 Texture2D gShadowMap : register(t1);
+Texture2D gNormalMap : register(t3);   // tangent-space normal map (RGB, linear 0..1)
+Texture2D gOrmMap : register(t4);      // R = AO, G = roughness, B = metallic
 SamplerState gSampler : register(s0);
 SamplerComparisonState gShadowSampler : register(s1);
 
@@ -197,8 +199,35 @@ float4 PSMain(PSInput input) : SV_TARGET
         emissiveLin += float3(0.0025, 0.009, 0.020) * gridLine * fade;
     }
 
+    // World-space normal, optionally perturbed by a tangent-space normal map.
+    // The tangent frame is derived per-pixel from world-position / UV screen derivatives (no vertex tangents needed).
+    float3 n = normalize(input.nrm);
+    if (gMaterial.z > 0.5)
+    {
+        float3 dp1 = ddx(input.worldPos);
+        float3 dp2 = ddy(input.worldPos);
+        float2 duv1 = ddx(input.uv);
+        float2 duv2 = ddy(input.uv);
+        float3 dp2perp = cross(dp2, n);
+        float3 dp1perp = cross(n, dp1);
+        float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+        float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+        float invmax = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-8));
+        float3 nt = gNormalMap.Sample(gSampler, input.uv).xyz * 2.0 - 1.0;
+        n = normalize(T * (nt.x * invmax) + B * (nt.y * invmax) + n * max(nt.z, 0.05));
+    }
+
     float metallic = saturate(gMaterial.x);
     float roughness = clamp(gMaterial.y, 0.045, 1.0);
+    float ao = 1.0;
+    if (gMaterial.w > 0.5)
+    {
+        float3 orm = gOrmMap.Sample(gSampler, input.uv).rgb;
+        ao = saturate(orm.r);
+        roughness = clamp(orm.g, 0.045, 1.0);
+        metallic = saturate(orm.b);
+    }
+
     float3 baseLin = toLinear(baseSrgb);
     float3 diffuseColor = baseLin * (1.0 - metallic);
     float3 F0 = lerp(float3(0.04, 0.04, 0.04), baseLin, metallic);
@@ -206,7 +235,6 @@ float4 PSMain(PSInput input) : SV_TARGET
     float3 ambientLin = toLinear(gAmbient.rgb);
     float3 sunLin = float3(1.0, 0.93, 0.80);
 
-    float3 n = normalize(input.nrm);
     float3 L = normalize(gSunDir.xyz);
     float3 V = normalize(gCamPos.xyz - input.worldPos);
     float NdotV = max(saturate(dot(n, V)), 1e-4);
@@ -237,9 +265,9 @@ float4 PSMain(PSInput input) : SV_TARGET
         color += evalLight(n, V, l, radiance, diffuseColor, metallic, roughness, F0);
     }
 
-    // Procedural IBL: hemisphere ambient diffuse + rough environment reflection.
+    // Procedural IBL: hemisphere ambient diffuse + rough environment reflection (AO attenuates indirect light only).
     float hemi = 0.65 + 0.35 * saturate(n.y * 0.5 + 0.5);
-    color += diffuseColor * ambientLin * hemi;
+    color += diffuseColor * ambientLin * hemi * ao;
 
     float3 R = reflect(-V, n);
     float envUp = saturate(R.y);
@@ -247,7 +275,7 @@ float4 PSMain(PSInput input) : SV_TARGET
     float3 envGround = ambientLin * 0.80;
     float3 env = lerp(envGround, envSky, pow(envUp, 0.6));
     float3 Fenv = fresnelSchlickRoughness(NdotV, F0, roughness);
-    color += env * Fenv * (1.0 - roughness * 0.65);
+    color += env * Fenv * (1.0 - roughness * 0.65) * ao;
 
     color += emissiveLin;
 

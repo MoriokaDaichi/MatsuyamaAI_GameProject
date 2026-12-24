@@ -540,25 +540,33 @@ UINT SceneGpu::createWhiteTexture() {
   return srv;
 }
 
-UINT SceneGpu::ensureTexture(const std::string& relPath) {
-  if (relPath.empty()) return kDefaultWhiteSrv;
+UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool* outOk) {
+  if (outOk) *outOk = false;
+  if (relPath.empty()) return fallbackSrv;
   const std::string resolved = resolveAssetFile(relPath);
   if (resolved.empty()) {
     // Cache the missing file (mtime 0) so the warning is emitted once; a newly created file gets a fresh mtime.
+    // Failure entries are keyed per fallback so the same broken path used as base/normal/ORM keeps the right default.
+    const std::string failKey = relPath + "|fallback=" + std::to_string(fallbackSrv);
     for (const TexEntry& t : textures_) {
-      if (t.key == relPath && t.mtime == 0) return t.srvIndex;
+      if (t.key == failKey && t.mtime == 0) return t.srvIndex;
     }
     addAssetMessage("texture not found: " + relPath);
     TexEntry failed;
-    failed.key = relPath;
+    failed.key = failKey;
     failed.mtime = 0;
-    failed.srvIndex = kDefaultWhiteSrv;
+    failed.srvIndex = fallbackSrv;
     textures_.push_back(std::move(failed));
-    return kDefaultWhiteSrv;
+    return fallbackSrv;
   }
   const uint64_t m = fileMtimeOf(resolved);
+  const std::string failKey = relPath + "|fallback=" + std::to_string(fallbackSrv);
   for (const TexEntry& t : textures_) {
-    if (t.key == relPath && t.mtime == m) return t.srvIndex;
+    if (t.key == relPath && t.mtime == m) {
+      if (outOk) *outOk = true;
+      return t.srvIndex;
+    }
+    if (t.key == failKey && t.mtime == m) return fallbackSrv;  // cached decode/upload failure
   }
   std::vector<uint8_t> pixels;
   int w = 0, h = 0;
@@ -566,11 +574,11 @@ UINT SceneGpu::ensureTexture(const std::string& relPath) {
   if (!decodeImageFile(resolved, pixels, w, h, err)) {
     addAssetMessage("texture decode failed (" + err + "): " + relPath);
     TexEntry failed;
-    failed.key = relPath;
+    failed.key = failKey;
     failed.mtime = m;
-    failed.srvIndex = kDefaultWhiteSrv;
+    failed.srvIndex = fallbackSrv;
     textures_.push_back(std::move(failed));
-    return kDefaultWhiteSrv;
+    return fallbackSrv;
   }
   bool created = false;
   const UINT srv = uploadTextureFromBgra(pixels, w, h, &created);
@@ -578,12 +586,14 @@ UINT SceneGpu::ensureTexture(const std::string& relPath) {
     // uploadTextureFromBgra appended a TexEntry; stamp it with the path/mtime for the cache lookup.
     textures_.back().key = relPath;
     textures_.back().mtime = m;
+    if (outOk) *outOk = true;
   } else {
     TexEntry failed;
-    failed.key = relPath;
+    failed.key = failKey;
     failed.mtime = m;
-    failed.srvIndex = kDefaultWhiteSrv;
+    failed.srvIndex = fallbackSrv;
     textures_.push_back(std::move(failed));
+    return fallbackSrv;
   }
   return srv;
 }
@@ -816,23 +826,36 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
   nextSrvIndex_ = kTextureSrvStart;
   createWhiteTexture();
 
-  // ----- Root signature (v2):
+  // ----- Material-map fallbacks (Sprint 8): flat tangent-space normal map + neutral ORM (AO 1, roughness 1, metallic 0).
+  // Bytes are BGRA; the shader only samples these when the corresponding material flag is set (always valid bindings).
+  {
+    bool created = false;
+    std::vector<uint8_t> flatNormal = {255, 128, 128, 255};
+    flatNormalSrv_ = uploadTextureFromBgra(flatNormal, 1, 1, &created);
+    if (created) textures_.back().key = "<flat_normal>";
+    created = false;
+    std::vector<uint8_t> neutralOrm = {0, 255, 255, 255};
+    defaultOrmSrv_ = uploadTextureFromBgra(neutralOrm, 1, 1, &created);
+    if (created) textures_.back().key = "<neutral_orm>";
+  }
+
+  // ----- Root signature (v3):
   //   param0: root CBV b0 (Frame constants)
-  //   param1..3: root constants b1 (16) / b2 (8: color + material) / b3 (4: emissive + flags)
-  //   param4: descriptor table t0 (material texture)
-  //   param5: descriptor table t1 (shadow map)
+  //   param1..3: root constants b1 (16) / b2 (8) / b3 (4)
+  //   param4..7: descriptor tables t0 (base texture), t1 (shadow map), t3 (normal map), t4 (ORM map)
   //   static samplers s0 (linear wrap) / s1 (comparison, border white)
   {
-    D3D12_DESCRIPTOR_RANGE ranges[2]{};
-    ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    ranges[0].NumDescriptors = 1;
-    ranges[0].BaseShaderRegister = 0;
-    ranges[0].RegisterSpace = 0;
-    ranges[0].OffsetInDescriptorsFromTableStart = 0;
-    ranges[1] = ranges[0];
-    ranges[1].BaseShaderRegister = 1;
+    D3D12_DESCRIPTOR_RANGE ranges[4]{};
+    const UINT tableRegs[4] = {0, 1, 3, 4};
+    for (int i = 0; i < 4; ++i) {
+      ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+      ranges[i].NumDescriptors = 1;
+      ranges[i].BaseShaderRegister = tableRegs[i];
+      ranges[i].RegisterSpace = 0;
+      ranges[i].OffsetInDescriptorsFromTableStart = 0;
+    }
 
-    D3D12_ROOT_PARAMETER params[6]{};
+    D3D12_ROOT_PARAMETER params[8]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     params[0].Descriptor.ShaderRegister = 0;
     params[0].Descriptor.RegisterSpace = 0;
@@ -845,14 +868,12 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
       params[1 + i].Constants.Num32BitValues = counts[i];
       params[1 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     }
-    params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[4].DescriptorTable.NumDescriptorRanges = 1;
-    params[4].DescriptorTable.pDescriptorRanges = &ranges[0];
-    params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[5].DescriptorTable.NumDescriptorRanges = 1;
-    params[5].DescriptorTable.pDescriptorRanges = &ranges[1];
-    params[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    for (int i = 0; i < 4; ++i) {
+      params[4 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+      params[4 + i].DescriptorTable.NumDescriptorRanges = 1;
+      params[4 + i].DescriptorTable.pDescriptorRanges = &ranges[i];
+      params[4 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    }
 
     D3D12_STATIC_SAMPLER_DESC samplers[2]{};
     samplers[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -874,7 +895,7 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
     samplers[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     D3D12_ROOT_SIGNATURE_DESC rsd{};
-    rsd.NumParameters = 6;
+    rsd.NumParameters = 8;
     rsd.pParameters = params;
     rsd.NumStaticSamplers = 2;
     rsd.pStaticSamplers = samplers;
@@ -1171,6 +1192,8 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
           const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, 0.0f};
           cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);
           cmd->SetGraphicsRootDescriptorTable(4, srvGpu(part.texSrvIndex));
+          cmd->SetGraphicsRootDescriptorTable(6, srvGpu(flatNormalSrv_));
+          cmd->SetGraphicsRootDescriptorTable(7, srvGpu(defaultOrmSrv_));
           cmd->IASetVertexBuffers(0, 1, &part.vbv);
           cmd->IASetIndexBuffer(&part.ibv);
           cmd->DrawIndexedInstanced(part.indexCount, 1, 0, 0, 0);
@@ -1185,13 +1208,20 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     XMFLOAT4X4 mf;
     XMStoreFloat4x4(&mf, entityMatrix(it));
     cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
-    const float col[8] = {color.x, color.y, color.z, 0.0f, it.metallic, it.roughness, 0.0f, 0.0f};
+    bool normalOk = false;
+    bool ormOk = false;
+    const UINT texSrv = ensureTexture(it.texture);
+    const UINT normalSrv = ensureTexture(it.normalTexture, flatNormalSrv_, &normalOk);
+    const UINT ormSrv = ensureTexture(it.ormTexture, defaultOrmSrv_, &ormOk);
+    const float col[8] = {color.x, color.y, color.z, 0.0f, it.metallic, it.roughness,
+                          normalOk ? 1.0f : 0.0f, ormOk ? 1.0f : 0.0f};
     cmd->SetGraphicsRoot32BitConstants(2, 8, col, 0);
     const float flags = it.grid ? 1.0f : 0.0f;
     const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, flags};
     cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);
-    const UINT texSrv = ensureTexture(it.texture);
     cmd->SetGraphicsRootDescriptorTable(4, srvGpu(texSrv));
+    cmd->SetGraphicsRootDescriptorTable(6, srvGpu(normalSrv));
+    cmd->SetGraphicsRootDescriptorTable(7, srvGpu(ormSrv));
     const MeshKind kind = it.model.empty() ? it.mesh : MeshKind::Cube;
     const MeshGPU& mesh = meshes_[static_cast<int>(kind)];
     cmd->IASetVertexBuffers(0, 1, &mesh.vbv);

@@ -198,6 +198,8 @@ void saveScene(const SceneDef& s, const std::string& path) {
     ej.set("id", Json::makeString(e.id));
     ej.set("mesh", Json::makeString(meshToString(e.mesh)));
     if (!e.texture.empty()) ej.set("texture", Json::makeString(e.texture));
+    if (!e.normalTexture.empty()) ej.set("normalTexture", Json::makeString(e.normalTexture));
+    if (!e.ormTexture.empty()) ej.set("ormTexture", Json::makeString(e.ormTexture));
     if (!e.model.empty()) ej.set("model", Json::makeString(e.model));
     Json t = Json::makeObject();
     t.set("pos", vec3Json(e.pos));
@@ -587,6 +589,16 @@ SceneDef loadScene(const std::string& path) {
     if (ej.has("texture")) {
       if (!ej.at("texture").isString()) throw std::runtime_error("scene: entity '" + e.id + "' has a non-string 'texture'");
       e.texture = ej.at("texture").string("");
+    }
+    if (ej.has("normalTexture")) {
+      if (!ej.at("normalTexture").isString())
+        throw std::runtime_error("scene: entity '" + e.id + "' has a non-string 'normalTexture'");
+      e.normalTexture = ej.at("normalTexture").string("");
+    }
+    if (ej.has("ormTexture")) {
+      if (!ej.at("ormTexture").isString())
+        throw std::runtime_error("scene: entity '" + e.id + "' has a non-string 'ormTexture'");
+      e.ormTexture = ej.at("ormTexture").string("");
     }
     if (ej.has("model")) {
       if (!ej.at("model").isString()) throw std::runtime_error("scene: entity '" + e.id + "' has a non-string 'model'");

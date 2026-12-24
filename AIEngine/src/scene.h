@@ -68,6 +68,10 @@ struct EntityDef {
   // Optional asset overrides (Sprint 1): texture on procedural meshes, or a static glTF/GLB model.
   std::string texture;
   std::string model;
+  // Optional PBR maps on procedural meshes (Sprint 8): tangent-space normal map (RGB) and
+  // ORM map (R = ambient occlusion, G = roughness, B = metallic). PNG paths.
+  std::string normalTexture;
+  std::string ormTexture;
   // transform
   Vec3 pos{0.0f, 0.0f, 0.0f};
   Vec3 scale{1.0f, 1.0f, 1.0f};
