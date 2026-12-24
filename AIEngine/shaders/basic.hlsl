@@ -394,3 +394,94 @@ float4 HudPSMain(HudPSInput input) : SV_TARGET
     float coverage = gHudTexture.Sample(gHudSampler, input.uv).a;
     return float4(input.color.rgb, input.color.a * coverage);
 }
+
+// ------------------------------------------------------------------ Post pass (Sprint 9: FXAA + lightweight bloom)
+// Separate root signature: b5 root constants, t5 sceneColor_ SRV, s5 linear-clamp sampler.
+cbuffer PostConstants : register(b5)
+{
+    float4 gPost;   // x: texel size X, y: texel size Y, z: bloom strength (0 = off), w: bloom threshold
+    float4 gPost2;  // x: FXAA enabled (0/1)
+};
+
+Texture2D gPostSource : register(t5);
+SamplerState gPostSampler : register(s5);
+
+struct PostVSOut
+{
+    float4 sv : SV_POSITION;
+    float2 uv : TEXCOORD0;
+};
+
+PostVSOut PostVSMain(uint vid : SV_VertexID)
+{
+    float2 p = float2((vid == 1) ? 3.0 : -1.0, (vid == 2) ? 3.0 : -1.0);
+    PostVSOut o;
+    o.sv = float4(p, 0.0, 1.0);
+    o.uv = float2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return o;
+}
+
+static const float3 kLuma = float3(0.299, 0.587, 0.114);
+
+// FXAA 3.11-style edge-directed blur over the tone-mapped LDR image.
+float3 postFxaa(float2 uv, float2 texel)
+{
+    float3 rgbM = gPostSource.Sample(gPostSampler, uv).rgb;
+    if (gPost2.x < 0.5) return rgbM;
+
+    float3 rgbNW = gPostSource.Sample(gPostSampler, uv + float2(-1.0, -1.0) * texel).rgb;
+    float3 rgbNE = gPostSource.Sample(gPostSampler, uv + float2(1.0, -1.0) * texel).rgb;
+    float3 rgbSW = gPostSource.Sample(gPostSampler, uv + float2(-1.0, 1.0) * texel).rgb;
+    float3 rgbSE = gPostSource.Sample(gPostSampler, uv + float2(1.0, 1.0) * texel).rgb;
+
+    float lumaM = dot(rgbM, kLuma);
+    float lumaNW = dot(rgbNW, kLuma);
+    float lumaNE = dot(rgbNE, kLuma);
+    float lumaSW = dot(rgbSW, kLuma);
+    float lumaSE = dot(rgbSE, kLuma);
+    float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
+    float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
+    if ((lumaMax - lumaMin) < max(0.0312, lumaMax * 0.125)) return rgbM;
+
+    float2 dir;
+    dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
+    dir.y = ((lumaNW + lumaSW) - (lumaNE + lumaSE));
+    float dirReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * 0.03125, 0.0078125);
+    float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+    dir = clamp(dir * rcpDirMin, float2(-8.0, -8.0), float2(8.0, 8.0)) * texel;
+
+    float3 rgbA = 0.5 * (gPostSource.Sample(gPostSampler, uv + dir * (1.0 / 3.0 - 0.5)).rgb +
+                         gPostSource.Sample(gPostSampler, uv + dir * (2.0 / 3.0 - 0.5)).rgb);
+    float3 rgbB = rgbA * 0.5 + 0.25 * (gPostSource.Sample(gPostSampler, uv - dir * 0.5).rgb +
+                                       gPostSource.Sample(gPostSampler, uv + dir * 0.5).rgb);
+    float lumaB = dot(rgbB, kLuma);
+    if (lumaB < lumaMin || lumaB > lumaMax) return rgbA;
+    return rgbB;
+}
+
+// Lightweight single-pass bloom: 8 radial directions x 2 radii, bright-pass on LDR luminance.
+float3 postBloom(float2 uv, float2 texel)
+{
+    if (gPost.z <= 0.0) return 0.0;
+    float3 acc = 0.0;
+    [unroll] for (int i = 0; i < 8; ++i)
+    {
+        float ang = i * 0.78539816;
+        float2 d = float2(cos(ang), sin(ang)) * texel;
+        float3 c1 = gPostSource.Sample(gPostSampler, uv + d * 5.0).rgb;
+        float3 c2 = gPostSource.Sample(gPostSampler, uv + d * 13.0).rgb;
+        float b1 = max(dot(c1, kLuma) - gPost.w, 0.0);
+        float b2 = max(dot(c2, kLuma) - gPost.w, 0.0);
+        acc += c1 * b1 + c2 * (b2 * 0.65);
+    }
+    return acc * (gPost.z * 0.125);
+}
+
+float4 PostPSMain(PostVSOut input) : SV_TARGET
+{
+    float2 uv = input.uv;
+    float2 texel = gPost.xy;
+    float3 col = postFxaa(uv, texel);
+    col += postBloom(uv, texel);
+    return float4(saturate(col), 1.0);
+}
