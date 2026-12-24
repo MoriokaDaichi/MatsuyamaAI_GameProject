@@ -36,6 +36,7 @@ constexpr JPH::uint kMaxContactConstraints = 2048;
 constexpr float kFloorHalfExtent = 60.0f;
 constexpr float kWallHeight = 4.0f;
 constexpr float kWallThickness = 0.5f;
+constexpr float kWakeMargin = 0.05f;  // extra reach when waking bodies that touch a removed collider
 
 class BpLayerInterface final : public JPH::BroadPhaseLayerInterface {
 public:
@@ -235,6 +236,22 @@ void PhysicsWorld::bodySetTransform(int handle, const Vec3& pos) {
   if (!impl_ || handle < 0 || handle >= static_cast<int>(impl_->bodies.size())) return;
   impl_->bodyInterface().SetPosition(impl_->bodies[static_cast<size_t>(handle)], JPH::RVec3(pos.x, pos.y, pos.z),
                                      JPH::EActivation::DontActivate);
+}
+
+void PhysicsWorld::bodySetEnabled(int handle, bool enabled) {
+  if (!impl_ || handle < 0 || handle >= static_cast<int>(impl_->bodies.size())) return;
+  const JPH::BodyID id = impl_->bodies[static_cast<size_t>(handle)];
+  JPH::BodyInterface& bi = impl_->bodyInterface();
+  if (bi.IsAdded(id) == enabled) return;
+  if (enabled) {
+    bi.AddBody(id, JPH::EActivation::DontActivate);
+  } else {
+    // Wake touching bodies first: a ball sleeping on this collider would otherwise keep floating.
+    JPH::AABox bounds = bi.GetTransformedShape(id).GetWorldSpaceBounds();
+    bounds.ExpandBy(JPH::Vec3::sReplicate(kWakeMargin));
+    bi.ActivateBodiesInAABox(bounds, JPH::BroadPhaseLayerFilter(), JPH::ObjectLayerFilter());
+    bi.RemoveBody(id);
+  }
 }
 
 int PhysicsWorld::addCharacter(const Vec3& pos, float radius) {

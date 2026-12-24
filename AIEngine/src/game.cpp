@@ -83,6 +83,7 @@ void Game::reset() {
     } else if (d.solid) {
       // Static box collider for cube-mesh entities (half extents = scale * 0.5).
       entityBody_[i] = physics_.addStaticBox(d.pos, Vec3(d.scale.x * 0.5f, d.scale.y * 0.5f, d.scale.z * 0.5f), userData);
+      syncSolidCollider(i);
     }
   }
   playerCharacter_ = physics_.addCharacter(entities[playerIndex].pos, playerRadius);
@@ -225,6 +226,7 @@ void Game::step(const InputState& inRaw, float dt) {
       if (ddx * ddx + ddz * ddz <= e.def.collectRadius * e.def.collectRadius) {
         e.active = false;
         e.collected = true;
+        syncSolidCollider(i);
         collected++;
         events.push_back(CollectEvent{e.def.id, frame, time});
         soundEvents.push_back(SoundEvent{"collect", e.pos, 1.0f});
@@ -268,6 +270,12 @@ int Game::findEntityIndex(const std::string& id) const {
     if (entities[static_cast<size_t>(i)].def.id == id) return i;
   }
   return -1;
+}
+
+void Game::syncSolidCollider(int index) {
+  const Entity& e = entities[static_cast<size_t>(index)];
+  if (index == playerIndex || !e.def.solid || e.def.dynamic) return;
+  physics_.bodySetEnabled(entityBody_[static_cast<size_t>(index)], e.active);
 }
 
 void Game::updateFlowEvents(size_t triggersBefore) {
@@ -315,7 +323,8 @@ void Game::updateFlowEvents(size_t triggersBefore) {
     if (idx < 0) continue;
     Entity& e = entities[static_cast<size_t>(idx)];
     if (ev.action == "activate" || ev.action == "spawn") {
-      if (e.active) continue;
+      // A collected pickup never comes back: picking it up twice would count twice toward the clear condition.
+      if (e.active || e.collected) continue;
       e.active = true;
       e.triggerInside = false;
       if (ev.hasPos) {
@@ -335,10 +344,12 @@ void Game::updateFlowEvents(size_t triggersBefore) {
           }
         }
       }
+      syncSolidCollider(idx);
     } else if (ev.action == "deactivate") {
       if (idx == playerIndex) continue;  // the player cannot be hidden/deactivated
       e.active = false;
       e.triggerInside = false;
+      syncSolidCollider(idx);
     }
   }
 }
@@ -522,6 +533,7 @@ bool Game::loadStateJson(const Json& j, std::string* errOut) {
       break;
     }
   }
+  for (int i = 0; i < static_cast<int>(entities.size()); ++i) syncSolidCollider(i);
   for (int i = 0; i < (int)entities.size(); ++i) {
     Entity& e = entities[i];
     if (i == playerIndex || !e.def.trigger) continue;

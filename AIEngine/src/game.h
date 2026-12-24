@@ -130,6 +130,8 @@ struct Game {
 private:
   void updateCamera(const InputState& in, float dt);
   int findEntityIndex(const std::string& id) const;
+  // Keeps the static collider of a solid entity in the physics world only while the entity is active.
+  void syncSolidCollider(int index);
   // Evaluates declarative scene.flowEvents after triggers/collectibles/clear state for this step.
   void updateFlowEvents(size_t triggersBefore);
 };

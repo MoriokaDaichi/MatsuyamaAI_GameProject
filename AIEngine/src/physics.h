@@ -52,6 +52,8 @@ public:
   void bodySetPosition(int handle, const Vec3& pos, const Vec3& velocity);
   // Teleports a body without changing its velocity (static solid colliders moved by flow "spawn ... at").
   void bodySetTransform(int handle, const Vec3& pos);
+  // Adds / removes a body from the simulation without destroying it (colliders of inactive solid entities).
+  void bodySetEnabled(int handle, bool enabled);
 
   // Kinematic character controller (sphere shape). Collides with static geometry only.
   int addCharacter(const Vec3& pos, float radius);

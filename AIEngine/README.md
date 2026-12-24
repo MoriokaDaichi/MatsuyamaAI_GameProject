@@ -160,7 +160,8 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
   - エンティティに `"active": false` を付けると初期状態で非表示（`spawn` / `activate` で出現）。コレクティブルを遅延出現させる例：`orb_09` に `"active": false`、`flow.events` に `{ "when": "time:1.0", "action": "spawn", "target": "orb_09", "at": [0, 1, 0] }`。
 - **決定論とセーブ**: フローイベントは `Game::step` 内で物理・収集・トリガー・クリア判定の後に評価され、一度きりの条件は `flowFired_` に記録されます。`saveStateJson()` は `flowFired`・`activeOverrides`（初期状態と異なる active）・`movedEntities`（`spawn ... at` で移動した非動的エンティティ）も保存し、`loadStateJson()` で復元します。フローで出現させたオブジェクトを含む状態からの再開も、未中断実行と同じ結果になることを確認済み（`time:1.0` で `orb_09` を中央にスポーン → frame 150 でセーブ → 再開して frame 669 / clearedFrame 624 / 最終位置が一致）。
 - **検証**: `validate` は存在しない `target`・存在しない/トリガーでない `trigger:` 参照・プレイヤーの `deactivate` を error、初期アクティブな対象への `spawn` を warning にします。
-- **制限**: `deactivate` は描画・収集・トリガーを止めますが、動く球の Jolt ボディは残ります（物理ごと消す用途は未対応）。`bobAmp` 付きコレクティブルは y が定義位置基準で上下します（`spawn ... at` の x/z は有効）。フローからのシーン遷移（`nextScene`）は未実装で、次スライス候補。
+- **当たり判定と再出現**: 非アクティブな `solid` エンティティは当たり判定も無くなり、`activate` / `spawn` で戻ります（後から現れる壁・消える扉に使えます）。取得済みのコレクティブルは `activate` / `spawn` しても再出現しません（取得数の二重加算を防ぐため）。
+- **制限**: `deactivate` は描画・収集・トリガーを止めますが、動く球の Jolt ボディは残ります（動く球を物理ごと消す用途は未対応）。`bobAmp` 付きコレクティブルは y が定義位置基準で上下します（`spawn ... at` の x/z は有効）。フローからのシーン遷移（`nextScene`）は未実装で、次スライス候補。
 
 ### エディタ GUI（`AIEngineStudio.exe`）
 
