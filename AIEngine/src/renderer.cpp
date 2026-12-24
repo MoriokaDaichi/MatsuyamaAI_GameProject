@@ -240,6 +240,12 @@ void Renderer::render(const CameraState& cam, const RenderCfg& rc, const std::ve
     rd.PlacedFootprint.Footprint.RowPitch = (UINT)rowPitch_;
     cmd_->CopyTextureRegion(&rd, 0, 0, 0, &src, nullptr);
   }
+  {
+    // SceneGpu::record leaves the color target in PIXEL_SHADER_RESOURCE and tracks that state across frames.
+    D3D12_RESOURCE_BARRIER back = makeTransition(color, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                                 D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    cmd_->ResourceBarrier(1, &back);
+  }
 
   check(cmd_->Close(), "command list Close");
   ID3D12CommandList* lists[] = {cmd_.Get()};
