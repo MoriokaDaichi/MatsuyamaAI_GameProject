@@ -474,6 +474,8 @@ struct StudioState {
   bool showHud = true;                   // HUD preview over the viewport (same 2D pass as the runtime)
   bool showDebugOverlay = false;         // FPS / player pos / sim counters overlay (same 2D pass as runtime F3)
   double fpsSmooth = 60.0;
+  FrameStats lastGpuStats;               // Sprint 21b: GPU timestamps of the last completed frame
+  bool hasLastGpuStats = false;
   Localization loc;                      // active locale table (locales/<lang>.json)
   AudioEngine audio;                     // XAudio2 playback for Studio play mode (silent if no device)
   bool audioReady = false;
@@ -605,6 +607,13 @@ static void appendStudioDebugLines(std::vector<std::string>& lines, const Studio
   std::snprintf(buf, sizeof(buf), "DEBUG Studio  FPS %5.1f  frame %d  t=%.2fs  playMode %d", st.fpsSmooth, st.game.frame,
                 static_cast<double>(st.game.time), st.playMode);
   lines.push_back(buf);
+  {
+    const double frameMs = st.fpsSmooth > 0.01 ? 1000.0 / st.fpsSmooth : 0.0;
+    const double gpuMs = (st.hasLastGpuStats && st.lastGpuStats.gpu.valid) ? static_cast<double>(st.lastGpuStats.gpu.totalMs) : 0.0;
+    std::snprintf(buf, sizeof(buf), "frame %.2fms  gpu %.2fms  draws %u  tris %u", frameMs, gpuMs,
+                  st.lastGpuStats.drawCalls, st.lastGpuStats.triangles);
+    lines.push_back(buf);
+  }
   std::snprintf(buf, sizeof(buf), "player pos (%.2f, %.2f, %.2f)", static_cast<double>(p.x), static_cast<double>(p.y),
                 static_cast<double>(p.z));
   lines.push_back(buf);
@@ -2919,6 +2928,13 @@ int main(int argc, char** argv) {
     // Make sure the previous frame has finished on the GPU before building the UI: UI code may upload
     // texture previews or release cached textures synchronously.
     dx.waitIdle();
+    if (st.uiFrame > 0) {
+      FrameStats fs;
+      if (sceneGpu.readSlotStats(sceneGpu.lastRecordedSlot(), fs)) {
+        st.lastGpuStats = fs;
+        st.hasLastGpuStats = true;
+      }
+    }
     for (const std::string& assetMsg : sceneGpu.takeAssetMessages()) studioLog(LogLevel::Warning, assetMsg);
     // Shader hot reload: editing shaders/basic.hlsl and saving rebuilds the SceneGpu pipelines in place.
     if ((st.uiFrame % 20) == 0) {

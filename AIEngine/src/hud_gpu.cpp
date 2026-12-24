@@ -536,7 +536,9 @@ void HudGpu::uploadAtlas(const uint8_t* rgba, int size) {
 }
 
 void HudGpu::draw(ID3D12GraphicsCommandList* cmd, int width, int height, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
-                  const HudFrameInput& hud, FontAtlas& atlas) {
+                  const HudFrameInput& hud, FontAtlas& atlas, UINT* outDrawCalls, UINT* outTriangles) {
+  if (outDrawCalls) *outDrawCalls = 0;
+  if (outTriangles) *outTriangles = 0;
   if (!initialized_) return;
   std::vector<HudVertex> verts;
   verts.reserve(512);
@@ -571,4 +573,6 @@ void HudGpu::draw(ID3D12GraphicsCommandList* cmd, int width, int height, D3D12_C
   cmd->IASetVertexBuffers(0, 1, &vbv);
   cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   cmd->DrawInstanced(static_cast<UINT>(verts.size()), 1, 0, 0);
+  if (outDrawCalls) *outDrawCalls = 1;
+  if (outTriangles) *outTriangles = static_cast<UINT>(verts.size() / 3);
 }

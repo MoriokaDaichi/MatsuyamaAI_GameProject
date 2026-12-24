@@ -8,6 +8,8 @@
 ## Build & test
 - Build:  tools\build.bat        -> build\bin\AIEngine.exe + build\bin\AIEngineStudio.exe (shaders/, scenes/, assets/, locales/ copied next to exes)
 - Test:   tools\playtest.bat     (expects: greedy PASS, deterministic stateHash, idle FAIL)
+- Bench scenes: powershell -File tools\make_bench_scenes.ps1 -> scenes\bench_1k.json (1000 entities) + scenes\bench_5k.json (5000 entities), fixed seed, ~half outside camera view
+- Bench:  build\bin\AIEngine.exe bench --scene <file> --frames 600 --warmup 120 --width 1920 --height 1080 --report reports\bench.json (vsync off + ALLOW_TEARING when supported; bench_1k/bench_5k use --bot idle; collector uses greedy)
 - Studio: tools\studio.bat       (cd to AIEngine/, start build\bin\AIEngineStudio.exe with no args)
 - Toolchain: Visual Studio (any edition/version with MSVC + CMake + Ninja) + Windows SDK. tools\build.bat auto-detects vcvars64.bat via vswhere (falls back to PATH tools from a Developer Command Prompt). No machine-specific absolute paths in scripts or docs.
 - Third-party (vendored, MIT): Dear ImGui in third_party/imgui (docking branch commit 59cd7ca, "1.93.2 WIP"; only files needed for Win32+DX12), cgltf in third_party/cgltf (glTF/GLB), Jolt Physics 5.7.0 in third_party/JoltPhysics (Jolt/ + Build/). Do NOT add other dependencies without agreement.
@@ -16,7 +18,7 @@
 
 ## Runtime CLI (AIEngine.exe)
 General:  AIEngine.exe [command] [options]
-  command: play (default) | watch | sim | validate | image-diff | mcp | --help
+  command: play (default) | watch | sim | validate | image-diff | mcp | bench | --help
   --scene <file>        scene JSON. Default: scenes\collector.json resolved next to exe, then cwd.
   --bot <name>          greedy | idle | wander (default: greedy). Not used by play.
   --frames <n>          frame limit (default 3600 = 60s at 60Hz). Runs also stop 45 frames after clear.
@@ -41,7 +43,17 @@ sim:    headless, no window/GPU, deterministic; same options as watch except --s
 validate [--scene <file>] [--strict] [--report <file>]  scene validation (errors/warnings; --strict fails on warnings).
 image-diff <a.png> <b.png> [--threshold <mean=2.5>] [--report <file>] [--diff <out.png>]  pixel diff.
 mcp:    newline-delimited JSON-RPC 2.0 MCP server on stdin/stdout (validate_scene/run_playtest/capture_screenshot/image_diff/read_scene).
-Exit codes: 0 = success/passed, 1 = playtest failed / runtime error / GPU debug error, 2 = CLI usage error.
+bench:  fixed-frame benchmark: vsync off (ALLOW_TEARING when supported; play/watch Present unchanged), 2-buffer fence wait kept,
+        no frame pacing; runs through clear to --frames. Options: --scene, --bot (greedy/idle/wander; bench_1k/bench_5k use idle),
+        --frames (default 600), --warmup (default 120, excluded), --width/--height (render resolution, default 1280x720; window stays
+        1280x720), --report, --gpu-debug, --warp. Exit 0 = measured normally, 1 = GPU debug error or exception (clear result ignored).
+        Timings: frameMs (whole frame), cpuWorkMs (sim + command recording), gpuWaitMs (fence wait), presentMs, gpuMs (shadow/opaque/
+        transparent/particle/post/hud + total via D3D12_QUERY_TYPE_TIMESTAMP read from completed frames only).
+        Report JSON: scene, sceneName, mode, bot, gpu, warp, debugLayer, buildConfig (Release/Debug), renderWidth/Height,
+        windowWidth/Height, vsync, tearingSupported, tearingUsed, warmupFrames, frames, frameMs/cpuWorkMs/gpuWaitMs/presentMs
+        {mean,p50,p95,p99,max}, gpuMs {validFrames,total,shadow,opaque,transparent,particle,post,hud}, drawCalls {mean,max},
+        triangles {mean,max}, gpuErrors.
+Exit codes: 0 = success/passed/measured, 1 = playtest failed / runtime error / GPU debug error, 2 = CLI usage error.
   GPU errors print `[gpu-error] GPUエラーが N 件検出されたため終了します…`; playtest failures print `[playtest] 不合格により終了します…` (short watch runs exit 1 with the playtest message).
 GPU selection: shared gpu_device helper uses IDXGIFactory6::EnumAdapterByGpuPreference(HIGH_PERFORMANCE) with legacy fallback;
   startup prints `[gpu] <adapter name>  debugLayer=on|off` (Studio logs `GPU: <adapter name>`).
@@ -66,6 +78,7 @@ Layout (fixed panels, dark theme, DPI scaled via UI(v)=v*dpiScale):
     リプレイ: input record/stop/load/save, replay playback + timeline scrubbing, HUD preview / collider overlay / debug overlay toggles
     設定: volumes, language, key bindings, slot-1 save/load (settings.json)
     レビュー: git status / diff --stat / recent commits (read-only)
+    (debug overlay checkbox in Replay tab adds FPS/frame/pos/vel/orbs/camera/audio + frameMs/gpuMs/draws/tris lines)
     コンソール: ring buffer (600 lines) with [INFO]/[ OK ]/[WARN]/[ERR ] colors, clear button, auto-scroll
     AIメモ: multiline note + optional attach to selected entity -> appends to ai_notes.json at project root {"notes":[{id,created,scene,entity,text}]} ; list shows saved notes newest first
   bottom: status bar (mode, frame/time, collected/total, [クリア], selected id, app/version)

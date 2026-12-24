@@ -9,6 +9,7 @@
 #include <thread>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -59,9 +60,13 @@ struct Options {
   bool overlay = false;          // start with the F3 debug overlay visible
   std::string gif;               // record an animated GIF to this file
   int gifFps = 20;               // GIF capture rate (1..60)
-  // GPU options (play & watch)
+  // GPU options (play, watch, bench)
   bool gpuDebug = false;         // enable the D3D12 debug layer and fail on ERROR/CORRUPTION messages
   bool warp = false;             // use the WARP software adapter
+  // bench options (Sprint 21b)
+  int warmup = 120;              // warmup frames excluded from bench stats
+  int width = 0;                 // bench render width (0 = default 1280, or --height must be set too)
+  int height = 0;                // bench render height (0 = default 720)
 };
 
 static const char* usageText() {
@@ -117,6 +122,17 @@ static const char* usageText() {
       "      Runs a Model Context Protocol server over stdin/stdout (JSON-RPC 2.0, newline-delimited).\n"
       "      Tools: validate_scene, run_playtest, capture_screenshot, image_diff, read_scene.\n"
       "\n"
+      "  AIEngine.exe bench [options]\n"
+      "      Fixed-frame performance benchmark (vsync off, ALLOW_TEARING when supported, no frame pacing).\n"
+      "      --scene <file>   scene JSON (default: scenes/collector.json)\n"
+      "      --bot <name>     greedy | idle | wander (default: greedy; use idle for static-camera bench scenes)\n"
+      "      --frames <n>     measured frames (default: 600)\n"
+      "      --warmup <n>     warmup frames excluded from stats (default: 120)\n"
+      "      --width <w> --height <h>  render resolution (default: 1280x720; window stays 1280x720)\n"
+      "      --report <file>  write JSON bench report\n"
+      "      --gpu-debug / --warp  same as play/watch\n"
+      "      Exit code: 0 = measured normally, 1 = GPU debug error or exception (clear result does not affect it).\n"
+      "\n"
       "  AIEngine.exe --help\n"
       "\n"
       "COMMON OPTIONS\n"
@@ -159,8 +175,8 @@ static Options parseArgs(int argc, char** argv, std::string& err, bool& hasErr) 
   }
   if (o.cmd == "autoplay") o.cmd = "watch";
   if (o.cmd != "play" && o.cmd != "watch" && o.cmd != "sim" && o.cmd != "validate" && o.cmd != "image-diff" &&
-      o.cmd != "mcp") {
-    err = "unknown command '" + o.cmd + "' (expected play, watch, sim, validate, image-diff or mcp)";
+      o.cmd != "mcp" && o.cmd != "bench") {
+    err = "unknown command '" + o.cmd + "' (expected play, watch, sim, validate, image-diff, mcp or bench)";
     hasErr = true;
     return o;
   }
@@ -229,6 +245,18 @@ static Options parseArgs(int argc, char** argv, std::string& err, bool& hasErr) 
         o.gpuDebug = true;
       } else if (a == "--warp") {
         o.warp = true;
+      } else if (a == "--warmup") {
+        if (o.cmd != "bench") throw std::runtime_error("--warmup is only valid for bench");
+        if (!parseIntArg(need("--warmup"), o.warmup) || o.warmup < 0)
+          throw std::runtime_error("--warmup must be a non-negative integer");
+      } else if (a == "--width") {
+        if (o.cmd != "bench") throw std::runtime_error("--width is only valid for bench");
+        if (!parseIntArg(need("--width"), o.width) || o.width < 16 || o.width > 7680)
+          throw std::runtime_error("--width must be an integer in 16..7680");
+      } else if (a == "--height") {
+        if (o.cmd != "bench") throw std::runtime_error("--height is only valid for bench");
+        if (!parseIntArg(need("--height"), o.height) || o.height < 16 || o.height > 4320)
+          throw std::runtime_error("--height must be an integer in 16..4320");
       } else if (!a.empty() && a[0] != '-' && o.cmd == "image-diff" && o.positional.size() < 2) {
         o.positional.push_back(a);
       } else {
@@ -244,9 +272,18 @@ static Options parseArgs(int argc, char** argv, std::string& err, bool& hasErr) 
     err = "--shots requires rendering; run 'watch' mode for screenshots";
     hasErr = true;
   }
-  if ((o.gpuDebug || o.warp) && o.cmd != "play" && o.cmd != "watch") {
-    err = "--gpu-debug and --warp require a GPU command (play or watch)";
+  if ((o.gpuDebug || o.warp) && o.cmd != "play" && o.cmd != "watch" && o.cmd != "bench") {
+    err = "--gpu-debug and --warp require a GPU command (play, watch or bench)";
     hasErr = true;
+  }
+  if (o.cmd == "bench") {
+    if ((o.width == 0) != (o.height == 0)) {
+      err = "--width and --height must be specified together";
+      hasErr = true;
+    } else if (o.width == 0) {
+      o.width = 1280;
+      o.height = 720;
+    }
   }
   return o;
 }
@@ -369,6 +406,15 @@ static void buildDebugLines(std::vector<std::string>& lines, const Game& game, d
                 static_cast<double>(game.camera.fovDeg));
   lines.push_back(buf);
   lines.push_back(extra);
+}
+
+static std::string gpuStatsLine(const Renderer& rend) {
+  const FrameStats& st = rend.lastCompletedStats();
+  char buf[160];
+  const double cpuMs = rend.lastCpuRecordMs() + rend.lastGpuWaitMs() + rend.lastPresentMs();
+  std::snprintf(buf, sizeof(buf), "cpu %.2fms  gpu %.2fms  draws %u  tris %u", cpuMs,
+                st.gpu.valid ? static_cast<double>(st.gpu.totalMs) : 0.0, st.drawCalls, st.triangles);
+  return std::string(buf);
 }
 
 static int runPlay(const Options& opt, const SceneDef& def) {
@@ -614,7 +660,8 @@ static int runPlay(const Options& opt, const SceneDef& def) {
     SetCursor(LoadCursorW(nullptr, hud.hoveredWidget >= 0 ? IDC_HAND : IDC_ARROW));
     if (overlayOn) {
       const std::string extra = "mode play  audio voices " + std::to_string(audio.activeVoiceCount()) +
-                                (steamOn ? "  steam on" : "  steam off") + (gifRec.active() ? "  gif REC" : "");
+                                (steamOn ? "  steam on" : "  steam off") + (gifRec.active() ? "  gif REC" : "") + "  " +
+                                gpuStatsLine(rend);
       buildDebugLines(debugLines, game, fpsSmooth, paused, title, extra);
       hud.debugLines = &debugLines;
     }
@@ -792,7 +839,7 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
     if (overlayOn) {
       const std::string extra = "mode watch  bot " + bot.name() + "  audio voices " +
                                 std::to_string(audio.activeVoiceCount()) + (steamOn ? "  steam on" : "  steam off") +
-                                (gifRec.active() ? "  gif REC" : "");
+                                (gifRec.active() ? "  gif REC" : "") + "  " + gpuStatsLine(rend);
       buildDebugLines(debugLines, game, fpsSmooth, false, false, extra);
       hud.debugLines = &debugLines;
     }
@@ -895,6 +942,261 @@ static int runSim(const Options& opt, const SceneDef& def, const std::string& sc
   }
   finishPlaytest(opt, game, pt, scenePath, {});
   return pt.passed(game) ? 0 : 1;
+}
+
+// -------------------------------------------------------------------- bench (Sprint 21b)
+
+namespace {
+
+using BenchClock = std::chrono::steady_clock;
+
+double benchMs(BenchClock::time_point a, BenchClock::time_point b) {
+  return std::chrono::duration<double, std::milli>(b - a).count();
+}
+
+struct TimingSummary {
+  double mean = 0.0;
+  double p50 = 0.0;
+  double p95 = 0.0;
+  double p99 = 0.0;
+  double max = 0.0;
+};
+
+TimingSummary summarizeTimings(std::vector<double> values) {
+  TimingSummary s;
+  if (values.empty()) return s;
+  std::sort(values.begin(), values.end());
+  double sum = 0.0;
+  for (const double v : values) sum += v;
+  s.mean = sum / static_cast<double>(values.size());
+  auto pct = [&](double p) -> double {
+    const double idx = p * static_cast<double>(values.size() - 1);
+    const size_t lo = static_cast<size_t>(std::floor(idx));
+    const size_t hi = static_cast<size_t>(std::ceil(idx));
+    if (hi >= values.size()) return values.back();
+    const double frac = idx - static_cast<double>(lo);
+    return values[lo] + (values[hi] - values[lo]) * frac;
+  };
+  s.p50 = pct(0.50);
+  s.p95 = pct(0.95);
+  s.p99 = pct(0.99);
+  s.max = values.back();
+  return s;
+}
+
+Json timingSummaryJson(const TimingSummary& s) {
+  Json j = Json::makeObject();
+  j.set("mean", Json::makeNumber(s.mean));
+  j.set("p50", Json::makeNumber(s.p50));
+  j.set("p95", Json::makeNumber(s.p95));
+  j.set("p99", Json::makeNumber(s.p99));
+  j.set("max", Json::makeNumber(s.max));
+  return j;
+}
+
+Json countSummaryJson(const std::vector<unsigned int>& values) {
+  double sum = 0.0;
+  unsigned int maxV = 0;
+  for (const unsigned int v : values) {
+    sum += static_cast<double>(v);
+    if (v > maxV) maxV = v;
+  }
+  Json j = Json::makeObject();
+  j.set("mean", Json::makeNumber(values.empty() ? 0.0 : sum / static_cast<double>(values.size())));
+  j.set("max", Json::makeNumber(maxV));
+  return j;
+}
+
+std::string buildConfigName() {
+#ifdef NDEBUG
+  return "Release";
+#else
+  return "Debug";
+#endif
+}
+
+}  // namespace
+
+static int runBench(const Options& opt, const SceneDef& def, const std::string& scenePath) {
+  const int frames = opt.frames > 0 ? opt.frames : 600;
+  const int warmup = opt.warmup;
+  const int renderW = opt.width > 0 ? opt.width : 1280;
+  const int renderH = opt.height > 0 ? opt.height : 720;
+
+  std::string err;
+  Window win;
+  if (!win.create(L"AIEngine - bench", 1280, 720, err)) throw std::runtime_error("window: " + err);
+  const int windowW = win.width();
+  const int windowH = win.height();
+
+  Renderer rend;
+  GpuDeviceOptions gpuOpts;
+  gpuOpts.debugLayer = opt.gpuDebug;
+  gpuOpts.warp = opt.warp;
+  rend.init(win.hwnd(), renderW, renderH, resolveAsset("shaders/basic.hlsl"), gpuOpts, true);
+  rend.setVsyncEnabled(false);
+  const std::string gpuName = rend.adapterName();
+  const bool debugActive = rend.debugLayerActive();
+  const bool tearingSupported = rend.tearingSupported();
+  const bool tearingUsed = rend.tearingEnabled();
+  std::cout << "[gpu] " << gpuName << (opt.warp ? " (WARP)" : "") << "  debugLayer=" << (debugActive ? "on" : "off")
+            << "\n";
+  rend.pollGpuErrors();
+
+  Game game;
+  game.load(def);
+  Bot bot;
+  bot.init(opt.bot, game.scene.seed);
+  const Settings settings = loadSettings("settings.json");
+  Localization loc;
+  loc.load(settings.language, "");
+
+  std::cout << "[bench] scene=\"" << def.name << "\" bot=" << bot.name() << " frames=" << frames
+            << " warmup=" << warmup << " render=" << renderW << "x" << renderH << " window=" << windowW << "x"
+            << windowH << " vsync=off tearing=" << (tearingUsed ? "on" : "off") << "\n";
+
+  std::vector<DrawItem> items;
+  items.reserve(def.entities.size() + 64);
+  std::vector<double> frameMs;
+  std::vector<double> cpuWorkMs;
+  std::vector<double> gpuWaitMs;
+  std::vector<double> presentMs;
+  std::vector<double> gpuTotalMs;
+  std::vector<double> shadowMs;
+  std::vector<double> opaqueMs;
+  std::vector<double> transparentMs;
+  std::vector<double> particleMs;
+  std::vector<double> postMs;
+  std::vector<double> hudMs;
+  std::vector<unsigned int> drawCalls;
+  std::vector<unsigned int> triangles;
+  std::map<unsigned long long, FrameStats> statsByIndex;
+
+  bool aborted = false;
+  const int total = warmup + frames;
+  int measuredCount = 0;
+  for (int f = 0; f < total; ++f) {
+    if (!win.pump()) {
+      aborted = true;
+      break;
+    }
+    const BenchClock::time_point frameStart = BenchClock::now();
+    const InputState in = bot.decide(game);
+    game.step(in, kFixedDt);
+    game.buildDrawList(items);
+    const BenchClock::time_point simEnd = BenchClock::now();
+    const double simMs = benchMs(frameStart, simEnd);
+
+    HudFrameInput hud;
+    hud.cfg = &game.scene.hud;
+    hud.ctx = game.hudContext();
+    hud.loc = &loc;
+    rend.render(game.camera, game.scene.render, items, nullptr, &hud, nullptr, 320, 180);
+    rend.pollGpuErrors();
+    const BenchClock::time_point frameEnd = BenchClock::now();
+    if (rend.hasCompletedStats()) statsByIndex[rend.lastCompletedFrameIndex()] = rend.lastCompletedStats();
+
+    if (f >= warmup) {
+      ++measuredCount;
+      frameMs.push_back(benchMs(frameStart, frameEnd));
+      cpuWorkMs.push_back(simMs + rend.lastCpuRecordMs());
+      gpuWaitMs.push_back(rend.lastGpuWaitMs());
+      presentMs.push_back(rend.lastPresentMs());
+    }
+  }
+
+  rend.waitIdle();
+  for (const CompletedFrameStats& cs : rend.takePendingStats()) statsByIndex[cs.frameIndex] = cs.stats;
+  for (int f = warmup; f < warmup + measuredCount; ++f) {
+    const auto it = statsByIndex.find(static_cast<unsigned long long>(f));
+    if (it == statsByIndex.end() || !it->second.gpu.valid) continue;
+    const FrameStats& st = it->second;
+    gpuTotalMs.push_back(st.gpu.totalMs);
+    shadowMs.push_back(st.gpu.shadowMs);
+    opaqueMs.push_back(st.gpu.opaqueMs);
+    transparentMs.push_back(st.gpu.transparentMs);
+    particleMs.push_back(st.gpu.particleMs);
+    postMs.push_back(st.gpu.postMs);
+    hudMs.push_back(st.gpu.hudMs);
+    drawCalls.push_back(st.drawCalls);
+    triangles.push_back(st.triangles);
+  }
+
+  rend.pollGpuErrors();
+  rend.shutdown();
+  win.destroy();
+  const std::size_t gpuErrors = rend.gpuErrorCount();
+
+  if (aborted) {
+    std::cerr << "[bench] aborted (window closed) at frame " << measuredCount << "\n";
+    return 1;
+  }
+
+  const TimingSummary frameSummary = summarizeTimings(frameMs);
+  const TimingSummary cpuSummary = summarizeTimings(cpuWorkMs);
+  const TimingSummary waitSummary = summarizeTimings(gpuWaitMs);
+  const TimingSummary presentSummary = summarizeTimings(presentMs);
+  const TimingSummary gpuSummary = summarizeTimings(gpuTotalMs);
+
+  Json rep = Json::makeObject();
+  rep.set("scene", Json::makeString(scenePath));
+  rep.set("sceneName", Json::makeString(def.name));
+  rep.set("mode", Json::makeString("bench"));
+  rep.set("bot", Json::makeString(bot.name()));
+  rep.set("gpu", Json::makeString(gpuName));
+  rep.set("warp", Json::makeBool(opt.warp));
+  rep.set("debugLayer", Json::makeBool(debugActive));
+  rep.set("buildConfig", Json::makeString(buildConfigName()));
+  rep.set("renderWidth", Json::makeNumber(renderW));
+  rep.set("renderHeight", Json::makeNumber(renderH));
+  rep.set("windowWidth", Json::makeNumber(windowW));
+  rep.set("windowHeight", Json::makeNumber(windowH));
+  rep.set("vsync", Json::makeBool(false));
+  rep.set("tearingSupported", Json::makeBool(tearingSupported));
+  rep.set("tearingUsed", Json::makeBool(tearingUsed));
+  rep.set("warmupFrames", Json::makeNumber(warmup));
+  rep.set("frames", Json::makeNumber(measuredCount));
+  rep.set("frameMs", timingSummaryJson(frameSummary));
+  rep.set("cpuWorkMs", timingSummaryJson(cpuSummary));
+  rep.set("gpuWaitMs", timingSummaryJson(waitSummary));
+  rep.set("presentMs", timingSummaryJson(presentSummary));
+  Json gpuObj = Json::makeObject();
+  gpuObj.set("validFrames", Json::makeNumber(static_cast<double>(gpuTotalMs.size())));
+  gpuObj.set("total", timingSummaryJson(gpuSummary));
+  gpuObj.set("shadow", timingSummaryJson(summarizeTimings(shadowMs)));
+  gpuObj.set("opaque", timingSummaryJson(summarizeTimings(opaqueMs)));
+  gpuObj.set("transparent", timingSummaryJson(summarizeTimings(transparentMs)));
+  gpuObj.set("particle", timingSummaryJson(summarizeTimings(particleMs)));
+  gpuObj.set("post", timingSummaryJson(summarizeTimings(postMs)));
+  gpuObj.set("hud", timingSummaryJson(summarizeTimings(hudMs)));
+  rep.set("gpuMs", gpuObj);
+  rep.set("drawCalls", countSummaryJson(drawCalls));
+  rep.set("triangles", countSummaryJson(triangles));
+  rep.set("gpuErrors", Json::makeNumber(static_cast<double>(gpuErrors)));
+
+  if (!opt.report.empty()) {
+    ensureParentDir(opt.report);
+    std::ofstream f(fs::path(opt.report), std::ios::binary | std::ios::trunc);
+    if (!f) throw std::runtime_error("cannot write bench report: " + opt.report);
+    f << rep.dump(2) << "\n";
+  }
+
+  char line[512];
+  std::snprintf(line, sizeof(line),
+                "[bench] %s frames=%d warmup=%d render=%dx%d  frameMs p50=%.3f p95=%.3f max=%.3f  "
+                "cpuWork p50=%.3f  gpuWait p50=%.3f  present p50=%.3f  gpuMs p50=%.3f p95=%.3f  draws=%.0f tris=%.0f  gpuErrors=%zu",
+                def.name.c_str(), measuredCount, warmup, renderW, renderH, frameSummary.p50, frameSummary.p95,
+                frameSummary.max, cpuSummary.p50, waitSummary.p50, presentSummary.p50, gpuSummary.p50, gpuSummary.p95,
+                rep.at("drawCalls").at("mean").number(0.0), rep.at("triangles").at("mean").number(0.0), gpuErrors);
+  std::cout << line << "\n";
+  if (!opt.report.empty()) std::cout << "[report] " << opt.report << "\n";
+
+  if (gpuErrors > 0) {
+    std::cerr << "[gpu-error] GPUエラーが " << gpuErrors
+              << " 件検出されたため終了します（終了コード1: GPUエラーによる終了）\n";
+    return 1;
+  }
+  return 0;
 }
 
 // ----------------------------------------------------------- validate / diff
@@ -1026,6 +1328,8 @@ int main(int argc, char** argv) {
         rc = runPlay(opt, def);
       } else if (opt.cmd == "sim") {
         rc = runSim(opt, def, scenePath);
+      } else if (opt.cmd == "bench") {
+        rc = runBench(opt, def, scenePath);
       } else {
         rc = runWatch(opt, def, scenePath);
       }
