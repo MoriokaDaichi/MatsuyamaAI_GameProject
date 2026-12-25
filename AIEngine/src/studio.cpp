@@ -2940,9 +2940,9 @@ int main(int argc, char** argv) {
     dx.waitIdle();
     if (dx.lastSignaled > 0) sceneGpu.collectGarbage(dx.lastSignaled);
     if (st.scenePath != preloadedScenePath) {
+      preloadedScenePath = st.scenePath;  // report a failed preload once; do not retry until the scene changes
       try {
         sceneGpu.preloadScene(st.game.scene);
-        preloadedScenePath = st.scenePath;
       } catch (const std::exception& e) {
         logf(LogLevel::Error, "シーンアセットの先読みに失敗しました: %s", e.what());
       }
