@@ -142,7 +142,7 @@ private:
     float boundRadius = 0.0f;
   };
 
-  // Sprint 24: per-instance data for instanced draws (structured buffer t6, 128-byte stride;
+  // Sprint 24: per-instance data for instanced draws (structured buffer t6, 112-byte stride;
   // Sprint 26 adds extra.x = emissiveIntensity).
   struct InstanceData {
     DirectX::XMFLOAT4X4 model;

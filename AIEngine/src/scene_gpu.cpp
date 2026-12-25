@@ -1705,7 +1705,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     shadowState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
   }
 
-  // ----- Frame constant buffer ring (root CBV, 4 x 768 bytes)
+  // ----- Frame constant buffer ring (root CBV, 4 x 1024 bytes)
   {
     const UINT64 cbBytes = static_cast<UINT64>(kFrameSlots) * kFrameCbFloats * sizeof(float);
     D3D12_RESOURCE_DESC cbd = bufferDesc(cbBytes);
@@ -1740,7 +1740,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     instanceMapped_ = static_cast<uint8_t*>(ptr);
   }
 
-  // ----- GPU timestamp query ring (Sprint 21b): 12 timestamps x 4 slots, 256-byte aligned readback slots.
+  // ----- GPU timestamp query ring (Sprint 21b): 18 timestamps x 4 slots, 256-byte aligned readback slots.
   timingEnabled_ = false;
   timestampFreq_ = 0;
   lastSlot_ = 0;
@@ -1783,9 +1783,9 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
 
   // ----- Root signature (v5, Sprint 25 adds a configurable anisotropy sampler table):
   //   param0: root CBV b0 (Frame constants)
-  //   param1..3: root constants b1 (16) / b2 (12: color + material + opacity) / b3 (4: emissive + flags)
+  //   param1..3: root constants b1 (16) / b2 (12: color + material + opacity/emissiveIntensity) / b3 (4: emissive + flags)
   //   param4..7: descriptor tables t0 (base texture), t1 (shadow map), t3 (normal map), t4 (ORM map)
-  //   param8: root SRV t6 (instance data structured buffer; 96-byte stride)
+  //   param8: root SRV t6 (instance data structured buffer; 112-byte stride)
   //   param9: root constants b6 (4 dwords: instance start index, instance mode 0/1, padding)
   //   param10: descriptor table sampler s0 (selected from samplerHeap_ by render.anisotropy)
   //   static sampler s1 (shadow comparison, border white)
