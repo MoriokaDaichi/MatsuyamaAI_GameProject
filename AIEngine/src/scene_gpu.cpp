@@ -37,12 +37,23 @@ constexpr UINT kPostSrvLdr = 1 + kPostBloomCount;
 constexpr UINT kRtvScene = 1;        // rtvHeap_ layout: offscreen_, scene target, ldrTarget_, bloom mips
 constexpr UINT kRtvLdr = 2;
 constexpr UINT kRtvBloom0 = 3;
-constexpr UINT kDsvCount = 2;
-constexpr float kShadowExtent = 26.0f;
-constexpr float kShadowDepthRange = 140.0f;
-constexpr float kShadowBias = 0.0012f;
+// Sprint 28: cascaded shadow map constants. Practical split scheme (lambda), up to 4 cascades, fixed
+// light view so texel snapping only depends on fixed light-space axes.
+constexpr UINT kMaxShadowCascades = 4;
+constexpr UINT kDsvCount = 1 + kMaxShadowCascades;  // slot 0 = main depth, slots 1..4 = per-cascade shadow slices
+constexpr float kShadowSplitLambda = 0.65f;
+constexpr float kShadowBlendFraction = 0.15f;
+constexpr float kShadowFarDistance = 250.0f;
+constexpr float kShadowCastNear = 0.1f;
+constexpr float kShadowLightEyeDistance = 300.0f;
+constexpr float kShadowCasterDepthMargin = 150.0f;  // include casters toward the sun outside the camera slice
+constexpr float kShadowFarMargin = 10.0f;
+constexpr float kShadowWorldBias = 0.16f;  // world-space depth bias (comparable to Sprint 27: 0.0012 * 139)
+constexpr float kShadowNormalOffset = 0.04f;
 constexpr UINT kFrameSlots = 4;
-constexpr UINT kFrameCbFloats = 256;  // 1024 bytes per slot (196 floats used); root CBV addresses must be 256-byte aligned
+// 256 floats = 1024 bytes per slot (Sprint 28: all 256 floats used: 4 cascade matrices + split/bias data);
+// root CBV addresses must be 256-byte aligned.
+constexpr UINT kFrameCbFloats = 256;
 constexpr UINT kTextureSrvStart = 1; // SRV index 0 = shadow map, 1 = default white texture
 constexpr UINT kDefaultWhiteSrv = 1;
 constexpr UINT kMaxImageDim = 4096;
@@ -164,12 +175,12 @@ struct ShadowGroup {
 
 struct FrameConstants {
   XMFLOAT4X4 viewProj;
-  XMFLOAT4X4 lightViewProj;
+  XMFLOAT4X4 lightViewProj[kMaxShadowCascades];  // Sprint 28: per-cascade light view-projection
   float camPos[4];
   float sunDir[4];       // xyz: direction to sun, w: fog density
   float ambient[4];
   float fogColor[4];
-  float shadowParams[4]; // x: texel size, y: depth bias, z: normal offset, w: enabled
+  float shadowParams[4]; // x: texel size, y: reserved, z: normal offset, w: enabled
   // Local scene lights (Sprint 7). Unused slots have lightPos[i].w == 0.
   float lightPos[8][4];   // xyz world position, w range
   float lightColor[8][4]; // rgb authored color, w intensity
@@ -179,8 +190,11 @@ struct FrameConstants {
   float camRight[4];      // xyz camera right vector (billboard particles, Sprint 16)
   float camUp[4];         // xyz camera up vector
   float sunColor[4];      // rgb sun color multiplier, w sun intensity (Sprint 18)
+  float cascadeSplits[4]; // Sprint 28: far view-depth of each cascade (unused slots = far)
+  float cascadeParams[4]; // x: active cascade count, y: blend fraction, z/w reserved
+  float cascadeBias[4];   // per-cascade depth bias in normalized shadow depth
 };
-static_assert(sizeof(FrameConstants) <= kFrameCbFloats * sizeof(float), "FrameConstants must fit in one CB slot");
+static_assert(sizeof(FrameConstants) == kFrameCbFloats * sizeof(float), "FrameConstants must fill one CB slot exactly");
 static_assert(kFrameCbFloats * sizeof(float) % D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT == 0,
               "each CB slot must start on a 256-byte boundary");
 
@@ -1384,6 +1398,7 @@ void SceneGpu::swapWith(SceneGpu& other) noexcept {
   swap(internalResolutionPercent_, other.internalResolutionPercent_);
   swap(requestedMsaa_, other.requestedMsaa_);
   swap(shadowSize_, other.shadowSize_);
+  swap(shadowCascades_, other.shadowCascades_);
   swap(bloomLevels_, other.bloomLevels_);
   swap(hasViewportSrv_, other.hasViewportSrv_);
   swap(viewportSrvCpu_, other.viewportSrvCpu_);
@@ -1687,6 +1702,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
   internalResolutionPercent_ = std::clamp(options.internalResolution, 50, 100);
   requestedMsaa_ = options.requestedMsaa >= 4 ? 4u : 1u;
   shadowSize_ = std::clamp(options.shadowMapSize, 256u, 4096u);
+  shadowCascades_ = std::clamp(options.shadowCascades, 1u, kMaxShadowCascades);
   bloomLevels_ = std::clamp(options.bloomLevels, 0, static_cast<int>(kBloomMips));
   hasViewportSrv_ = false;
   resolutionCreates_ = 0;
@@ -1790,24 +1806,34 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
   pickMsaaSamples();
   createResolutionTargets();
 
-  // ----- Shadow map (DSV 1 / SRV 0), owned by init (not recreated on resize)
+  // ----- Shadow map array (DSV 1 / SRV 0), owned by init (not recreated on resize)
+  // Sprint 28: Texture2DArray with one slice per cascade (R32_TYPELESS depth, SRV R32_FLOAT array).
   {
     D3D12_RESOURCE_DESC sdd = tex2dDesc(shadowSize_, shadowSize_, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+    sdd.DepthOrArraySize = static_cast<UINT16>(shadowCascades_);
     check(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &sdd, D3D12_RESOURCE_STATE_DEPTH_WRITE, nullptr,
                                            IID_PPV_ARGS(shadowMap_.GetAddressOf())),
           "SceneGpu create shadow map");
-    D3D12_DEPTH_STENCIL_VIEW_DESC sdv{};
-    sdv.Format = DXGI_FORMAT_D32_FLOAT;
-    sdv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
-    D3D12_CPU_DESCRIPTOR_HANDLE d1 = dsvHeap_->GetCPUDescriptorHandleForHeapStart();
-    d1.ptr += dsvInc_;
-    device_->CreateDepthStencilView(shadowMap_.Get(), &sdv, d1);
+    // One DSV per cascade slice: D3D12 selects the array slice through a single-slice DSV at draw/clear time.
+    for (UINT c = 0; c < shadowCascades_; ++c) {
+      D3D12_DEPTH_STENCIL_VIEW_DESC sdv{};
+      sdv.Format = DXGI_FORMAT_D32_FLOAT;
+      sdv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+      sdv.Texture2DArray.MipSlice = 0;
+      sdv.Texture2DArray.FirstArraySlice = c;
+      sdv.Texture2DArray.ArraySize = 1;
+      D3D12_CPU_DESCRIPTOR_HANDLE dc = dsvHeap_->GetCPUDescriptorHandleForHeapStart();
+      dc.ptr += static_cast<SIZE_T>(1 + c) * dsvInc_;
+      device_->CreateDepthStencilView(shadowMap_.Get(), &sdv, dc);
+    }
 
     D3D12_SHADER_RESOURCE_VIEW_DESC ssrv{};
     ssrv.Format = DXGI_FORMAT_R32_FLOAT;
-    ssrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    ssrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
     ssrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    ssrv.Texture2D.MipLevels = 1;
+    ssrv.Texture2DArray.MipLevels = 1;
+    ssrv.Texture2DArray.FirstArraySlice = 0;
+    ssrv.Texture2DArray.ArraySize = shadowCascades_;
     const D3D12_CPU_DESCRIPTOR_HANDLE shadowSrvHandle = srvHeap_->GetCPUDescriptorHandleForHeapStart();  // index 0
     device_->CreateShaderResourceView(shadowMap_.Get(), &ssrv, shadowSrvHandle);
     shadowState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
@@ -1835,7 +1861,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     spriteInstanceScratch_.clear();
     instanceCompactScratch_.clear();
     instanceOwnerScratch_.clear();
-    const UINT64 perSlotInstances = static_cast<UINT64>(kInstanceCapacity) * 2;
+    const UINT64 perSlotInstances = static_cast<UINT64>(kInstanceCapacity) * (kMaxShadowCascades + 1);
     const UINT64 slotBytes = perSlotInstances * sizeof(InstanceData);
     const UINT64 bytes = static_cast<UINT64>(kFrameSlots) * slotBytes;
     D3D12_RESOURCE_DESC ibd = bufferDesc(bytes);
@@ -1889,15 +1915,16 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     if (created) textures_.back().key = "<neutral_orm>";
   }
 
-  // ----- Root signature (v5, Sprint 25 adds a configurable anisotropy sampler table):
+  // ----- Root signature (v6, Sprint 28 adds the cascade slice index b7; Sprint 25 added the anisotropy sampler table):
   //   param0: root CBV b0 (Frame constants)
   //   param1..3: root constants b1 (16) / b2 (12: color + material + opacity/emissiveIntensity) / b3 (4: emissive + flags)
   //   param4..7: descriptor tables t0 (base texture), t1 (shadow map), t3 (normal map), t4 (ORM map)
   //   param8: root SRV t6 (instance data structured buffer; 112-byte stride)
   //   param9: root constants b6 (4 dwords: instance start index, instance mode 0/1, padding)
   //   param10: descriptor table sampler s0 (selected from samplerHeap_ by render.anisotropy)
+  //   param11: root constants b7 (4 dwords: Sprint 28 active shadow cascade slice index, padding)
   //   static sampler s1 (shadow comparison, border white)
-  //   Root DWORD cost: 2 (CBV) + 16+12+4+4 (constants) + 4+1 (tables) + 2 (SRV) = 45 <= 64.
+  //   Root DWORD cost: 2 (CBV) + 16+12+4+4+4 (constants) + 4+1 (tables) + 2 (SRV) = 49 <= 64.
   {
     D3D12_DESCRIPTOR_RANGE ranges[4]{};
     const UINT tableRegs[4] = {0, 1, 3, 4};
@@ -1915,7 +1942,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     samplerRange.RegisterSpace = 0;
     samplerRange.OffsetInDescriptorsFromTableStart = 0;
 
-    D3D12_ROOT_PARAMETER params[11]{};
+    D3D12_ROOT_PARAMETER params[12]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     params[0].Descriptor.ShaderRegister = 0;
     params[0].Descriptor.RegisterSpace = 0;
@@ -1947,6 +1974,11 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     params[10].DescriptorTable.NumDescriptorRanges = 1;
     params[10].DescriptorTable.pDescriptorRanges = &samplerRange;
     params[10].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    params[11].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[11].Constants.ShaderRegister = 7;
+    params[11].Constants.RegisterSpace = 0;
+    params[11].Constants.Num32BitValues = 4;
+    params[11].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     D3D12_STATIC_SAMPLER_DESC shadowSampler{};
     shadowSampler.Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
@@ -1960,7 +1992,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     shadowSampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     D3D12_ROOT_SIGNATURE_DESC rsd{};
-    rsd.NumParameters = 11;
+    rsd.NumParameters = 12;
     rsd.pParameters = params;
     rsd.NumStaticSamplers = 1;
     rsd.pStaticSamplers = &shadowSampler;
@@ -2253,25 +2285,94 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
                                           XMVectorSet(cam.target.x, cam.target.y, cam.target.z, 1.0f),
                                           XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f));
   const float aspect = static_cast<float>(width_) / static_cast<float>(height_);
-  const XMMATRIX proj = XMMatrixPerspectiveFovRH(XMConvertToRadians(cam.fovDeg), aspect, 0.1f, 250.0f);
+  const float fovRad = XMConvertToRadians(cam.fovDeg);
+  const XMMATRIX proj = XMMatrixPerspectiveFovRH(fovRad, aspect, kShadowCastNear, kShadowFarDistance);
   const XMMATRIX vpM = view * proj;
 
   const float sunLen = std::sqrt(rc.sunDir.x * rc.sunDir.x + rc.sunDir.y * rc.sunDir.y + rc.sunDir.z * rc.sunDir.z);
   const float sl = sunLen > 1e-6f ? sunLen : 1.0f;
   const XMVECTOR sunDir = XMVectorSet(rc.sunDir.x / sl, rc.sunDir.y / sl, rc.sunDir.z / sl, 0.0f);
-  const XMVECTOR shadowCenter = XMVectorSet(0.0f, 1.5f, 0.0f, 1.0f);
-  const XMVECTOR up = std::fabs(rc.sunDir.y / sl) > 0.98f ? XMVectorSet(0.0f, 0.0f, 1.0f, 0.0f) : XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f);
-  const XMVECTOR lightEye = XMVectorMultiplyAdd(sunDir, XMVectorReplicate(60.0f), shadowCenter);
-  const XMMATRIX lightView = XMMatrixLookAtRH(lightEye, shadowCenter, up);
-  const XMMATRIX lightProj = XMMatrixOrthographicRH(kShadowExtent * 2.0f, kShadowExtent * 2.0f, 1.0f, kShadowDepthRange);
-  const XMMATRIX lightVP = lightView * lightProj;
+  const XMVECTOR lightUp = std::fabs(rc.sunDir.y / sl) > 0.98f ? XMVectorSet(0.0f, 0.0f, 1.0f, 0.0f) : XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f);
+  // Sprint 28: fixed light view (eye sits toward the sun at a constant distance) so the light-space axes
+  // stay fixed across frames and only the cascade bounds/center move; bounds are texel-snapped below.
+  const XMMATRIX lightView = XMMatrixLookAtRH(XMVectorScale(sunDir, kShadowLightEyeDistance), XMVectorZero(), lightUp);
+
+  const int cascadeCount = static_cast<int>(shadowCascades_);
+  float cascadeSplitFar[kMaxShadowCascades];
+  for (int i = 0; i < static_cast<int>(kMaxShadowCascades); ++i) cascadeSplitFar[i] = kShadowFarDistance;
+  // Practical split scheme (lambda blend of logarithmic and uniform splits), same near/far as the camera.
+  for (int i = 1; i <= cascadeCount; ++i) {
+    const float p = static_cast<float>(i) / static_cast<float>(cascadeCount);
+    const float logSplit = kShadowCastNear * std::pow(kShadowFarDistance / kShadowCastNear, p);
+    const float uniSplit = kShadowCastNear + (kShadowFarDistance - kShadowCastNear) * p;
+    cascadeSplitFar[i - 1] = kShadowSplitLambda * logSplit + (1.0f - kShadowSplitLambda) * uniSplit;
+  }
+  cascadeSplitFar[cascadeCount - 1] = kShadowFarDistance;
+
+  XMFLOAT4X4 cascadeVP[kMaxShadowCascades]{};
+  float cascadeBias[kMaxShadowCascades]{};
+  FrustumPlane cascadePlanes[kMaxShadowCascades][6]{};
+  for (int c = 0; c < cascadeCount; ++c) {
+    const float prevFar = c > 0 ? cascadeSplitFar[c - 1] : kShadowCastNear;
+    const float prevWidth = c > 0 ? (cascadeSplitFar[c - 1] - (c > 1 ? cascadeSplitFar[c - 2] : kShadowCastNear)) : 0.0f;
+    // Overlap the next cascade slightly before the split so blending can sample both cascades.
+    const float sliceNear = c == 0 ? kShadowCastNear : std::max(kShadowCastNear, prevFar - prevWidth * kShadowBlendFraction);
+    const float sliceFar = cascadeSplitFar[c];
+    const XMMATRIX sliceProj = XMMatrixPerspectiveFovRH(fovRad, aspect, sliceNear, sliceFar);
+    const XMMATRIX invSliceVP = XMMatrixInverse(nullptr, view * sliceProj);
+    const XMMATRIX lightCombined = invSliceVP * lightView;
+
+    float minX = 1e30f, minY = 1e30f, minZ = 1e30f;
+    float maxX = -1e30f, maxY = -1e30f, maxZ = -1e30f;
+    for (int zi = 0; zi < 2; ++zi) {
+      for (int yi = -1; yi <= 1; yi += 2) {
+        for (int xi = -1; xi <= 1; xi += 2) {
+          const XMVECTOR ndc = XMVectorSet(static_cast<float>(xi), static_cast<float>(yi), zi == 0 ? 0.0f : 1.0f, 1.0f);
+          XMVECTOR lp = XMVector4Transform(ndc, lightCombined);
+          lp = XMVectorDivide(lp, XMVectorSplatW(lp));
+          const float lx = XMVectorGetX(lp), ly = XMVectorGetY(lp), lz = XMVectorGetZ(lp);
+          minX = std::min(minX, lx); maxX = std::max(maxX, lx);
+          minY = std::min(minY, ly); maxY = std::max(maxY, ly);
+          minZ = std::min(minZ, lz); maxZ = std::max(maxZ, lz);
+        }
+      }
+    }
+    // Square ortho extent aligned to the shadow texel grid (prevents edge shimmer when the camera translates).
+    const float extent = std::max(std::max(maxX - minX, maxY - minY), 0.25f);
+    const float texel = extent / static_cast<float>(shadowSize_);
+    const float centerX = (minX + maxX) * 0.5f;
+    const float centerY = (minY + maxY) * 0.5f;
+    const float snappedX = std::floor(centerX / texel + 0.5f) * texel;
+    const float snappedY = std::floor(centerY / texel + 0.5f) * texel;
+    const float left = snappedX - extent * 0.5f;
+    const float right = snappedX + extent * 0.5f;
+    const float bottom = snappedY - extent * 0.5f;
+    const float top = snappedY + extent * 0.5f;
+    // Light view z is negative in front of the fixed eye; extend toward the sun so off-screen casters stay in.
+    const float nearDist = std::max(0.5f, -maxZ - kShadowCasterDepthMargin);
+    const float farDist = std::max(nearDist + 1.0f, -minZ + kShadowFarMargin);
+    const XMMATRIX lightProj = XMMatrixOrthographicOffCenterRH(left, right, bottom, top, nearDist, farDist);
+    const XMMATRIX lightVP = lightView * lightProj;
+    XMStoreFloat4x4(&cascadeVP[c], lightVP);
+    cascadeBias[c] = std::max(kShadowWorldBias / (farDist - nearDist), 0.00002f);
+    extractFrustumPlanes(cascadeVP[c], cascadePlanes[c]);
+  }
 
   // ------------------------------------------------------------ Frame constants -> ring slot
   {
     frameSlot_++;
     FrameConstants fc{};
     XMStoreFloat4x4(&fc.viewProj, vpM);
-    XMStoreFloat4x4(&fc.lightViewProj, lightVP);
+    for (int c = 0; c < static_cast<int>(kMaxShadowCascades); ++c) {
+      const int src = std::min(c, cascadeCount - 1);
+      fc.lightViewProj[c] = cascadeVP[src];
+      fc.cascadeSplits[c] = cascadeSplitFar[c];
+      fc.cascadeBias[c] = cascadeBias[src];
+    }
+    fc.cascadeParams[0] = static_cast<float>(cascadeCount);
+    fc.cascadeParams[1] = kShadowBlendFraction;
+    fc.cascadeParams[2] = 0.0f;
+    fc.cascadeParams[3] = 0.0f;
     fc.camPos[0] = cam.eye.x;
     fc.camPos[1] = cam.eye.y;
     fc.camPos[2] = cam.eye.z;
@@ -2289,8 +2390,8 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     fc.fogColor[2] = rc.fogColor.z;
     fc.fogColor[3] = 1.0f;
     fc.shadowParams[0] = 1.0f / static_cast<float>(shadowSize_);
-    fc.shadowParams[1] = kShadowBias;
-    fc.shadowParams[2] = 0.04f;
+    fc.shadowParams[1] = 0.0f;
+    fc.shadowParams[2] = kShadowNormalOffset;
     fc.shadowParams[3] = 1.0f;
     const float degToRad = 3.14159265358979323846f / 180.0f;
     const int lightCount = std::min(static_cast<int>(rc.lights.size()), kMaxLights);
@@ -2354,20 +2455,19 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   };
 
   // ------------------------------------------------------------ Sprint 24: culling + instancing setup
-  XMFLOAT4X4 vpMf{}, lightVPf{};
+  XMFLOAT4X4 vpMf{};
   XMStoreFloat4x4(&vpMf, vpM);
-  XMStoreFloat4x4(&lightVPf, lightVP);
   FrustumPlane viewPlanes[6]{};
-  FrustumPlane lightPlanes[6]{};
   extractFrustumPlanes(vpMf, viewPlanes);
-  extractFrustumPlanes(lightVPf, lightPlanes);
   auto sphereVisible = [&](const FrustumPlane planes[6], const float cx, const float cy, const float cz,
                            const float radius, const float margin) {
     if (!cullingEnabled_) return true;
     return !sphereCulled(planes, cx, cy, cz, radius + margin);
   };
 
-  const UINT perSlotInstances = kInstanceCapacity * 2;
+  // Sprint 28: shadow region holds one capacity-sized sub-range per cascade; main/sprite region follows.
+  const UINT shadowRegionCapacity = kInstanceCapacity * kMaxShadowCascades;
+  const UINT perSlotInstances = shadowRegionCapacity + kInstanceCapacity;
   const UINT64 slotInstanceBytes = static_cast<UINT64>(perSlotInstances) * sizeof(InstanceData);
   InstanceData* slotInstances =
       reinterpret_cast<InstanceData*>(instanceMapped_ + static_cast<size_t>(slot) * slotInstanceBytes);
@@ -2393,14 +2493,22 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     }
   };
 
-  // ------------------------------------------------------------ Gather shadow casters against the light frustum
-  shadowInstanceScratch_.clear();
-  instanceOwnerScratch_.clear();
-  std::vector<ShadowGroup> shadowGroups;
-  shadowGroups.reserve(64);
-  std::unordered_map<ModelPartKey, int, ModelPartKeyHash> shadowModelMap;
-  shadowModelMap.reserve(256);
-  int shadowProcSlot[4] = {-1, -1, -1, -1};
+  // ------------------------------------------------------------ Gather shadow casters per cascade (light-space culling)
+  struct ShadowCaster {
+    XMFLOAT4X4 model{};
+    float cx = 0.0f, cy = 0.0f, cz = 0.0f, radius = 0.0f;
+    bool isModel = false;
+    MeshKind mesh = MeshKind::Cube;
+    int modelIndex = -1;
+    int partIndex = -1;
+  };
+  struct ShadowCascadeDraw {
+    std::vector<ShadowGroup> groups;
+    UINT instanceBase = 0;
+    UINT instanceCount = 0;
+  };
+  std::vector<ShadowCaster> shadowCasters;
+  shadowCasters.reserve(items.size());
   for (const DrawItem& it : items) {
     if (it.grid || it.sprite || it.opacity < 0.999f) continue;  // floor/particles/transparent objects do not cast shadows
     if (it.modelId >= 0) {
@@ -2413,59 +2521,88 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
         if (inst.part < 0 || inst.part >= static_cast<int>(me.parts.size())) continue;
         const XMVECTOR c = XMVector3Transform(
             XMVectorSet(inst.boundCenter[0], inst.boundCenter[1], inst.boundCenter[2], 1.0f), entM);
-        if (!sphereVisible(lightPlanes, XMVectorGetX(c), XMVectorGetY(c), XMVectorGetZ(c), inst.boundRadius * ms,
-                           kShadowCullMargin)) {
-          ++frameCulledShadow;
-          continue;
-        }
-        const ModelPartKey key{mi, inst.part};
-        int gi = -1;
-        const auto fit = shadowModelMap.find(key);
-        if (fit == shadowModelMap.end()) {
-          gi = static_cast<int>(shadowGroups.size());
-          ShadowGroup g;
-          g.isModel = true;
-          g.modelIndex = mi;
-          g.partIndex = inst.part;
-          shadowGroups.push_back(g);
-          shadowModelMap.emplace(key, gi);
-        } else {
-          gi = fit->second;
-        }
-        shadowGroups[gi].count++;
-        InstanceData data{};
-        XMStoreFloat4x4(&data.model, XMLoadFloat4x4(&inst.matrix) * entM);
-        shadowInstanceScratch_.push_back(data);
-        instanceOwnerScratch_.push_back(static_cast<UINT>(gi));
+        ShadowCaster sc;
+        sc.cx = XMVectorGetX(c); sc.cy = XMVectorGetY(c); sc.cz = XMVectorGetZ(c);
+        sc.radius = inst.boundRadius * ms;
+        sc.isModel = true;
+        sc.modelIndex = mi;
+        sc.partIndex = inst.part;
+        XMStoreFloat4x4(&sc.model, XMLoadFloat4x4(&inst.matrix) * entM);
+        shadowCasters.push_back(sc);
       }
       continue;
     }
     const MeshKind kind = it.mesh;
-    const float r = kMeshBoundRadius[static_cast<int>(kind)] * entityMaxScale(it);
-    if (!sphereVisible(lightPlanes, it.pos.x, it.pos.y, it.pos.z, r, kShadowCullMargin)) {
-      ++frameCulledShadow;
-      continue;
-    }
-    const int meshIdx = static_cast<int>(kind);
-    int gi = shadowProcSlot[meshIdx];
-    if (gi < 0) {
-      gi = static_cast<int>(shadowGroups.size());
-      ShadowGroup g;
-      g.isModel = false;
-      g.mesh = kind;
-      shadowGroups.push_back(g);
-      shadowProcSlot[meshIdx] = gi;
-    }
-    shadowGroups[gi].count++;
-    InstanceData data{};
-    XMStoreFloat4x4(&data.model, entityMatrix(it));
-    shadowInstanceScratch_.push_back(data);
-    instanceOwnerScratch_.push_back(static_cast<UINT>(gi));
+    ShadowCaster sc;
+    sc.cx = it.pos.x; sc.cy = it.pos.y; sc.cz = it.pos.z;
+    sc.radius = kMeshBoundRadius[static_cast<int>(kind)] * entityMaxScale(it);
+    sc.isModel = false;
+    sc.mesh = kind;
+    XMStoreFloat4x4(&sc.model, entityMatrix(it));
+    shadowCasters.push_back(sc);
   }
-  const bool shadowInstanced = shadowInstanceScratch_.size() <= kInstanceCapacity;
-  if (shadowInstanced && !shadowInstanceScratch_.empty()) {
-    compactGroups(shadowInstanceScratch_, instanceOwnerScratch_, shadowGroups);
-    std::memcpy(slotInstances, instanceCompactScratch_.data(), shadowInstanceScratch_.size() * sizeof(InstanceData));
+
+  std::vector<ShadowCascadeDraw> shadowCascadeDraws(static_cast<size_t>(cascadeCount));
+  std::unordered_map<ModelPartKey, int, ModelPartKeyHash> shadowModelMap;
+  shadowModelMap.reserve(64);
+  bool shadowInstanced = true;
+  UINT shadowInstanceTotal = 0;
+  for (int c = 0; c < cascadeCount; ++c) {
+    ShadowCascadeDraw& cd = shadowCascadeDraws[static_cast<size_t>(c)];
+    cd.instanceBase = shadowInstanceTotal;
+    shadowInstanceScratch_.clear();
+    instanceOwnerScratch_.clear();
+    shadowModelMap.clear();
+    int shadowProcSlot[4] = {-1, -1, -1, -1};
+    for (const ShadowCaster& sc : shadowCasters) {
+      if (!sphereVisible(cascadePlanes[c], sc.cx, sc.cy, sc.cz, sc.radius, kShadowCullMargin)) {
+        ++frameCulledShadow;
+        continue;
+      }
+      int gi = -1;
+      if (sc.isModel) {
+        const ModelPartKey key{sc.modelIndex, sc.partIndex};
+        const auto fit = shadowModelMap.find(key);
+        if (fit == shadowModelMap.end()) {
+          gi = static_cast<int>(cd.groups.size());
+          ShadowGroup g;
+          g.isModel = true;
+          g.modelIndex = sc.modelIndex;
+          g.partIndex = sc.partIndex;
+          cd.groups.push_back(g);
+          shadowModelMap.emplace(key, gi);
+        } else {
+          gi = fit->second;
+        }
+      } else {
+        const int meshIdx = static_cast<int>(sc.mesh);
+        gi = shadowProcSlot[meshIdx];
+        if (gi < 0) {
+          gi = static_cast<int>(cd.groups.size());
+          ShadowGroup g;
+          g.isModel = false;
+          g.mesh = sc.mesh;
+          cd.groups.push_back(g);
+          shadowProcSlot[meshIdx] = gi;
+        }
+      }
+      cd.groups[static_cast<size_t>(gi)].count++;
+      InstanceData data{};
+      data.model = sc.model;
+      shadowInstanceScratch_.push_back(data);
+      instanceOwnerScratch_.push_back(static_cast<UINT>(gi));
+    }
+    cd.instanceCount = static_cast<UINT>(shadowInstanceScratch_.size());
+    if (!shadowInstanceScratch_.empty()) {
+      if (!shadowInstanced || shadowInstanceTotal + cd.instanceCount > shadowRegionCapacity) {
+        shadowInstanced = false;
+      } else {
+        compactGroups(shadowInstanceScratch_, instanceOwnerScratch_, cd.groups);
+        std::memcpy(slotInstances + shadowInstanceTotal, instanceCompactScratch_.data(),
+                    shadowInstanceScratch_.size() * sizeof(InstanceData));
+        shadowInstanceTotal += cd.instanceCount;
+      }
+    }
   }
 
   // ------------------------------------------------------------ Gather opaque main-pass instances (camera frustum)
@@ -2603,26 +2740,22 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   if (mainInstanced) {
     if (!mainInstanceScratch_.empty()) {
       compactGroups(mainInstanceScratch_, instanceOwnerScratch_, mainGroups);
-      std::memcpy(slotInstances + kInstanceCapacity, instanceCompactScratch_.data(),
+      std::memcpy(slotInstances + shadowRegionCapacity, instanceCompactScratch_.data(),
                   mainInstanceScratch_.size() * sizeof(InstanceData));
     }
     if (!spriteInstanceScratch_.empty()) {
-      std::memcpy(slotInstances + kInstanceCapacity + mainInstanceScratch_.size(), spriteInstanceScratch_.data(),
+      std::memcpy(slotInstances + shadowRegionCapacity + mainInstanceScratch_.size(), spriteInstanceScratch_.data(),
                   spriteInstanceScratch_.size() * sizeof(InstanceData));
     }
   }
 
-  // ------------------------------------------------------------ Shadow pass (depth only, 2048x2048)
+  // ------------------------------------------------------------ Shadow pass (depth only, cascaded array)
   {
     if (shadowState_ != D3D12_RESOURCE_STATE_DEPTH_WRITE) {
       D3D12_RESOURCE_BARRIER b = makeTransition(shadowMap_.Get(), shadowState_, D3D12_RESOURCE_STATE_DEPTH_WRITE);
       cmd->ResourceBarrier(1, &b);
       shadowState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
     }
-    D3D12_CPU_DESCRIPTOR_HANDLE shadowDsv = dsvHeap_->GetCPUDescriptorHandleForHeapStart();
-    shadowDsv.ptr += dsvInc_;
-    cmd->OMSetRenderTargets(0, nullptr, FALSE, &shadowDsv);
-    cmd->ClearDepthStencilView(shadowDsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
     const D3D12_VIEWPORT svp{0.0f, 0.0f, static_cast<float>(shadowSize_), static_cast<float>(shadowSize_), 0.0f, 1.0f};
     const D3D12_RECT ssc{0, 0, static_cast<LONG>(shadowSize_), static_cast<LONG>(shadowSize_)};
     cmd->RSSetViewports(1, &svp);
@@ -2632,53 +2765,68 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     cmd->SetGraphicsRootShaderResourceView(8, instanceAddr);
     cmd->SetPipelineState(shadowPso_.Get());
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    auto setShadowCascade = [&](int cascade) {
+      D3D12_CPU_DESCRIPTOR_HANDLE dsv = dsvHeap_->GetCPUDescriptorHandleForHeapStart();
+      dsv.ptr += static_cast<SIZE_T>(1 + cascade) * dsvInc_;
+      cmd->OMSetRenderTargets(0, nullptr, FALSE, &dsv);
+      cmd->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+      const UINT args[4] = {static_cast<UINT>(cascade), 0u, 0u, 0u};
+      cmd->SetGraphicsRoot32BitConstants(11, 4, args, 0);  // b7: active cascade slice index
+    };
 
     if (shadowInstanced) {
-      for (const ShadowGroup& g : shadowGroups) {
-        if (g.count == 0) continue;
-        setInstanceArgs(g.first, 1);
-        if (g.isModel) {
-          const ModelPart& part = models_[static_cast<size_t>(g.modelIndex)]->parts[static_cast<size_t>(g.partIndex)];
-          cmd->IASetVertexBuffers(0, 1, &part.vbv);
-          cmd->IASetIndexBuffer(&part.ibv);
-          cmd->DrawIndexedInstanced(part.indexCount, g.count, 0, 0, 0);
-          countDraw((part.indexCount / 3) * g.count);
-        } else {
-          const MeshGPU& mesh = meshes_[static_cast<int>(g.mesh)];
-          cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
-          cmd->DrawInstanced(mesh.count, g.count, 0, 0);
-          countDraw((mesh.count / 3) * g.count);
+      for (int c = 0; c < cascadeCount; ++c) {
+        const ShadowCascadeDraw& cd = shadowCascadeDraws[static_cast<size_t>(c)];
+        setShadowCascade(c);
+        for (const ShadowGroup& g : cd.groups) {
+          if (g.count == 0) continue;
+          setInstanceArgs(cd.instanceBase + g.first, 1);
+          if (g.isModel) {
+            const ModelPart& part = models_[static_cast<size_t>(g.modelIndex)]->parts[static_cast<size_t>(g.partIndex)];
+            cmd->IASetVertexBuffers(0, 1, &part.vbv);
+            cmd->IASetIndexBuffer(&part.ibv);
+            cmd->DrawIndexedInstanced(part.indexCount, g.count, 0, 0, 0);
+            countDraw((part.indexCount / 3) * g.count);
+          } else {
+            const MeshGPU& mesh = meshes_[static_cast<int>(g.mesh)];
+            cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
+            cmd->DrawInstanced(mesh.count, g.count, 0, 0);
+            countDraw((mesh.count / 3) * g.count);
+          }
         }
       }
     } else {
-      // Instance pool overflow: legacy per-item path.
-      for (const DrawItem& it : items) {
-        if (it.grid || it.sprite || it.opacity < 0.999f) continue;
-        setInstanceArgs(0, 0);
-        if (it.modelId >= 0) {
-          const int mi = cachedModelId(it.modelId);
-          if (mi < 0) continue;
-          const ModelEntry& me = *models_[mi];
-          const XMMATRIX entM = entityMatrix(it);
-          for (const ModelInstance& inst : me.instances) {
-            if (inst.part < 0 || inst.part >= static_cast<int>(me.parts.size())) continue;
-            const ModelPart& part = me.parts[inst.part];
+      // Instance pool overflow: legacy per-item path for every cascade.
+      for (int c = 0; c < cascadeCount; ++c) {
+        setShadowCascade(c);
+        for (const DrawItem& it : items) {
+          if (it.grid || it.sprite || it.opacity < 0.999f) continue;
+          setInstanceArgs(0, 0);
+          if (it.modelId >= 0) {
+            const int mi = cachedModelId(it.modelId);
+            if (mi < 0) continue;
+            const ModelEntry& me = *models_[mi];
+            const XMMATRIX entM = entityMatrix(it);
+            for (const ModelInstance& inst : me.instances) {
+              if (inst.part < 0 || inst.part >= static_cast<int>(me.parts.size())) continue;
+              const ModelPart& part = me.parts[inst.part];
+              XMFLOAT4X4 mf;
+              XMStoreFloat4x4(&mf, XMLoadFloat4x4(&inst.matrix) * entM);
+              cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
+              cmd->IASetVertexBuffers(0, 1, &part.vbv);
+              cmd->IASetIndexBuffer(&part.ibv);
+              cmd->DrawIndexedInstanced(part.indexCount, 1, 0, 0, 0);
+              countDraw(part.indexCount / 3);
+            }
+          } else {
             XMFLOAT4X4 mf;
-            XMStoreFloat4x4(&mf, XMLoadFloat4x4(&inst.matrix) * entM);
+            XMStoreFloat4x4(&mf, entityMatrix(it));
             cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
-            cmd->IASetVertexBuffers(0, 1, &part.vbv);
-            cmd->IASetIndexBuffer(&part.ibv);
-            cmd->DrawIndexedInstanced(part.indexCount, 1, 0, 0, 0);
-            countDraw(part.indexCount / 3);
+            const MeshGPU& mesh = meshes_[static_cast<int>(it.mesh)];
+            cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
+            cmd->DrawInstanced(mesh.count, 1, 0, 0);
+            countDraw(mesh.count / 3);
           }
-        } else {
-          XMFLOAT4X4 mf;
-          XMStoreFloat4x4(&mf, entityMatrix(it));
-          cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
-          const MeshGPU& mesh = meshes_[static_cast<int>(it.mesh)];
-          cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
-          cmd->DrawInstanced(mesh.count, 1, 0, 0);
-          countDraw(mesh.count / 3);
         }
       }
     }
@@ -2739,7 +2887,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   if (mainInstanced) {
     for (const OpaqueGroup& g : mainGroups) {
       if (g.count == 0) continue;
-      setInstanceArgs(kInstanceCapacity + g.first, 1);
+      setInstanceArgs(shadowRegionCapacity + g.first, 1);
       cmd->SetGraphicsRoot32BitConstants(2, 12, g.b2, 0);
       if (g.isModel) {
         const ModelPart& part =
@@ -2892,7 +3040,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
       const MeshGPU& mesh = meshes_[static_cast<int>(MeshKind::Plane)];
       cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
       if (mainInstanced) {
-        const UINT start = kInstanceCapacity + static_cast<UINT>(mainInstanceScratch_.size());
+        const UINT start = shadowRegionCapacity + static_cast<UINT>(mainInstanceScratch_.size());
         setInstanceArgs(start, 1);
         const UINT count = static_cast<UINT>(spriteInstanceScratch_.size());
         cmd->DrawInstanced(mesh.count, count, 0, 0);

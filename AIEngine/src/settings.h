@@ -56,6 +56,7 @@ struct QualityProfile {
   int bloomLevels = 6;
   int anisotropy = 8;
   int shadowMapSize = 2048;
+  int shadowCascades = 4;  // Sprint 28: shadow map array slices (low 2, medium 3, high/ultra 4)
 };
 
 bool isValidQuality(const std::string& quality);

@@ -46,7 +46,8 @@ struct FrameStats {
 struct SceneGpuOptions {
   int internalResolution = 100;  // 50..100: 3D scene/HDR/bloom resolution relative to output; LDR/offscreen stay output-sized
   UINT requestedMsaa = 4;        // 4 or 1; the device may fall back to 1x when HDR+depth 4x MSAA is unsupported
-  UINT shadowMapSize = 2048;     // shadow map is resolution-independent (not recreated on resize)
+  UINT shadowMapSize = 2048;     // per-cascade shadow map resolution (Sprint 28: 1..4 cascades, texture array)
+  UINT shadowCascades = 4;       // Sprint 28: cascaded shadow map slice count (1..4; presets: low 2, medium 3, high/ultra 4)
   int bloomLevels = 6;           // active bloom mip levels (0..6; 0 = no bloom chain)
 };
 
@@ -76,6 +77,7 @@ public:
   int renderHeight() const { return renderHeight_; }
   int internalResolution() const { return internalResolutionPercent_; }
   UINT shadowMapSize() const { return shadowSize_; }
+  UINT shadowCascades() const { return shadowCascades_; }  // Sprint 28: active cascades (1..4)
   int bloomLevels() const { return bloomLevels_; }
   UINT liveResolutionResources() const;
   unsigned long long resolutionCreates() const { return resolutionCreates_; }
@@ -240,6 +242,7 @@ private:
   int internalResolutionPercent_ = 100;
   UINT requestedMsaa_ = 4;
   UINT shadowSize_ = 2048;
+  UINT shadowCascades_ = 4;  // Sprint 28: shadow Texture2DArray depth slices
   int bloomLevels_ = 6;
   bool hasViewportSrv_ = false;
   D3D12_CPU_DESCRIPTOR_HANDLE viewportSrvCpu_{};
@@ -307,7 +310,8 @@ private:
   UINT slotCulledView_[4]{};
   UINT slotCulledShadow_[4]{};
   // Sprint 24: per-slot structured upload buffer for instanced draws (4 frame slots x 2 regions:
-  // shadow [0..kInstanceCapacity) + main [kInstanceCapacity..2*kInstanceCapacity)).
+  // Sprint 28: shadow region has kMaxShadowCascades * kInstanceCapacity entries (one sub-range per cascade),
+  // main region has kInstanceCapacity entries).
   static constexpr UINT kInstanceCapacity = 16384;
   Microsoft::WRL::ComPtr<ID3D12Resource> instanceBuffer_;
   uint8_t* instanceMapped_ = nullptr;

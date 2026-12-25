@@ -350,14 +350,15 @@ static SceneGpuOptions sceneGpuOptionsFor(const QualityProfile& q) {
   o.internalResolution = q.internalResolution;
   o.requestedMsaa = static_cast<UINT>(q.msaa);
   o.shadowMapSize = static_cast<UINT>(q.shadowMapSize);
+  o.shadowCascades = static_cast<UINT>(q.shadowCascades);
   o.bloomLevels = q.bloomLevels;
   return o;
 }
 
 static std::string qualitySummary(const QualityProfile& q, int effectiveAnisotropy) {
-  char buf[192];
-  std::snprintf(buf, sizeof(buf), "internalRes=%d%% msaa=%d shadow=%d bloomLevels=%d anisotropy=%d fxaa=%s bloom=%s",
-                q.internalResolution, q.msaa, q.shadowMapSize, q.bloomLevels, effectiveAnisotropy,
+  char buf[224];
+  std::snprintf(buf, sizeof(buf), "internalRes=%d%% msaa=%d shadow=%dx%d cascades=%d bloomLevels=%d anisotropy=%d fxaa=%s bloom=%s",
+                q.internalResolution, q.msaa, q.shadowMapSize, q.shadowMapSize, q.shadowCascades, q.bloomLevels, effectiveAnisotropy,
                 q.fxaa ? "scene" : "off", q.bloom ? "scene" : "off");
   return std::string(buf);
 }
@@ -1523,6 +1524,7 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   rep.set("internalWidth", Json::makeNumber(internalW));
   rep.set("internalHeight", Json::makeNumber(internalH));
   rep.set("shadowMapSize", Json::makeNumber(qp.shadowMapSize));
+  rep.set("shadowCascades", Json::makeNumber(qp.shadowCascades));
   rep.set("anisotropy", Json::makeNumber(benchRc.anisotropy));
   rep.set("bloomLevels", Json::makeNumber(qp.bloomLevels));
   rep.set("windowWidth", Json::makeNumber(windowW));
