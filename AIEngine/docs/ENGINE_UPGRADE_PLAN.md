@@ -289,7 +289,7 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 | 21a 測定基盤 | #25 | | | | | PR作成済み・レビュー待ち |
 | 21b 計測/bench | #26 | frame 3.912 / gpu 0.813 | 7.913 | 50.286 | 4252 | PR作成済み・レビュー待ち |
 | 22 高FPS | #28 | collector 1080p 交互5回中央値: 変更前 0.588 → 変更後 0.535ms (p50) / 1.034 → 1.217ms (p95) | | | | PR作成済み・レビュー待ち |
-| 23 無駄取り | #29 | collector 1.049→1.199 | 29.476→1.187 | 217.056→6.807 | 4252 | PR作成済み・レビュー待ち |
+| 23 無駄取り | #29 | collector 1.181→1.324（不安定） | 43.057→4.599 | 203.426→6.695（不安定） | 4252 | PR作成済み・レビュー待ち |
 | 24 カリング | | | | | | 未着手 |
 | 25 テクスチャ | | | | | | 未着手 |
 | 26 HDR | | | | | | 未着手 |
@@ -299,4 +299,4 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 | 30 ライト | | | | | | 未着手 |
 | 31 アニメーション | | | | | | 未着手 |
 
-※ 23 の数値は Sprint 22 先端（f0936a9）と変更後を 1920×1080・Release・600 frames（warmup 120）で交互に5回測った中央値（frameMs p95）。p50 中央値は collector 0.609→0.527、bench_1k 27.592→0.719、bench_5k 157.497→4.653ms。変更前 p50 の最大/最小は bench_5k で 1.182（≤1.3、安定）。内訳の参考値（084da4c、1080p・300 frames）: bench_1k cpuWorkMs 10.244→1.056ms（fileCheck 8.792→0）、bench_5k 49.879→4.616ms（fileCheck 43.766→0）。最終の cpuWorkMs p50 中央値は collector 0.116 / bench_1k 0.459 / bench_5k 2.025ms。
+※ 23 は Sprint 22 先端（f0936a9）の exe と変更後の exe を、同じ作業フォルダに置いた同一の `scenes/`・`shaders/`・`assets/`・`locales/` を使って cwd 統一で、1920×1080・Release・600 frames（warmup 120）・交互5回（奇数回は変更前→変更後、偶数回は変更後→変更前）で再測定した p95 の中央値。p50 中央値は collector 0.612→0.542、bench_1k 31.636→0.982、bench_5k 156.804→4.184ms。変更前 p50 の最大/最小は collector 1.18、bench_1k 1.01、bench_5k 1.39（>1.3 のため不安定）。変更後の bench_5k は frameMs p50 の最大/最小 1.25 だが、内訳は gpuWaitMs p50 2.32、gpuMs total p50 1.71、opaque p50 1.87、presentMs p50 1.31 と >1.3 で不安定。測定中の GPU クロック（nvidia-smi）は SM 2.64〜2.76GHz・VRAM 9001MHz でほぼ一定だったが、他プロセス（PathOfExileSteam.exe が GPU 66〜90%・VRAM 5.6GB を常時使用）が動作していた。**安定していないため、bench_5k の frameMs p95 6.695ms を Sprint 24 目標 6.9ms 以下「達成」とは書かない。** 各回の cpuWorkMs / gpuWaitMs / presentMs / gpuMs（合計とパス別）の p50・p95 と、Sprint 23 修正（シェーダー再読み込みのトランザクション化、Studio の preloadScene 失敗を1回だけ表示）の検証は PR #29 を参照。
