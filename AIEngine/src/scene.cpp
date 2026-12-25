@@ -252,6 +252,8 @@ void saveScene(const SceneDef& s, const std::string& path) {
       em.set("size", num(e.emitSize));
       em.set("rise", num(e.emitRise));
       em.set("radius", num(e.emitRadius));
+      if (e.emitGravity != 0.0f) em.set("gravity", num(e.emitGravity));
+      if (e.emitDrag != 0.0f) em.set("drag", num(e.emitDrag));
       ej.set("emitter", em);
     }
     if (e.bobAmp != 0.0f || e.bobFreq != 0.0f || e.spinSpeed != 0.0f) {
@@ -733,6 +735,12 @@ SceneDef loadScene(const std::string& path) {
       e.emitSize = readNum(em, "size", e.emitSize);
       e.emitRise = readNum(em, "rise", e.emitRise);
       e.emitRadius = readNum(em, "radius", e.emitRadius);
+      e.emitGravity = readNum(em, "gravity", e.emitGravity);
+      e.emitDrag = readNum(em, "drag", e.emitDrag);
+      if (e.emitGravity < -30.0f || e.emitGravity > 30.0f)
+        throw std::runtime_error("scene: entity '" + e.id + "' emitter.gravity must be in -30..30");
+      if (e.emitDrag < 0.0f || e.emitDrag > 10.0f)
+        throw std::runtime_error("scene: entity '" + e.id + "' emitter.drag must be in 0..10");
       if (!(e.emitRate > 0.0f)) throw std::runtime_error("scene: entity '" + e.id + "' emitter.rate must be > 0");
       if (!(e.emitLife > 0.0f)) throw std::runtime_error("scene: entity '" + e.id + "' emitter.life must be > 0");
       if (e.emitSpeed < 0.0f) throw std::runtime_error("scene: entity '" + e.id + "' emitter.speed must be >= 0");

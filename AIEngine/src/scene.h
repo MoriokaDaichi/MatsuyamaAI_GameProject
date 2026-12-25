@@ -124,6 +124,8 @@ struct EntityDef {
   float emitSize = 0.11f;   // particle scale (diamond mesh)
   float emitRise = 0.4f;    // upward drift added to launch velocity (m/s)
   float emitRadius = 0.3f;  // spawn sphere radius around entity pos
+  float emitGravity = 0.0f; // vertical acceleration (m/s^2, negative = fall)
+  float emitDrag = 0.0f;    // velocity damping per second (0 = none)
 
   // motion (decorative)
   float bobAmp = 0.0f;
