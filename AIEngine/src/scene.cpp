@@ -115,8 +115,8 @@ void saveScene(const SceneDef& s, const std::string& path) {
   if (s.render.saturation != 1.0f) rd.set("saturation", num(s.render.saturation));
   if (s.render.contrast != 1.0f) rd.set("contrast", num(s.render.contrast));
   if (!s.render.fxaa) rd.set("fxaa", Json::makeBool(false));
-  if (s.render.bloom != 0.55f) rd.set("bloom", num(s.render.bloom));
-  if (s.render.bloomThreshold != 0.65f) rd.set("bloomThreshold", num(s.render.bloomThreshold));
+  if (s.render.bloom != 0.25f) rd.set("bloom", num(s.render.bloom));
+  if (s.render.bloomThreshold != 0.85f) rd.set("bloomThreshold", num(s.render.bloomThreshold));
   if (s.render.anisotropy != 8) rd.set("anisotropy", Json::makeNumber(s.render.anisotropy));
   if (!s.render.lights.empty()) {
     Json la = Json::makeArray();
@@ -219,6 +219,7 @@ void saveScene(const SceneDef& s, const std::string& path) {
     ej.set("transform", t);
     ej.set("color", vec3Json(e.color));
     ej.set("emissive", vec3Json(e.emissive));
+    if (e.emissiveIntensity != 1.0f) ej.set("emissiveIntensity", num(e.emissiveIntensity));
     if (e.metallic != 0.0f) ej.set("metallic", num(e.metallic));
     if (e.roughness != 0.5f) ej.set("roughness", num(e.roughness));
     if (e.opacity != 1.0f) ej.set("opacity", num(e.opacity));
@@ -675,6 +676,13 @@ SceneDef loadScene(const std::string& path) {
     }
     e.color = readVec3(ej, "color", e.color);
     e.emissive = readVec3(ej, "emissive", e.emissive);
+    if (ej.has("emissiveIntensity")) {
+      if (!ej.at("emissiveIntensity").isNumber())
+        throw std::runtime_error("scene: entity '" + e.id + "' emissiveIntensity must be a number");
+      e.emissiveIntensity = ej.at("emissiveIntensity").f(1.0f);
+      if (e.emissiveIntensity < 0.0f || e.emissiveIntensity > 20.0f)
+        throw std::runtime_error("scene: entity '" + e.id + "' emissiveIntensity must be in 0..20");
+    }
     if (ej.has("metallic")) {
       if (!ej.at("metallic").isNumber()) throw std::runtime_error("scene: entity '" + e.id + "' metallic must be a number");
       e.metallic = ej.at("metallic").f(0.0f);

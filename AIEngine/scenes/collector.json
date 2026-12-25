@@ -26,7 +26,7 @@
     "sunColor": [1.0, 0.90, 0.78], "sunIntensity": 3.1,
     "fogDensity": 0.013,
     "exposure": 1.1, "saturation": 1.08, "contrast": 1.05,
-    "fxaa": true, "bloom": 0.6, "bloomThreshold": 0.62,
+    "fxaa": true, "bloom": 0.25, "bloomThreshold": 0.85,
     "lights": [
       { "type": "point", "pos": [-5.0, 4.8, 2.5], "color": [1.0, 0.42, 0.18], "intensity": 1.8, "range": 18.0 },
       { "type": "point", "pos": [5.5, 4.2, -3.5], "color": [0.22, 0.66, 1.0], "intensity": 1.7, "range": 20.0 },

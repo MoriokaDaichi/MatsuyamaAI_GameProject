@@ -31,6 +31,7 @@ struct DrawItem {
   Vec3 scale{1.0f, 1.0f, 1.0f};
   Vec3 color{1.0f, 1.0f, 1.0f};
   Vec3 emissive{0.0f, 0.0f, 0.0f};
+  float emissiveIntensity = 1.0f;  // Sprint 26: HDR linear emissive multiplier
   float metallic = 0.0f;  // 0 = dielectric, 1 = metal
   float roughness = 0.5f; // 0 = mirror, 1 = rough
   float opacity = 1.0f;   // 1 = opaque; < 1 = alpha-blended (procedural meshes only)
@@ -75,6 +76,7 @@ struct Particle {
   Vec3 vel;
   Vec3 color{1.0f, 1.0f, 1.0f};
   Vec3 emissive{0.0f, 0.0f, 0.0f};
+  float emissiveIntensity = 1.0f;  // inherited from the emitter entity (Sprint 26)
   float age = 0.0f;
   float life = 1.0f;
   float size = 0.1f;

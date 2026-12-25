@@ -30,9 +30,9 @@ cbuffer Object : register(b1)
 
 cbuffer Material : register(b2)
 {
-    float4 gColor;         // rgb: base color (multiplied with texture, sRGB-authored); a: glTF normal-map flip flag
+    float4 gColor;         // rgb: base color (sRGB-authored); a: glTF normal-map flip flag
     float4 gMaterial;      // x: metallic, y: roughness, z: normal-map flag, w: ORM mode (0 none, 1 rough/metal, 2 +AO)
-    float4 gExtra;         // x: opacity (1 = opaque; < 1 for alpha-blended transparent pass)
+    float4 gExtra;         // x: opacity (1 = opaque; < 1 for alpha-blended transparent pass), y: emissiveIntensity (Sprint 26)
 };
 
 cbuffer Material2 : register(b3)
@@ -41,12 +41,14 @@ cbuffer Material2 : register(b3)
 };
 
 // Sprint 24: instanced draws. gInstanceMode==0 uses the b1/b2/b3 root constants (legacy/single draws);
-// gInstanceMode==1 reads per-instance model matrix, color (a = glTF normal flip) and emissive (w = flags).
+// gInstanceMode==1 reads per-instance model matrix, color (a = glTF normal flip), emissive (w = flags)
+// and extra (x = emissiveIntensity, Sprint 26).
 struct InstanceData
 {
     float4x4 model;
     float4 color;
     float4 emissive;
+    float4 extra;
 };
 StructuredBuffer<InstanceData> gInstances : register(t6);
 cbuffer DrawParams : register(b6)
@@ -113,13 +115,15 @@ float3 toneMap(float3 x)
     return saturate(n / d);
 }
 
+// Sprint 26: scene-referred linear grade shared by the separate tone-map pass.
 // Exposure -> ACES-like tone map -> display gamma -> saturation (Rec.709 luma) -> contrast around display mid-gray 0.5.
-float3 grade(float3 linearColor)
+// This is the only place HDR linear radiance is converted to 8-bit display color.
+float3 tonemapGrade(float3 linearColor, float4 gradeParams)
 {
-    float3 c = toGamma(toneMap(linearColor * max(gGrade.x, 0.0001)));
+    float3 c = toGamma(toneMap(linearColor * max(gradeParams.x, 0.0001)));
     float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
-    c = lerp(float3(luma, luma, luma), c, gGrade.y);
-    return saturate((c - 0.5) * gGrade.z + 0.5);
+    c = lerp(float3(luma, luma, luma), c, gradeParams.y);
+    return saturate((c - 0.5) * gradeParams.z + 0.5);
 }
 
 // 3x3 PCF shadow lookup: returns 0 (in shadow) .. 1 (lit).
@@ -216,6 +220,7 @@ struct PSInput
     float3 worldPos : TEXCOORD0;
     float3 nrm : TEXCOORD1;
     float2 uv : TEXCOORD2;
+    float emissiveIntensity : TEXCOORD3;
     float4 color : COLOR0;
     float4 emissive : COLOR1;
 };
@@ -225,12 +230,14 @@ PSInput VSMain(VSInput input, uint instId : SV_InstanceID)
     float4x4 model = gModel;
     float4 color = gColor;
     float4 emissive = gEmissive;
+    float emissiveIntensity = gExtra.y;
     if (gInstanceMode != 0)
     {
         InstanceData inst = gInstances[gInstanceStart + instId];
         model = inst.model;
         color = inst.color;
         emissive = inst.emissive;
+        emissiveIntensity = inst.extra.x;
     }
     PSInput o;
     float4 world = mul(float4(input.pos, 1.0), model);
@@ -240,6 +247,7 @@ PSInput VSMain(VSInput input, uint instId : SV_InstanceID)
     o.uv = input.uv;
     o.color = color;
     o.emissive = emissive;
+    o.emissiveIntensity = max(emissiveIntensity, 0.0);
     return o;
 }
 
@@ -249,7 +257,8 @@ float4 PSMain(PSInput input) : SV_TARGET
     float3 baseSrgb = input.color.rgb * texRgb;
 
     // Emissive colors are authored like bright display colors; convert them to linear radiance.
-    float3 emissiveLin = toLinear(saturate(input.emissive.rgb)) * kEmissiveGain;
+    // Sprint 26: keep HDR values (> 1) linear and multiply by emissiveIntensity (no saturate here).
+    float3 emissiveLin = toLinear(max(input.emissive.rgb, 0.0)) * (kEmissiveGain * input.emissiveIntensity);
 
     int flags = (int)(input.emissive.w + 0.5);
     if ((flags & 1) != 0)
@@ -352,7 +361,8 @@ float4 PSMain(PSInput input) : SV_TARGET
     float fog = saturate(1.0 - exp(-distCam * gSunDir.w));
     color = lerp(color, toLinear(gFogColor.rgb), fog);
 
-    return float4(grade(color), saturate(gExtra.x));
+    // Sprint 26: write linear HDR radiance to the R16G16B16A16_FLOAT scene target (no grade/saturate here).
+    return float4(color, saturate(gExtra.x));
 }
 
 // ------------------------------------------------------------------ Shadow depth pass
@@ -423,7 +433,8 @@ float4 SkyPSMain(SkyVSOut input) : SV_TARGET
         sky += float3(0.7, 0.8, 1.0) * star * 0.55 * saturate(dir.y * 3.0);
     }
 
-    return float4(grade(sky), 1.0);
+    // Sprint 26: linear HDR sky; exposure/tonemap/gamma are applied in the separate tone-map pass.
+    return float4(max(sky, 0.0), 1.0);
 }
 
 // ------------------------------------------------------------------ HUD / 2D UI pass
@@ -472,6 +483,7 @@ struct ParticleVSOut
 {
     float4 sv : SV_POSITION;
     float2 uv : TEXCOORD0;
+    float emissiveIntensity : TEXCOORD1;
     float4 color : COLOR0;
     float4 emissive : COLOR1;
 };
@@ -481,12 +493,14 @@ ParticleVSOut ParticleVSMain(VSInput input, uint instId : SV_InstanceID)
     float4x4 model = gModel;
     float4 color = gColor;
     float4 emissive = gEmissive;
+    float emissiveIntensity = gExtra.y;
     if (gInstanceMode != 0)
     {
         InstanceData inst = gInstances[gInstanceStart + instId];
         model = inst.model;
         color = inst.color;
         emissive = inst.emissive;
+        emissiveIntensity = inst.extra.x;
     }
     float3 center = float3(model._m30, model._m31, model._m32);
     float sx = length(float3(model._m00, model._m01, model._m02));
@@ -495,6 +509,7 @@ ParticleVSOut ParticleVSMain(VSInput input, uint instId : SV_InstanceID)
     ParticleVSOut o;
     o.sv = mul(float4(world, 1.0), gViewProj);
     o.uv = input.uv;
+    o.emissiveIntensity = max(emissiveIntensity, 0.0);
     o.color = color;
     o.emissive = emissive;
     return o;
@@ -506,20 +521,24 @@ float4 ParticlePSMain(ParticleVSOut input) : SV_TARGET
     float r = saturate(1.0 - length(q));
     float glow = r * r;
     float3 baseLin = toLinear(saturate(input.color.rgb));
-    float3 emLin = toLinear(saturate(input.emissive.rgb)) * (kEmissiveGain * 1.5);
+    // Sprint 26: linear HDR additive glow (no saturate/tone map here; tonemapped by the post pass).
+    float3 emLin = toLinear(max(input.emissive.rgb, 0.0)) * (kEmissiveGain * 1.5 * input.emissiveIntensity);
     float3 col = (baseLin * 0.55 + emLin) * glow;
-    return float4(col, 1.0);
+    return float4(max(col, 0.0), 1.0);
 }
 
-// ------------------------------------------------------------------ Post pass (Sprint 9: FXAA + lightweight bloom)
-// Separate root signature: b5 root constants, t5 sceneColor_ SRV, s5 linear-clamp sampler.
+// ------------------------------------------------------------------ Post passes (Sprint 26: HDR bloom -> tone map -> FXAA)
+// Separate root signature: b5 root constants (16 dwords), t5 source SRV table, t6 bloom SRV table, static s5 linear clamp.
 cbuffer PostConstants : register(b5)
 {
-    float4 gPost;   // x: texel size X, y: texel size Y, z: bloom strength (0 = off), w: bloom threshold
-    float4 gPost2;  // x: FXAA enabled (0/1)
+    float4 gPost;   // x: source texel X, y: source texel Y, z: bloom strength, w: HDR linear bloom threshold
+    float4 gPost2;  // x: FXAA enabled (0/1), y: exposure, z: saturation, w: contrast
+    float4 gPost3;  // x: bloom upsample weight, yzw reserved
+    float4 gPost4;  // reserved
 };
 
-Texture2D gPostSource : register(t5);
+Texture2D gPostSource : register(t5);   // HDR scene target (bloom / tone map) or LDR image (FXAA)
+Texture2D gPostBloom : register(t6);    // HDR bloom accumulation (tone map)
 SamplerState gPostSampler : register(s5);
 
 struct PostVSOut
@@ -539,16 +558,101 @@ PostVSOut PostVSMain(uint vid : SV_VertexID)
 
 static const float3 kLuma = float3(0.299, 0.587, 0.114);
 
-// FXAA 3.11-style edge-directed blur over the tone-mapped LDR image.
-float3 postFxaa(float2 uv, float2 texel)
+float3 samplePost(float2 uv)
 {
-    float3 rgbM = gPostSource.Sample(gPostSampler, uv).rgb;
-    if (gPost2.x < 0.5) return rgbM;
+    return max(gPostSource.SampleLevel(gPostSampler, uv, 0).rgb, 0.0);
+}
 
-    float3 rgbNW = gPostSource.Sample(gPostSampler, uv + float2(-1.0, -1.0) * texel).rgb;
-    float3 rgbNE = gPostSource.Sample(gPostSampler, uv + float2(1.0, -1.0) * texel).rgb;
-    float3 rgbSW = gPostSource.Sample(gPostSampler, uv + float2(-1.0, 1.0) * texel).rgb;
-    float3 rgbSE = gPostSource.Sample(gPostSampler, uv + float2(1.0, 1.0) * texel).rgb;
+// Bright-pass with soft knee on linear HDR luminance.
+float3 prefilterSample(float2 uv)
+{
+    float3 c = samplePost(uv);
+    float br = max(c.r, max(c.g, c.b));
+    float knee = max(gPost.w * 0.5, 1e-4);
+    float soft = clamp(br - gPost.w + knee, 0.0, 2.0 * knee);
+    soft = soft * soft / (4.0 * knee);
+    float contrib = max(soft, br - gPost.w) / max(br, 1e-4);
+    return c * contrib;
+}
+
+// Bright-pass + half-resolution downsample (4 bilinear taps covering the 2x2 footprint).
+float4 BloomPrefilterPSMain(PostVSOut input) : SV_TARGET
+{
+    float2 texel = gPost.xy;
+    float2 uv = input.uv;
+    float3 sum = prefilterSample(uv + texel * float2(-0.5, -0.5)) +
+                 prefilterSample(uv + texel * float2(0.5, -0.5)) +
+                 prefilterSample(uv + texel * float2(-0.5, 0.5)) +
+                 prefilterSample(uv + texel * float2(0.5, 0.5));
+    return float4(sum * 0.25, 1.0);
+}
+
+// 13-tap progressive downsample (weights sum to 1).
+float4 BloomDownPSMain(PostVSOut input) : SV_TARGET
+{
+    float2 texel = gPost.xy;
+    float2 uv = input.uv;
+    float3 A = samplePost(uv + texel * float2(-2.0, -2.0));
+    float3 B = samplePost(uv + texel * float2(0.0, -2.0));
+    float3 C = samplePost(uv + texel * float2(2.0, -2.0));
+    float3 D = samplePost(uv + texel * float2(-2.0, 0.0));
+    float3 E = samplePost(uv);
+    float3 F = samplePost(uv + texel * float2(2.0, 0.0));
+    float3 G = samplePost(uv + texel * float2(-2.0, 2.0));
+    float3 H = samplePost(uv + texel * float2(0.0, 2.0));
+    float3 I = samplePost(uv + texel * float2(2.0, 2.0));
+    float3 J = samplePost(uv + texel * float2(-1.0, -1.0));
+    float3 K = samplePost(uv + texel * float2(1.0, -1.0));
+    float3 L = samplePost(uv + texel * float2(-1.0, 1.0));
+    float3 M = samplePost(uv + texel * float2(1.0, 1.0));
+    float3 res = E * 0.125 + (A + C + G + I) * 0.03125 + (B + D + F + H) * 0.0625 + (J + K + L + M) * 0.125;
+    return float4(res, 1.0);
+}
+
+// 3x3 tent upsample; the pipeline adds the result onto the next larger mip (ONE/ONE additive blend).
+float4 BloomUpPSMain(PostVSOut input) : SV_TARGET
+{
+    float2 texel = gPost.xy;
+    float2 uv = input.uv;
+    float3 c = samplePost(uv) * 4.0;
+    c += (samplePost(uv + texel * float2(-1.0, 0.0)) + samplePost(uv + texel * float2(1.0, 0.0)) +
+          samplePost(uv + texel * float2(0.0, -1.0)) + samplePost(uv + texel * float2(0.0, 1.0))) * 2.0;
+    c += samplePost(uv + texel * float2(-1.0, -1.0)) + samplePost(uv + texel * float2(1.0, -1.0)) +
+         samplePost(uv + texel * float2(-1.0, 1.0)) + samplePost(uv + texel * float2(1.0, 1.0));
+    return float4(c * (0.0625 * max(gPost3.x, 0.0)), 1.0);
+}
+
+// HDR scene + HDR bloom -> exposure / ACES tone map / gamma / saturation / contrast. Only 8-bit conversion point.
+float4 TonemapPSMain(PostVSOut input) : SV_TARGET
+{
+    float3 hdr = samplePost(input.uv);
+    float3 bloom = 0.0;
+    if (gPost.z > 0.0)
+    {
+        bloom = max(gPostBloom.SampleLevel(gPostSampler, input.uv, 0).rgb, 0.0);
+    }
+    float3 combined = max(hdr + bloom * gPost.z, 0.0);
+    float3 ldr = tonemapGrade(combined, float4(gPost2.yzw, 1.0));
+    return float4(ldr, 1.0);
+}
+
+// FXAA 3.11-style edge-directed blend on the tone-mapped LDR image (after the tone-map pass).
+float3 fxaaSample(float2 uv)
+{
+    return gPostSource.SampleLevel(gPostSampler, uv, 0).rgb;
+}
+
+float4 FxaaPSMain(PostVSOut input) : SV_TARGET
+{
+    float2 uv = input.uv;
+    float2 texel = gPost.xy;
+    float3 rgbM = fxaaSample(uv);
+    if (gPost2.x < 0.5) return float4(rgbM, 1.0);
+
+    float3 rgbNW = fxaaSample(uv + float2(-1.0, -1.0) * texel);
+    float3 rgbNE = fxaaSample(uv + float2(1.0, -1.0) * texel);
+    float3 rgbSW = fxaaSample(uv + float2(-1.0, 1.0) * texel);
+    float3 rgbSE = fxaaSample(uv + float2(1.0, 1.0) * texel);
 
     float lumaM = dot(rgbM, kLuma);
     float lumaNW = dot(rgbNW, kLuma);
@@ -557,7 +661,7 @@ float3 postFxaa(float2 uv, float2 texel)
     float lumaSE = dot(rgbSE, kLuma);
     float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
     float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
-    if ((lumaMax - lumaMin) < max(0.0312, lumaMax * 0.125)) return rgbM;
+    if ((lumaMax - lumaMin) < max(0.0312, lumaMax * 0.125)) return float4(rgbM, 1.0);
 
     float2 dir;
     dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
@@ -566,38 +670,9 @@ float3 postFxaa(float2 uv, float2 texel)
     float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
     dir = clamp(dir * rcpDirMin, float2(-8.0, -8.0), float2(8.0, 8.0)) * texel;
 
-    float3 rgbA = 0.5 * (gPostSource.Sample(gPostSampler, uv + dir * (1.0 / 3.0 - 0.5)).rgb +
-                         gPostSource.Sample(gPostSampler, uv + dir * (2.0 / 3.0 - 0.5)).rgb);
-    float3 rgbB = rgbA * 0.5 + 0.25 * (gPostSource.Sample(gPostSampler, uv - dir * 0.5).rgb +
-                                       gPostSource.Sample(gPostSampler, uv + dir * 0.5).rgb);
+    float3 rgbA = 0.5 * (fxaaSample(uv + dir * (1.0 / 3.0 - 0.5)) + fxaaSample(uv + dir * (2.0 / 3.0 - 0.5)));
+    float3 rgbB = rgbA * 0.5 + 0.25 * (fxaaSample(uv - dir * 0.5) + fxaaSample(uv + dir * 0.5));
     float lumaB = dot(rgbB, kLuma);
-    if (lumaB < lumaMin || lumaB > lumaMax) return rgbA;
-    return rgbB;
-}
-
-// Lightweight single-pass bloom: 8 radial directions x 2 radii, bright-pass on LDR luminance.
-float3 postBloom(float2 uv, float2 texel)
-{
-    if (gPost.z <= 0.0) return 0.0;
-    float3 acc = 0.0;
-    [unroll] for (int i = 0; i < 8; ++i)
-    {
-        float ang = i * 0.78539816;
-        float2 d = float2(cos(ang), sin(ang)) * texel;
-        float3 c1 = gPostSource.Sample(gPostSampler, uv + d * 5.0).rgb;
-        float3 c2 = gPostSource.Sample(gPostSampler, uv + d * 13.0).rgb;
-        float b1 = max(dot(c1, kLuma) - gPost.w, 0.0);
-        float b2 = max(dot(c2, kLuma) - gPost.w, 0.0);
-        acc += c1 * b1 + c2 * (b2 * 0.65);
-    }
-    return acc * (gPost.z * 0.125);
-}
-
-float4 PostPSMain(PostVSOut input) : SV_TARGET
-{
-    float2 uv = input.uv;
-    float2 texel = gPost.xy;
-    float3 col = postFxaa(uv, texel);
-    col += postBloom(uv, texel);
-    return float4(saturate(col), 1.0);
+    if (lumaB < lumaMin || lumaB > lumaMax) return float4(rgbA, 1.0);
+    return float4(rgbB, 1.0);
 }

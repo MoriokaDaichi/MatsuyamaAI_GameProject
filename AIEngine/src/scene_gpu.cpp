@@ -27,9 +27,17 @@ using namespace DirectX;
 namespace {
 
 constexpr DXGI_FORMAT kColorFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
+constexpr DXGI_FORMAT kHdrColorFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;  // Sprint 26 HDR scene target
 constexpr DXGI_FORMAT kDepthFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
 constexpr UINT kShadowSize = 2048;
 constexpr UINT kSrvHeapSize = 2048;
+constexpr UINT kPostBloomCount = 6;  // must match SceneGpu::kBloomMips
+constexpr UINT kPostSrvScene = 0;    // postSrvHeap_ layout: sceneColor_, bloom mips, ldrTarget_
+constexpr UINT kPostSrvBloom0 = 1;
+constexpr UINT kPostSrvLdr = 1 + kPostBloomCount;
+constexpr UINT kRtvScene = 1;        // rtvHeap_ layout: offscreen_, scene target, ldrTarget_, bloom mips
+constexpr UINT kRtvLdr = 2;
+constexpr UINT kRtvBloom0 = 3;
 constexpr UINT kDsvCount = 2;
 constexpr float kShadowExtent = 26.0f;
 constexpr float kShadowDepthRange = 140.0f;
@@ -602,6 +610,24 @@ D3D12_GPU_DESCRIPTOR_HANDLE SceneGpu::samplerGpu(UINT index) const {
   return h;
 }
 
+D3D12_CPU_DESCRIPTOR_HANDLE SceneGpu::rtvCpu(UINT index) const {
+  D3D12_CPU_DESCRIPTOR_HANDLE h = rtvHeap_->GetCPUDescriptorHandleForHeapStart();
+  h.ptr += static_cast<SIZE_T>(index) * rtvInc_;
+  return h;
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE SceneGpu::postSrvCpu(UINT index) const {
+  D3D12_CPU_DESCRIPTOR_HANDLE h = postSrvHeap_->GetCPUDescriptorHandleForHeapStart();
+  h.ptr += static_cast<SIZE_T>(index) * postSrvInc_;
+  return h;
+}
+
+D3D12_GPU_DESCRIPTOR_HANDLE SceneGpu::postSrvGpu(UINT index) const {
+  D3D12_GPU_DESCRIPTOR_HANDLE h = postSrvHeap_->GetGPUDescriptorHandleForHeapStart();
+  h.ptr += static_cast<UINT64>(index) * postSrvInc_;
+  return h;
+}
+
 void SceneGpu::addAssetMessage(const std::string& msg) {
   // Keep only the most recent messages so a broken asset does not grow memory forever.
   if (assetMessages_.size() >= 32) assetMessages_.erase(assetMessages_.begin());
@@ -680,7 +706,11 @@ void SceneGpu::shutdown() {
   mipTextureCount_ = 0;
   pso_.Reset();
   skyPso_.Reset();
-  postPso_.Reset();
+  bloomPrefilterPso_.Reset();
+  bloomDownPso_.Reset();
+  bloomUpPso_.Reset();
+  tonemapPso_.Reset();
+  fxaaPso_.Reset();
   particlePso_.Reset();
   transparentPso_.Reset();
   shadowPso_.Reset();
@@ -690,6 +720,8 @@ void SceneGpu::shutdown() {
   depth_.Reset();
   sceneColorMsaa_.Reset();
   sceneColor_.Reset();
+  ldrTarget_.Reset();
+  for (UINT i = 0; i < kBloomMips; ++i) bloomMips_[i].Reset();
   offscreen_.Reset();
   postSrvHeap_.Reset();
   samplerHeap_.Reset();
@@ -1357,6 +1389,12 @@ void SceneGpu::swapWith(SceneGpu& other) noexcept {
   swap(offscreen_, other.offscreen_);
   swap(sceneColor_, other.sceneColor_);
   swap(sceneColorMsaa_, other.sceneColorMsaa_);
+  swap(ldrTarget_, other.ldrTarget_);
+  for (UINT i = 0; i < kBloomMips; ++i) {
+    swap(bloomMips_[i], other.bloomMips_[i]);
+    swap(bloomState_[i], other.bloomState_[i]);
+  }
+  swap(ldrState_, other.ldrState_);
   swap(depth_, other.depth_);
   swap(shadowMap_, other.shadowMap_);
   swap(rtvHeap_, other.rtvHeap_);
@@ -1365,6 +1403,7 @@ void SceneGpu::swapWith(SceneGpu& other) noexcept {
   swap(postSrvHeap_, other.postSrvHeap_);
   swap(samplerHeap_, other.samplerHeap_);
   swap(srvInc_, other.srvInc_);
+  swap(postSrvInc_, other.postSrvInc_);
   swap(samplerInc_, other.samplerInc_);
   swap(dsvInc_, other.dsvInc_);
   swap(rtvInc_, other.rtvInc_);
@@ -1373,7 +1412,11 @@ void SceneGpu::swapWith(SceneGpu& other) noexcept {
   swap(postRootSig_, other.postRootSig_);
   swap(pso_, other.pso_);
   swap(skyPso_, other.skyPso_);
-  swap(postPso_, other.postPso_);
+  swap(bloomPrefilterPso_, other.bloomPrefilterPso_);
+  swap(bloomDownPso_, other.bloomDownPso_);
+  swap(bloomUpPso_, other.bloomUpPso_);
+  swap(tonemapPso_, other.tonemapPso_);
+  swap(fxaaPso_, other.fxaaPso_);
   swap(particlePso_, other.particlePso_);
   swap(transparentPso_, other.transparentPso_);
   swap(shadowPso_, other.shadowPso_);
@@ -1481,7 +1524,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
   {
     D3D12_DESCRIPTOR_HEAP_DESC rtvHd{};
     rtvHd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-    rtvHd.NumDescriptors = 2;  // 0 = final offscreen (post+HUD), 1 = sceneColor (3D scene before post)
+    rtvHd.NumDescriptors = 3 + kBloomMips;  // 0 final offscreen, 1 HDR scene, 2 LDR tone-map target, 3.. bloom mips
     check(device_->CreateDescriptorHeap(&rtvHd, IID_PPV_ARGS(rtvHeap_.GetAddressOf())), "SceneGpu create RTV heap");
     rtvInc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     D3D12_DESCRIPTOR_HEAP_DESC dsvHd{};
@@ -1496,12 +1539,13 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     check(device_->CreateDescriptorHeap(&srvHd, IID_PPV_ARGS(srvHeap_.GetAddressOf())), "SceneGpu create SRV heap");
     srvInc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
-    // Post-process source (sceneColor_) lives in its own 1-descriptor heap so srvHeap_ indices stay unchanged.
+    // Post-process source SRVs (sceneColor_, bloom mips, ldrTarget_) live in their own heap so srvHeap_ indices stay unchanged.
     D3D12_DESCRIPTOR_HEAP_DESC postHd{};
     postHd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    postHd.NumDescriptors = 1;
+    postHd.NumDescriptors = 2 + kPostBloomCount;
     postHd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     check(device_->CreateDescriptorHeap(&postHd, IID_PPV_ARGS(postSrvHeap_.GetAddressOf())), "SceneGpu create post SRV heap");
+    postSrvInc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
     // Sprint 25: sampler heap holds one sampler per anisotropy level 1..16 (slot 0 = trilinear).
     D3D12_DESCRIPTOR_HEAP_DESC smpHd{};
@@ -1555,15 +1599,16 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     device_->CreateRenderTargetView(offscreen_.Get(), nullptr, rtvHeap_->GetCPUDescriptorHandleForHeapStart());
   }
 
-  // ----- 3D scene target (Sprint 9/10): render into 4x MSAA sceneColorMsaa_ when supported, resolve to sceneColor_,
-  //       then the post pass samples sceneColor_ and writes the final offscreen target.
+  // ----- 3D scene target (Sprint 26 HDR): render linear radiance into a 4x MSAA R16G16B16A16_FLOAT target when
+  //       supported, resolve to 1x sceneColor_, bloom chain + tone map to ldrTarget_, FXAA to offscreen_.
+  static_assert(kBloomMips == kPostBloomCount, "bloom level count mismatch");
   {
-    // Pick 4x MSAA only when the device supports it for both the color and depth formats.
+    // Pick 4x MSAA only when the device supports it for both the HDR color and depth formats.
     msaaSamples_ = 1;
     D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS q{};
     q.SampleCount = 4;
     q.Flags = D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE;
-    q.Format = kColorFormat;
+    q.Format = kHdrColorFormat;
     const bool color4x = SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &q, sizeof(q))) &&
                          q.NumQualityLevels > 0;
     q = {};
@@ -1574,13 +1619,11 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
                          q.NumQualityLevels > 0;
     if (color4x && depth4x) msaaSamples_ = 4;
 
-    D3D12_RESOURCE_DESC sd = tex2dDesc(static_cast<UINT64>(width_), static_cast<UINT64>(height_), kColorFormat,
+    D3D12_RESOURCE_DESC sd = tex2dDesc(static_cast<UINT64>(width_), static_cast<UINT64>(height_), kHdrColorFormat,
                                        D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
     check(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &sd, D3D12_RESOURCE_STATE_RENDER_TARGET,
                                            nullptr, IID_PPV_ARGS(sceneColor_.GetAddressOf())),
           "SceneGpu create scene color target");
-    D3D12_CPU_DESCRIPTOR_HANDLE h1 = rtvHeap_->GetCPUDescriptorHandleForHeapStart();
-    h1.ptr += rtvInc_;  // RTV slot 1 = 3D scene (MSAA target or direct sceneColor_)
     if (msaaSamples_ > 1) {
       D3D12_RESOURCE_DESC mdesc = sd;
       mdesc.SampleDesc.Count = msaaSamples_;
@@ -1588,19 +1631,43 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
       check(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &mdesc, D3D12_RESOURCE_STATE_RENDER_TARGET,
                                              nullptr, IID_PPV_ARGS(sceneColorMsaa_.GetAddressOf())),
             "SceneGpu create MSAA scene color target");
-      device_->CreateRenderTargetView(sceneColorMsaa_.Get(), nullptr, h1);
+      device_->CreateRenderTargetView(sceneColorMsaa_.Get(), nullptr, rtvCpu(kRtvScene));
       msaaState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
     } else {
-      device_->CreateRenderTargetView(sceneColor_.Get(), nullptr, h1);
+      device_->CreateRenderTargetView(sceneColor_.Get(), nullptr, rtvCpu(kRtvScene));
     }
-
-    D3D12_SHADER_RESOURCE_VIEW_DESC ssd{};
-    ssd.Format = kColorFormat;
-    ssd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-    ssd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    ssd.Texture2D.MipLevels = 1;
-    device_->CreateShaderResourceView(sceneColor_.Get(), &ssd, postSrvHeap_->GetCPUDescriptorHandleForHeapStart());
     sceneState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+
+    auto makePostSrv = [&](ID3D12Resource* res, DXGI_FORMAT fmt, UINT index) {
+      D3D12_SHADER_RESOURCE_VIEW_DESC ssd{};
+      ssd.Format = fmt;
+      ssd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+      ssd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+      ssd.Texture2D.MipLevels = 1;
+      device_->CreateShaderResourceView(res, &ssd, postSrvCpu(index));
+    };
+    makePostSrv(sceneColor_.Get(), kHdrColorFormat, kPostSrvScene);
+
+    // Tone-mapped / graded LDR target (FXAA input) and the HDR bloom pyramid (half .. 1/64 res).
+    D3D12_RESOURCE_DESC ld = tex2dDesc(static_cast<UINT64>(width_), static_cast<UINT64>(height_), kColorFormat,
+                                       D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+    check(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &ld, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                           nullptr, IID_PPV_ARGS(ldrTarget_.GetAddressOf())),
+          "SceneGpu create LDR tone-map target");
+    device_->CreateRenderTargetView(ldrTarget_.Get(), nullptr, rtvCpu(kRtvLdr));
+    makePostSrv(ldrTarget_.Get(), kColorFormat, kPostSrvLdr);
+    ldrState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    for (UINT i = 0; i < kBloomMips; ++i) {
+      const UINT64 bw = static_cast<UINT64>(std::max(1, width_ >> static_cast<int>(i + 1)));
+      const UINT64 bh = static_cast<UINT64>(std::max(1, height_ >> static_cast<int>(i + 1)));
+      D3D12_RESOURCE_DESC bd = tex2dDesc(bw, bh, kHdrColorFormat, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+      check(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                             nullptr, IID_PPV_ARGS(bloomMips_[i].GetAddressOf())),
+            "SceneGpu create bloom mip target");
+      device_->CreateRenderTargetView(bloomMips_[i].Get(), nullptr, rtvCpu(kRtvBloom0 + i));
+      makePostSrv(bloomMips_[i].Get(), kHdrColorFormat, kPostSrvBloom0 + i);
+      bloomState_[i] = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    }
   }
 
   // ----- Depth targets: main depth (DSV 0) + shadow map (DSV 1 / SRV 0)
@@ -1639,7 +1706,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     shadowState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
   }
 
-  // ----- Frame constant buffer ring (root CBV, 4 x 768 bytes)
+  // ----- Frame constant buffer ring (root CBV, 4 x 1024 bytes)
   {
     const UINT64 cbBytes = static_cast<UINT64>(kFrameSlots) * kFrameCbFloats * sizeof(float);
     D3D12_RESOURCE_DESC cbd = bufferDesc(cbBytes);
@@ -1674,7 +1741,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     instanceMapped_ = static_cast<uint8_t*>(ptr);
   }
 
-  // ----- GPU timestamp query ring (Sprint 21b): 12 timestamps x 4 slots, 256-byte aligned readback slots.
+  // ----- GPU timestamp query ring (Sprint 21b): 18 timestamps x 4 slots, 256-byte aligned readback slots.
   timingEnabled_ = false;
   timestampFreq_ = 0;
   lastSlot_ = 0;
@@ -1717,9 +1784,9 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
 
   // ----- Root signature (v5, Sprint 25 adds a configurable anisotropy sampler table):
   //   param0: root CBV b0 (Frame constants)
-  //   param1..3: root constants b1 (16) / b2 (12: color + material + opacity) / b3 (4: emissive + flags)
+  //   param1..3: root constants b1 (16) / b2 (12: color + material + opacity/emissiveIntensity) / b3 (4: emissive + flags)
   //   param4..7: descriptor tables t0 (base texture), t1 (shadow map), t3 (normal map), t4 (ORM map)
-  //   param8: root SRV t6 (instance data structured buffer; 96-byte stride)
+  //   param8: root SRV t6 (instance data structured buffer; 112-byte stride)
   //   param9: root constants b6 (4 dwords: instance start index, instance mode 0/1, padding)
   //   param10: descriptor table sampler s0 (selected from samplerHeap_ by render.anisotropy)
   //   static sampler s1 (shadow comparison, border white)
@@ -1802,28 +1869,34 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
           "SceneGpu CreateRootSignature");
   }
 
-  // ----- Post-process root signature (Sprint 9):
-  //   param0: root constants b5 (8 dwords: texelX, texelY, bloomStrength, bloomThreshold, fxaaEnabled, 0, 0, 0)
-  //   param1: descriptor table t5 (sceneColor_ SRV)
+  // ----- Post-process root signature (Sprint 26:
+  //   param0: root constants b5 (16 dwords: texelX, texelY, bloomStrength, bloomThreshold, fxaa, exposure,
+  //           saturation, contrast, bloomUpsampleWeight, 7 reserved)
+  //   param1: descriptor table t5 (source SRV: HDR scene / bloom source / LDR image)
+  //   param2: descriptor table t6 (bloom accumulation SRV for the tone-map pass)
   //   static sampler s5 (linear clamp)
   {
-    D3D12_DESCRIPTOR_RANGE range{};
-    range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    range.NumDescriptors = 1;
-    range.BaseShaderRegister = 5;
-    range.RegisterSpace = 0;
-    range.OffsetInDescriptorsFromTableStart = 0;
+    D3D12_DESCRIPTOR_RANGE ranges[2]{};
+    ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[0].NumDescriptors = 1;
+    ranges[0].BaseShaderRegister = 5;
+    ranges[0].RegisterSpace = 0;
+    ranges[0].OffsetInDescriptorsFromTableStart = 0;
+    ranges[1] = ranges[0];
+    ranges[1].BaseShaderRegister = 6;
 
-    D3D12_ROOT_PARAMETER params[2]{};
+    D3D12_ROOT_PARAMETER params[3]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.ShaderRegister = 5;
     params[0].Constants.RegisterSpace = 0;
-    params[0].Constants.Num32BitValues = 8;
+    params[0].Constants.Num32BitValues = 16;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[1].DescriptorTable.NumDescriptorRanges = 1;
-    params[1].DescriptorTable.pDescriptorRanges = &range;
-    params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    for (int i = 0; i < 2; ++i) {
+      params[1 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+      params[1 + i].DescriptorTable.NumDescriptorRanges = 1;
+      params[1 + i].DescriptorTable.pDescriptorRanges = &ranges[i];
+      params[1 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    }
 
     D3D12_STATIC_SAMPLER_DESC sampler{};
     sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -1836,7 +1909,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     D3D12_ROOT_SIGNATURE_DESC rsd{};
-    rsd.NumParameters = 2;
+    rsd.NumParameters = 3;
     rsd.pParameters = params;
     rsd.NumStaticSamplers = 1;
     rsd.pStaticSamplers = &sampler;
@@ -1895,7 +1968,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     pd.IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED;
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pd.NumRenderTargets = 1;
-    pd.RTVFormats[0] = kColorFormat;
+    pd.RTVFormats[0] = kHdrColorFormat;  // Sprint 26: mesh/sky/particle/transparent passes draw HDR linear radiance
     pd.DSVFormat = kDepthFormat;
     pd.SampleDesc.Count = msaaSamples_;
     check(device_->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(pso_.GetAddressOf())), "SceneGpu CreateGraphicsPipelineState");
@@ -1930,27 +2003,48 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     shd.SampleDesc.Count = 1;
     check(device_->CreateGraphicsPipelineState(&shd, IID_PPV_ARGS(shadowPso_.GetAddressOf())), "SceneGpu CreateGraphicsPipelineState (shadow)");
 
-    // Post FX (Sprint 9): full-screen triangle, no depth, FXAA + lightweight bloom.
+    // Post FX (Sprint 26): separate fullscreen passes for the HDR bloom chain, tone map, and FXAA.
     ComPtr<ID3DBlob> postVs = compileShader(src, shaderPath, "PostVSMain", "vs_5_0");
-    ComPtr<ID3DBlob> postPs = compileShader(src, shaderPath, "PostPSMain", "ps_5_0");
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC ppd{};
-    ppd.pRootSignature = postRootSig_.Get();
-    ppd.VS = {postVs->GetBufferPointer(), postVs->GetBufferSize()};
-    ppd.PS = {postPs->GetBufferPointer(), postPs->GetBufferSize()};
-    ppd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-    ppd.SampleMask = UINT_MAX;
-    ppd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-    ppd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-    ppd.RasterizerState.DepthClipEnable = TRUE;
-    ppd.DepthStencilState.DepthEnable = FALSE;
-    ppd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-    ppd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-    ppd.InputLayout = {nullptr, 0};
-    ppd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    ppd.NumRenderTargets = 1;
-    ppd.RTVFormats[0] = kColorFormat;
-    ppd.SampleDesc.Count = 1;
-    check(device_->CreateGraphicsPipelineState(&ppd, IID_PPV_ARGS(postPso_.GetAddressOf())), "SceneGpu CreateGraphicsPipelineState (post)");
+    ComPtr<ID3DBlob> bloomPrePs = compileShader(src, shaderPath, "BloomPrefilterPSMain", "ps_5_0");
+    ComPtr<ID3DBlob> bloomDownPs = compileShader(src, shaderPath, "BloomDownPSMain", "ps_5_0");
+    ComPtr<ID3DBlob> bloomUpPs = compileShader(src, shaderPath, "BloomUpPSMain", "ps_5_0");
+    ComPtr<ID3DBlob> tonemapPs = compileShader(src, shaderPath, "TonemapPSMain", "ps_5_0");
+    ComPtr<ID3DBlob> fxaaPs = compileShader(src, shaderPath, "FxaaPSMain", "ps_5_0");
+    auto makePostPso = [&](const ComPtr<ID3DBlob>& ps, DXGI_FORMAT rtFormat, bool additiveBlend,
+                           ComPtr<ID3D12PipelineState>& out, const char* what) {
+      D3D12_GRAPHICS_PIPELINE_STATE_DESC ppd{};
+      ppd.pRootSignature = postRootSig_.Get();
+      ppd.VS = {postVs->GetBufferPointer(), postVs->GetBufferSize()};
+      ppd.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+      ppd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+      if (additiveBlend) {
+        ppd.BlendState.RenderTarget[0].BlendEnable = TRUE;
+        ppd.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
+        ppd.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_ONE;
+        ppd.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
+        ppd.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
+        ppd.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ONE;
+        ppd.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
+      }
+      ppd.SampleMask = UINT_MAX;
+      ppd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+      ppd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+      ppd.RasterizerState.DepthClipEnable = TRUE;
+      ppd.DepthStencilState.DepthEnable = FALSE;
+      ppd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+      ppd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+      ppd.InputLayout = {nullptr, 0};
+      ppd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+      ppd.NumRenderTargets = 1;
+      ppd.RTVFormats[0] = rtFormat;
+      ppd.SampleDesc.Count = 1;
+      check(device_->CreateGraphicsPipelineState(&ppd, IID_PPV_ARGS(out.GetAddressOf())), what);
+    };
+    makePostPso(bloomPrePs, kHdrColorFormat, false, bloomPrefilterPso_, "SceneGpu CreateGraphicsPipelineState (bloom prefilter)");
+    makePostPso(bloomDownPs, kHdrColorFormat, false, bloomDownPso_, "SceneGpu CreateGraphicsPipelineState (bloom down)");
+    makePostPso(bloomUpPs, kHdrColorFormat, true, bloomUpPso_, "SceneGpu CreateGraphicsPipelineState (bloom up)");
+    makePostPso(tonemapPs, kColorFormat, false, tonemapPso_, "SceneGpu CreateGraphicsPipelineState (tonemap)");
+    makePostPso(fxaaPs, kColorFormat, false, fxaaPso_, "SceneGpu CreateGraphicsPipelineState (fxaa)");
 
     // Additive billboard particles (Sprint 16): main root signature + additive blend, depth test on, depth write off.
     ComPtr<ID3DBlob> particleVs = compileShader(src, shaderPath, "ParticleVSMain", "vs_5_0");
@@ -2312,6 +2406,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
             g.b2[6] = part.hasNormal ? 1.0f : 0.0f;
             g.b2[7] = part.hasOrm ? (part.ormHasAo ? kOrmWithAo : kOrmNoAo) : 0.0f;
             g.b2[8] = 1.0f;
+            g.b2[9] = 1.0f;
             mainGroups.push_back(g);
             modelGroupMap.emplace(key, gi);
           } else {
@@ -2323,6 +2418,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
           data.color = XMFLOAT4(part.baseColor[0] * it.color.x, part.baseColor[1] * it.color.y,
                                 part.baseColor[2] * it.color.z, part.hasNormal ? 1.0f : 0.0f);
           data.emissive = XMFLOAT4(it.emissive.x, it.emissive.y, it.emissive.z, 0.0f);
+          data.extra = XMFLOAT4(it.emissiveIntensity, 0.0f, 0.0f, 0.0f);
           mainInstanceScratch_.push_back(data);
           instanceOwnerScratch_.push_back(static_cast<UINT>(gi));
         }
@@ -2366,6 +2462,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
       g.b2[6] = normalOk ? 1.0f : 0.0f;
       g.b2[7] = ormOk ? kOrmWithAo : 0.0f;
       g.b2[8] = 1.0f;
+      g.b2[9] = 1.0f;
       mainGroups.push_back(g);
       procGroupMap.emplace(key, gi);
     } else {
@@ -2376,6 +2473,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     XMStoreFloat4x4(&data.model, entityMatrix(it));
     data.color = XMFLOAT4(color.x, color.y, color.z, 0.0f);
     data.emissive = XMFLOAT4(it.emissive.x, it.emissive.y, it.emissive.z, it.grid ? 1.0f : 0.0f);
+    data.extra = XMFLOAT4(it.emissiveIntensity, 0.0f, 0.0f, 0.0f);
     mainInstanceScratch_.push_back(data);
     instanceOwnerScratch_.push_back(static_cast<UINT>(gi));
   }
@@ -2393,6 +2491,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     XMStoreFloat4x4(&data.model, entityMatrix(it));
     data.color = XMFLOAT4(it.color.x, it.color.y, it.color.z, 0.0f);
     data.emissive = XMFLOAT4(it.emissive.x, it.emissive.y, it.emissive.z, 0.0f);
+    data.extra = XMFLOAT4(it.emissiveIntensity, 0.0f, 0.0f, 0.0f);
     spriteInstanceScratch_.push_back(data);
   }
 
@@ -2578,7 +2677,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
                                    part.baseColor[2] * it.color.z, part.hasNormal ? 1.0f : 0.0f,
                                    part.metallic, part.roughness, part.hasNormal ? 1.0f : 0.0f,
                                    part.hasOrm ? (part.ormHasAo ? kOrmWithAo : kOrmNoAo) : 0.0f,
-                                   1.0f, 0.0f, 0.0f, 0.0f};
+                                   1.0f, it.emissiveIntensity, 0.0f, 0.0f};
             cmd->SetGraphicsRoot32BitConstants(2, 12, col, 0);
             const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, 0.0f};
             cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);
@@ -2605,7 +2704,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
       const UINT ormSrv = cachedTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk, TextureKind::Orm);
       const float col[12] = {color.x, color.y, color.z, 0.0f, it.metallic, it.roughness,
                              normalOk ? 1.0f : 0.0f, ormOk ? kOrmWithAo : 0.0f,
-                             1.0f, 0.0f, 0.0f, 0.0f};
+                             1.0f, it.emissiveIntensity, 0.0f, 0.0f};
       cmd->SetGraphicsRoot32BitConstants(2, 12, col, 0);
       const float flags = it.grid ? 1.0f : 0.0f;
       const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, flags};
@@ -2660,7 +2759,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
         const UINT ormSrv = cachedTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk, TextureKind::Orm);
         const float col[12] = {it.color.x, it.color.y, it.color.z, 0.0f, it.metallic, it.roughness,
                                normalOk ? 1.0f : 0.0f, ormOk ? kOrmWithAo : 0.0f,
-                               std::clamp(it.opacity, 0.0f, 1.0f), 0.0f, 0.0f, 0.0f};
+                               std::clamp(it.opacity, 0.0f, 1.0f), it.emissiveIntensity, 0.0f, 0.0f};
         cmd->SetGraphicsRoot32BitConstants(2, 12, col, 0);
         const float flags = it.grid ? 1.0f : 0.0f;
         const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, flags};
@@ -2701,7 +2800,8 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
           XMFLOAT4X4 mf;
           XMStoreFloat4x4(&mf, entityMatrix(it));
           cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
-          const float col[12] = {it.color.x, it.color.y, it.color.z, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f};
+          const float col[12] = {it.color.x, it.color.y, it.color.z, 0.0f, 0.0f, 0.0f,
+                                 0.0f, 0.0f, 1.0f, it.emissiveIntensity, 0.0f, 0.0f};
           cmd->SetGraphicsRoot32BitConstants(2, 12, col, 0);
           const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, 0.0f};
           cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);
@@ -2713,50 +2813,156 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     markTimestamp(7);
   }
 
-  // ------------------------------------------------------------ Resolve MSAA + Post pass (FXAA + lightweight bloom)
-  // 3D target -> sceneColor_ (via ResolveSubresource when 4x MSAA is active) -> offscreen_ (HUD is blended on top after).
+  // ------------------------------------------------------------ Resolve HDR scene -> bloom -> tone map -> FXAA (Sprint 26)
+  // Final order: HDR scene -> HDR bloom pyramid -> exposure/ACES/gamma/saturation/contrast (only 8-bit conversion,
+  // into ldrTarget_) -> FXAA (offscreen_) -> HUD (appended below).
   markTimestamp(8);
   if (msaaSamples_ > 1) {
-    D3D12_RESOURCE_BARRIER msb = makeTransition(sceneColorMsaa_.Get(), msaaState_, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
-    cmd->ResourceBarrier(1, &msb);
-    msaaState_ = D3D12_RESOURCE_STATE_RESOLVE_SOURCE;
-    D3D12_RESOURCE_BARRIER rdb = makeTransition(sceneColor_.Get(), sceneState_, D3D12_RESOURCE_STATE_RESOLVE_DEST);
-    cmd->ResourceBarrier(1, &rdb);
-    sceneState_ = D3D12_RESOURCE_STATE_RESOLVE_DEST;
-    cmd->ResolveSubresource(sceneColor_.Get(), 0, sceneColorMsaa_.Get(), 0, kColorFormat);
+    if (msaaState_ != D3D12_RESOURCE_STATE_RESOLVE_SOURCE) {
+      D3D12_RESOURCE_BARRIER msb = makeTransition(sceneColorMsaa_.Get(), msaaState_, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
+      cmd->ResourceBarrier(1, &msb);
+      msaaState_ = D3D12_RESOURCE_STATE_RESOLVE_SOURCE;
+    }
+    if (sceneState_ != D3D12_RESOURCE_STATE_RESOLVE_DEST) {
+      D3D12_RESOURCE_BARRIER rdb = makeTransition(sceneColor_.Get(), sceneState_, D3D12_RESOURCE_STATE_RESOLVE_DEST);
+      cmd->ResourceBarrier(1, &rdb);
+      sceneState_ = D3D12_RESOURCE_STATE_RESOLVE_DEST;
+    }
+    cmd->ResolveSubresource(sceneColor_.Get(), 0, sceneColorMsaa_.Get(), 0, kHdrColorFormat);
     D3D12_RESOURCE_BARRIER rrb = makeTransition(sceneColor_.Get(), D3D12_RESOURCE_STATE_RESOLVE_DEST,
                                                 D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     cmd->ResourceBarrier(1, &rrb);
     sceneState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-  } else {
+  } else if (sceneState_ != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) {
     D3D12_RESOURCE_BARRIER sb = makeTransition(sceneColor_.Get(), sceneState_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     cmd->ResourceBarrier(1, &sb);
     sceneState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
   }
+  markTimestamp(9);
+
+  const float postTexelX = 1.0f / static_cast<float>(width_);
+  const float postTexelY = 1.0f / static_cast<float>(height_);
+  const float bloomStrength = std::clamp(rc.bloom, 0.0f, 3.0f);
+  const float bloomThreshold = std::clamp(rc.bloomThreshold, 0.0f, 1.5f);
+  const float fxaaFlag = rc.fxaa ? 1.0f : 0.0f;
+  const float exposure = std::clamp(rc.exposure, 0.1f, 4.0f);
+  const float saturation = std::clamp(rc.saturation, 0.0f, 2.0f);
+  const float contrast = std::clamp(rc.contrast, 0.5f, 2.0f);
+  auto setPostConstants = [&](const float texelX, const float texelY, const float upWeight) {
+    const float c[16] = {texelX, texelY, bloomStrength, bloomThreshold, fxaaFlag, exposure, saturation, contrast,
+                         upWeight, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    cmd->SetGraphicsRoot32BitConstants(0, 16, c, 0);
+  };
+  auto setPostTarget = [&](UINT rtvIndex, UINT w, UINT h) {
+    const D3D12_CPU_DESCRIPTOR_HANDLE r = rtvCpu(rtvIndex);
+    cmd->OMSetRenderTargets(1, &r, FALSE, nullptr);
+    const D3D12_VIEWPORT pvp{0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f};
+    const D3D12_RECT psc{0, 0, static_cast<LONG>(w), static_cast<LONG>(h)};
+    cmd->RSSetViewports(1, &pvp);
+    cmd->RSSetScissorRects(1, &psc);
+  };
+  auto transitionBloom = [&](UINT i, D3D12_RESOURCE_STATES next) {
+    if (bloomState_[i] != next) {
+      D3D12_RESOURCE_BARRIER b = makeTransition(bloomMips_[i].Get(), bloomState_[i], next);
+      cmd->ResourceBarrier(1, &b);
+      bloomState_[i] = next;
+    }
+  };
+  auto transitionLdr = [&](D3D12_RESOURCE_STATES next) {
+    if (ldrState_ != next) {
+      D3D12_RESOURCE_BARRIER b = makeTransition(ldrTarget_.Get(), ldrState_, next);
+      cmd->ResourceBarrier(1, &b);
+      ldrState_ = next;
+    }
+  };
+
+  // HDR bloom: prefilter to half res, progressive 13-tap downsample, additive tent upsample.
+  markTimestamp(10);
+  if (bloomStrength > 0.0f) {
+    cmd->SetGraphicsRootSignature(postRootSig_.Get());
+    ID3D12DescriptorHeap* bloomHeaps[] = {postSrvHeap_.Get()};
+    cmd->SetDescriptorHeaps(1, bloomHeaps);
+    cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    transitionBloom(0, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const UINT w0 = static_cast<UINT>(std::max(1, width_ / 2));
+    const UINT h0 = static_cast<UINT>(std::max(1, height_ / 2));
+    setPostTarget(kRtvBloom0, w0, h0);
+    cmd->SetPipelineState(bloomPrefilterPso_.Get());
+    setPostConstants(postTexelX, postTexelY, 1.0f);
+    cmd->SetGraphicsRootDescriptorTable(1, postSrvGpu(kPostSrvScene));
+    cmd->SetGraphicsRootDescriptorTable(2, postSrvGpu(kPostSrvScene));
+    cmd->DrawInstanced(3, 1, 0, 0);
+    countDraw(1);
+    for (UINT i = 1; i < kBloomMips; ++i) {
+      transitionBloom(i - 1, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+      transitionBloom(i, D3D12_RESOURCE_STATE_RENDER_TARGET);
+      const UINT dw = static_cast<UINT>(std::max(1, width_ >> static_cast<int>(i + 1)));
+      const UINT dh = static_cast<UINT>(std::max(1, height_ >> static_cast<int>(i + 1)));
+      const UINT sw = static_cast<UINT>(std::max(1, width_ >> static_cast<int>(i)));
+      const UINT sh = static_cast<UINT>(std::max(1, height_ >> static_cast<int>(i)));
+      setPostTarget(kRtvBloom0 + i, dw, dh);
+      cmd->SetPipelineState(bloomDownPso_.Get());
+      setPostConstants(1.0f / static_cast<float>(sw), 1.0f / static_cast<float>(sh), 1.0f);
+      cmd->SetGraphicsRootDescriptorTable(1, postSrvGpu(kPostSrvBloom0 + (i - 1)));
+      cmd->DrawInstanced(3, 1, 0, 0);
+      countDraw(1);
+    }
+    for (int i = static_cast<int>(kBloomMips) - 2; i >= 0; --i) {
+      const UINT ui = static_cast<UINT>(i);
+      transitionBloom(ui + 1, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+      transitionBloom(ui, D3D12_RESOURCE_STATE_RENDER_TARGET);
+      const UINT dw = static_cast<UINT>(std::max(1, width_ >> static_cast<int>(ui + 1)));
+      const UINT dh = static_cast<UINT>(std::max(1, height_ >> static_cast<int>(ui + 1)));
+      const UINT sw = static_cast<UINT>(std::max(1, width_ >> static_cast<int>(ui + 2)));
+      const UINT sh = static_cast<UINT>(std::max(1, height_ >> static_cast<int>(ui + 2)));
+      setPostTarget(kRtvBloom0 + ui, dw, dh);
+      cmd->SetPipelineState(bloomUpPso_.Get());
+      setPostConstants(1.0f / static_cast<float>(sw), 1.0f / static_cast<float>(sh), 1.0f);
+      cmd->SetGraphicsRootDescriptorTable(1, postSrvGpu(kPostSrvBloom0 + ui + 1));
+      cmd->DrawInstanced(3, 1, 0, 0);
+      countDraw(1);
+    }
+    transitionBloom(0, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+  }
+  markTimestamp(11);
+
+  // Tone map / grade: HDR scene + HDR bloom -> 8-bit ldrTarget_ (the only HDR -> 8-bit conversion).
+  markTimestamp(12);
+  transitionLdr(D3D12_RESOURCE_STATE_RENDER_TARGET);
+  setPostTarget(kRtvLdr, static_cast<UINT>(width_), static_cast<UINT>(height_));
+  cmd->SetGraphicsRootSignature(postRootSig_.Get());
+  {
+    ID3D12DescriptorHeap* postHeaps[] = {postSrvHeap_.Get()};
+    cmd->SetDescriptorHeaps(1, postHeaps);
+  }
+  cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  cmd->SetPipelineState(tonemapPso_.Get());
+  setPostConstants(postTexelX, postTexelY, 1.0f);
+  cmd->SetGraphicsRootDescriptorTable(1, postSrvGpu(kPostSrvScene));
+  cmd->SetGraphicsRootDescriptorTable(2, postSrvGpu(kPostSrvBloom0));
+  cmd->DrawInstanced(3, 1, 0, 0);
+  countDraw(1);
+  markTimestamp(13);
+
+  // FXAA on the tone-mapped LDR image -> final offscreen_ target (HUD is blended on top afterwards).
+  markTimestamp(14);
+  transitionLdr(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
   if (state_ != D3D12_RESOURCE_STATE_RENDER_TARGET) {
     D3D12_RESOURCE_BARRIER b = makeTransition(offscreen_.Get(), state_, D3D12_RESOURCE_STATE_RENDER_TARGET);
     cmd->ResourceBarrier(1, &b);
     state_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   }
-  const D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtvHeap_->GetCPUDescriptorHandleForHeapStart();  // slot 0 = final offscreen_
-  cmd->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
-  cmd->RSSetViewports(1, &vp);
-  cmd->RSSetScissorRects(1, &sc);
-  cmd->SetGraphicsRootSignature(postRootSig_.Get());
-  cmd->SetPipelineState(postPso_.Get());
-  ID3D12DescriptorHeap* postHeaps[] = {postSrvHeap_.Get()};
-  cmd->SetDescriptorHeaps(1, postHeaps);
-  const float postConst[8] = {1.0f / static_cast<float>(width_), 1.0f / static_cast<float>(height_),
-                              rc.bloom, rc.bloomThreshold, rc.fxaa ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f};
-  cmd->SetGraphicsRoot32BitConstants(0, 8, postConst, 0);
-  cmd->SetGraphicsRootDescriptorTable(1, postSrvHeap_->GetGPUDescriptorHandleForHeapStart());
-  cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  setPostTarget(0, static_cast<UINT>(width_), static_cast<UINT>(height_));
+  cmd->SetPipelineState(fxaaPso_.Get());
+  setPostConstants(postTexelX, postTexelY, 1.0f);
+  cmd->SetGraphicsRootDescriptorTable(1, postSrvGpu(kPostSrvLdr));
   cmd->DrawInstanced(3, 1, 0, 0);
   countDraw(1);
-  markTimestamp(9);
+  markTimestamp(15);
 
   // ------------------------------------------------------------ HUD / 2D UI pass (alpha blended on top)
-  markTimestamp(10);
+  markTimestamp(16);
+  const D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtvCpu(0);
   const bool hudHasWidgets = hud && ((hud->cfg && !hud->cfg->widgets.empty()) || (hud->debugLines && !hud->debugLines->empty()));
   if (hudHasWidgets && hudGpu_ && hudGpu_->initialized() && fontAtlas_) {
     UINT hudDraws = 0;
@@ -2765,7 +2971,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     frameDrawCalls += hudDraws;
     frameTriangles += hudTris;
   }
-  markTimestamp(11);
+  markTimestamp(17);
   slotDrawCalls_[slot] = frameDrawCalls;
   slotTriangles_[slot] = frameTriangles;
   slotCulledView_[slot] = frameCulledView;
@@ -2795,10 +3001,13 @@ bool SceneGpu::readSlotStats(UINT slot, FrameStats& out) const {
   out.gpu.opaqueMs = ms(2, 3);
   out.gpu.transparentMs = ms(4, 5);
   out.gpu.particleMs = ms(6, 7);
-  out.gpu.postMs = ms(8, 9);
-  out.gpu.hudMs = ms(10, 11);
+  out.gpu.resolveMs = ms(8, 9);
+  out.gpu.bloomMs = ms(10, 11);
+  out.gpu.tonemapMs = ms(12, 13);
+  out.gpu.fxaaMs = ms(14, 15);
+  out.gpu.hudMs = ms(16, 17);
   out.gpu.totalMs = out.gpu.shadowMs + out.gpu.opaqueMs + out.gpu.transparentMs + out.gpu.particleMs +
-                    out.gpu.postMs + out.gpu.hudMs;
+                    out.gpu.resolveMs + out.gpu.bloomMs + out.gpu.tonemapMs + out.gpu.fxaaMs + out.gpu.hudMs;
   out.gpu.valid = true;
   out.drawCalls = slotDrawCalls_[slot];
   out.triangles = slotTriangles_[slot];
