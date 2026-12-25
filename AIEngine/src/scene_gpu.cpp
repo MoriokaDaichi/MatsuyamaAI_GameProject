@@ -861,8 +861,15 @@ UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool*
     for (size_t i = 0; i < textures_.size();) {
       const bool match = textures_[i].key == path || textures_[i].key.rfind(path + "|fallback=", 0) == 0;
       if (match) {
+        const bool hadResource = textures_[i].res != nullptr;
+        const UINT oldSrv = textures_[i].srvIndex;
         retireTextureEntry(textures_[i]);
         textures_.erase(textures_.begin() + static_cast<std::ptrdiff_t>(i));
+        if (hadResource) {
+          for (auto& kv : texIdCache_) {
+            if (kv.second.srv == oldSrv) kv.second.valid = false;
+          }
+        }
       } else {
         ++i;
       }
@@ -978,7 +985,11 @@ int SceneGpu::ensureModelId(int id) {
   if (id < 0) return -1;
   const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   auto it = modelIdCache_.find(id);
-  if (it != modelIdCache_.end() && it->second.valid && it->second.nextCheck > nowSec) return it->second.index;
+  if (it != modelIdCache_.end() && it->second.valid && it->second.nextCheck > nowSec) {
+    const int idx = it->second.index;
+    // A reload triggered by another route retires the old ModelEntry; never hand out an empty slot.
+    if (idx < 0 || (static_cast<size_t>(idx) < models_.size() && models_[static_cast<size_t>(idx)])) return idx;
+  }
   double nextCheck = nowSec + 0.5;
   const int index = ensureModel(modelAssetPath(id), &nextCheck);
   ModelIdCache& c = modelIdCache_[id];
@@ -986,6 +997,26 @@ int SceneGpu::ensureModelId(int id) {
   c.valid = true;
   c.nextCheck = nextCheck;
   return index;
+}
+
+UINT SceneGpu::cachedTextureId(int id, UINT fallbackSrv, bool* outOk) const {
+  if (outOk) *outOk = false;
+  if (id < 0) return fallbackSrv;
+  const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(id)) << 32) | static_cast<uint32_t>(fallbackSrv);
+  const auto it = texIdCache_.find(key);
+  if (it == texIdCache_.end() || !it->second.valid) return fallbackSrv;
+  if (outOk) *outOk = it->second.ok;
+  return it->second.srv;
+}
+
+int SceneGpu::cachedModelId(int id) const {
+  if (id < 0) return -1;
+  const auto it = modelIdCache_.find(id);
+  if (it == modelIdCache_.end() || !it->second.valid) return -1;
+  const int idx = it->second.index;
+  if (idx < 0) return -1;
+  if (static_cast<size_t>(idx) >= models_.size() || !models_[static_cast<size_t>(idx)]) return -1;
+  return idx;
 }
 
 int SceneGpu::ensureModel(const std::string& relPath, double* outNextCheck) {
@@ -1018,8 +1049,12 @@ int SceneGpu::ensureModel(const std::string& relPath, double* outNextCheck) {
       return existing.failed ? -1 : found->second;
     }
     // Reload: retire the old model together with its embedded/texture entries before uploading replacements.
-    retireModelEntry(std::move(models_[static_cast<size_t>(found->second)]));
+    const int oldIndex = found->second;
+    retireModelEntry(std::move(models_[static_cast<size_t>(oldIndex)]));
     retireModelTextures(relPath);
+    for (auto& kv : modelIdCache_) {
+      if (kv.second.index == oldIndex) kv.second.valid = false;
+    }
   }
   auto markFailed = [&](const std::string& why) -> int {
     addAssetMessage("model failed (" + why + "): " + relPath);
@@ -1795,6 +1830,20 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   };
   markTimestamp(0);
 
+  // Sprint 24 fix: check and reload every texture/model used by this frame once, before gathering or drawing.
+  // The gathering and drawing code below only reads cached handles, so a reload reached from this frame can
+  // never retire a model/texture entry that is still referenced by groups or SRVs later in record().
+  for (const DrawItem& it : items) {
+    if (it.sprite) continue;
+    if (it.modelId >= 0) {
+      const int mi = ensureModelId(it.modelId);
+      if (mi >= 0) continue;
+    }
+    ensureTextureId(it.textureId);
+    ensureTextureId(it.normalTextureId, flatNormalSrv_);
+    ensureTextureId(it.ormTextureId, defaultOrmSrv_);
+  }
+
   // ------------------------------------------------------------ Camera + sun matrices
   const XMMATRIX view = XMMatrixLookAtRH(XMVectorSet(cam.eye.x, cam.eye.y, cam.eye.z, 1.0f),
                                           XMVectorSet(cam.target.x, cam.target.y, cam.target.z, 1.0f),
@@ -1951,7 +2000,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   for (const DrawItem& it : items) {
     if (it.grid || it.sprite || it.opacity < 0.999f) continue;  // floor/particles/transparent objects do not cast shadows
     if (it.modelId >= 0) {
-      const int mi = ensureModelId(it.modelId);
+      const int mi = cachedModelId(it.modelId);
       if (mi < 0) continue;  // failed models do not cast shadows (same as Sprint 23 / the overflow path)
       const ModelEntry& me = *models_[mi];
       const XMMATRIX entM = entityMatrix(it);
@@ -2028,7 +2077,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     if (it.sprite) continue;  // additive billboards are drawn in the particle pass below
     if (it.modelId < 0 && it.opacity < 0.999f) continue;  // alpha-blended transparent meshes use the transparent pass
     if (it.modelId >= 0) {
-      const int mi = ensureModelId(it.modelId);
+      const int mi = cachedModelId(it.modelId);
       if (mi >= 0) {
         const ModelEntry& me = *models_[mi];
         const XMMATRIX entM = entityMatrix(it);
@@ -2085,9 +2134,9 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     if (it.modelId >= 0) color = Vec3(1.0f, 0.1f, 0.8f);
     bool normalOk = false;
     bool ormOk = false;
-    const UINT texSrv = ensureTextureId(it.textureId);
-    const UINT normalSrv = ensureTextureId(it.normalTextureId, flatNormalSrv_, &normalOk);
-    const UINT ormSrv = ensureTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk);
+    const UINT texSrv = cachedTextureId(it.textureId);
+    const UINT normalSrv = cachedTextureId(it.normalTextureId, flatNormalSrv_, &normalOk);
+    const UINT ormSrv = cachedTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk);
     ProcMatKey key;
     key.mesh = static_cast<uint32_t>(kind);
     key.tex = texSrv;
@@ -2198,7 +2247,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
         if (it.grid || it.sprite || it.opacity < 0.999f) continue;
         setInstanceArgs(0, 0);
         if (it.modelId >= 0) {
-          const int mi = ensureModelId(it.modelId);
+          const int mi = cachedModelId(it.modelId);
           if (mi < 0) continue;
           const ModelEntry& me = *models_[mi];
           const XMMATRIX entM = entityMatrix(it);
@@ -2307,7 +2356,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
       if (it.modelId < 0 && it.opacity < 0.999f) continue;
       setInstanceArgs(0, 0);
       if (it.modelId >= 0) {
-        const int mi = ensureModelId(it.modelId);
+        const int mi = cachedModelId(it.modelId);
         if (mi >= 0) {
           const ModelEntry& me = *models_[mi];
           const XMMATRIX entM = entityMatrix(it);
@@ -2343,9 +2392,9 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
       cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
       bool normalOk = false;
       bool ormOk = false;
-      const UINT texSrv = ensureTextureId(it.textureId);
-      const UINT normalSrv = ensureTextureId(it.normalTextureId, flatNormalSrv_, &normalOk);
-      const UINT ormSrv = ensureTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk);
+      const UINT texSrv = cachedTextureId(it.textureId);
+      const UINT normalSrv = cachedTextureId(it.normalTextureId, flatNormalSrv_, &normalOk);
+      const UINT ormSrv = cachedTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk);
       const float col[12] = {color.x, color.y, color.z, 0.0f, it.metallic, it.roughness,
                              normalOk ? 1.0f : 0.0f, ormOk ? kOrmWithAo : 0.0f,
                              1.0f, 0.0f, 0.0f, 0.0f};
@@ -2398,9 +2447,9 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
         cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
         bool normalOk = false;
         bool ormOk = false;
-        const UINT texSrv = ensureTextureId(it.textureId);
-        const UINT normalSrv = ensureTextureId(it.normalTextureId, flatNormalSrv_, &normalOk);
-        const UINT ormSrv = ensureTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk);
+        const UINT texSrv = cachedTextureId(it.textureId);
+        const UINT normalSrv = cachedTextureId(it.normalTextureId, flatNormalSrv_, &normalOk);
+        const UINT ormSrv = cachedTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk);
         const float col[12] = {it.color.x, it.color.y, it.color.z, 0.0f, it.metallic, it.roughness,
                                normalOk ? 1.0f : 0.0f, ormOk ? kOrmWithAo : 0.0f,
                                std::clamp(it.opacity, 0.0f, 1.0f), 0.0f, 0.0f, 0.0f};

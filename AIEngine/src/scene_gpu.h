@@ -177,6 +177,10 @@ private:
   // Sprint 23 (E): integer-handle fast paths (avoid per-draw string comparisons on cache hits).
   UINT ensureTextureId(int id, UINT fallbackSrv = 1, bool* outOk = nullptr);
   int ensureModelId(int id);
+  // Sprint 24 fix: cache-only lookups used after record()'s once-per-frame asset refresh so no
+  // texture/model reload can retire entries while gathering or drawing that frame.
+  UINT cachedTextureId(int id, UINT fallbackSrv = 1, bool* outOk = nullptr) const;
+  int cachedModelId(int id) const;
   struct TexIdCache { UINT srv = 1; bool ok = false; bool valid = false; double nextCheck = 0.0; };
   struct ModelIdCache { int index = -1; bool valid = false; double nextCheck = 0.0; };
   std::unordered_map<uint64_t, TexIdCache> texIdCache_;  // key = (id << 32) | fallbackSrv
