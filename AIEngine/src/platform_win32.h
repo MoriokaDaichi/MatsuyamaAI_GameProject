@@ -23,11 +23,21 @@ public:
   HWND hwnd() const { return hwnd_; }
   int width() const { return width_; }
   int height() const { return height_; }
+  // Sprint 27: borderless fullscreen toggle (F11 / --fullscreen), client-size resize, and windowed state.
+  bool setFullscreen(bool on);
+  bool fullscreen() const { return fullscreen_; }
+  bool setClientSize(int width, int height);
+  void syncClientSize();
+  // True when the window is minimized (client size 0x0); callers skip rendering until restored.
+  bool minimized() const { return IsIconic(hwnd_) != FALSE || width_ <= 0 || height_ <= 0; }
 
 private:
   HWND hwnd_ = nullptr;
   int width_ = 0;
   int height_ = 0;
+  bool fullscreen_ = false;
+  RECT windowedRect_{};
+  LONG_PTR windowedStyle_ = 0;
   bool keys_[256]{};
   bool quit_ = false;
   int mouseX_ = 0;

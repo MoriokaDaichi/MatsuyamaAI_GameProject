@@ -28,8 +28,19 @@ public:
   Renderer& operator=(const Renderer&) = delete;
 
   void init(HWND hwnd, int width, int height, const std::string& shaderPath,
-            const GpuDeviceOptions& gpuOptions = GpuDeviceOptions{}, bool allowTearing = false);
+            const GpuDeviceOptions& gpuOptions = GpuDeviceOptions{}, bool allowTearing = false,
+            const SceneGpuOptions& sceneOptions = SceneGpuOptions{});
   void shutdown();
+  // Sprint 27: waits for the GPU to finish the in-flight frames, then resizes the swapchain, readback buffer and
+  // only the resolution-dependent SceneGpu targets (shadow map, textures, models, shaders are kept).
+  void resize(int width, int height);
+  int internalWidth() const { return scene_.renderWidth(); }
+  int internalHeight() const { return scene_.renderHeight(); }
+  int internalResolution() const { return scene_.internalResolution(); }
+  UINT liveResolutionResources() const { return scene_.liveResolutionResources(); }
+  unsigned long long resolutionCreates() const { return scene_.resolutionCreates(); }
+  unsigned long long resolutionReleases() const { return scene_.resolutionReleases(); }
+  unsigned long long resizeCount() const { return scene_.resizeCount(); }
   // Drains new D3D12 debug-layer ERROR/CORRUPTION messages to stderr and counts them (no-op without --gpu-debug).
   void pollGpuErrors();
   const std::string& adapterName() const { return adapterName_; }
@@ -98,6 +109,7 @@ private:
   UINT64 frameFence_[kFrames]{};
   D3D12_RESOURCE_STATES bbState_[kFrames]{};
   SceneGpu scene_;
+  SceneGpuOptions sceneOptions_;
   bool initialized_ = false;
 
   // Sprint 21b timing / stats state.

@@ -99,10 +99,11 @@ void Renderer::pollGpuErrors() {
 }
 
 void Renderer::init(HWND hwnd, int width, int height, const std::string& shaderPath,
-                    const GpuDeviceOptions& gpuOptions, bool allowTearing) {
+                    const GpuDeviceOptions& gpuOptions, bool allowTearing, const SceneGpuOptions& sceneOptions) {
   shutdown();
   width_ = width;
   height_ = height;
+  sceneOptions_ = sceneOptions;
   vsyncEnabled_ = true;
   tearingSupported_ = false;
   tearingEnabled_ = false;
@@ -193,7 +194,7 @@ void Renderer::init(HWND hwnd, int width, int height, const std::string& shaderP
   if (!fenceEvent_) throw std::runtime_error("CreateEventW failed");
 
   // --- Scene pass (shaders, pipeline state, meshes, offscreen color/depth targets)
-  scene_.init(device_.Get(), queue_.Get(), width_, height_, shaderPath, nullptr);
+  scene_.init(device_.Get(), queue_.Get(), width_, height_, shaderPath, nullptr, sceneOptions_);
   shaderPath_ = shaderPath;
   shaderMtime_ = shaderFileMtime(shaderPath_);
   shaderCheckNext_ = std::chrono::duration<double>(SteadyClock::now().time_since_epoch()).count() + 0.5;
@@ -239,6 +240,34 @@ void Renderer::shutdown() {
   vsyncEnabled_ = true;
 }
 
+void Renderer::resize(int width, int height) {
+  if (!initialized_ || width <= 0 || height <= 0) return;
+  if (width == width_ && height == height_) return;
+  // Spec: wait until the GPU has finished all in-flight frames before recreating resolution-dependent resources.
+  for (int i = 0; i < kFrames; ++i) {
+    waitForFence(frameFence_[i]);
+    pendingValid_[i] = false;
+  }
+  for (int i = 0; i < kFrames; ++i) backbuffers_[i].Reset();
+  const UINT flags = tearingEnabled_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+  check(swap_->ResizeBuffers(kFrames, static_cast<UINT>(width), static_cast<UINT>(height), kColorFormat, flags),
+        "ResizeBuffers");
+  width_ = width;
+  height_ = height;
+  rowPitch_ = (width_ * 4 + 255) & ~255;
+  for (int i = 0; i < kFrames; ++i) {
+    check(swap_->GetBuffer(static_cast<UINT>(i), IID_PPV_ARGS(backbuffers_[i].GetAddressOf())), "swapchain GetBuffer (resize)");
+    bbState_[i] = D3D12_RESOURCE_STATE_COMMON;
+  }
+  readback_.Reset();
+  const D3D12_RESOURCE_DESC rd = bufferDesc(static_cast<UINT64>(rowPitch_) * static_cast<UINT64>(height_));
+  const D3D12_HEAP_PROPERTIES readbackHeap = heapProps(D3D12_HEAP_TYPE_READBACK);
+  check(device_->CreateCommittedResource(&readbackHeap, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST,
+                                         nullptr, IID_PPV_ARGS(readback_.GetAddressOf())),
+        "create readback buffer (resize)");
+  scene_.resize(width_, height_);
+}
+
 void Renderer::waitIdle() {
   if (!fence_) return;
   for (int i = 0; i < kFrames; ++i) {
@@ -280,7 +309,7 @@ void Renderer::render(const CameraState& cam, const RenderCfg& rc, const std::ve
           pendingValid_[i] = false;
         }
         try {
-          scene_.init(device_.Get(), queue_.Get(), width_, height_, shaderPath_, nullptr);
+          scene_.init(device_.Get(), queue_.Get(), width_, height_, shaderPath_, nullptr, sceneOptions_);
           ++shaderReloadCount_;
           std::cout << "[shader] シェーダを再読み込みしました: " << shaderPath_ << "\n";
         } catch (const std::exception& e) {
