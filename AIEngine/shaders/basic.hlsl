@@ -40,6 +40,23 @@ cbuffer Material2 : register(b3)
     float4 gEmissive;      // rgb: emissive color (sRGB-authored HDR); w: flags (bit0 = grid floor)
 };
 
+// Sprint 24: instanced draws. gInstanceMode==0 uses the b1/b2/b3 root constants (legacy/single draws);
+// gInstanceMode==1 reads per-instance model matrix, color (a = glTF normal flip) and emissive (w = flags).
+struct InstanceData
+{
+    float4x4 model;
+    float4 color;
+    float4 emissive;
+};
+StructuredBuffer<InstanceData> gInstances : register(t6);
+cbuffer DrawParams : register(b6)
+{
+    uint gInstanceStart;
+    uint gInstanceMode;
+    uint gDrawPad0;
+    uint gDrawPad1;
+};
+
 Texture2D gTexture : register(t0);
 Texture2D gShadowMap : register(t1);
 Texture2D gNormalMap : register(t3);   // tangent-space normal map (RGB, linear 0..1)
@@ -173,17 +190,29 @@ struct PSInput
     float3 nrm : TEXCOORD1;
     float2 uv : TEXCOORD2;
     float4 color : COLOR0;
+    float4 emissive : COLOR1;
 };
 
-PSInput VSMain(VSInput input)
+PSInput VSMain(VSInput input, uint instId : SV_InstanceID)
 {
+    float4x4 model = gModel;
+    float4 color = gColor;
+    float4 emissive = gEmissive;
+    if (gInstanceMode != 0)
+    {
+        InstanceData inst = gInstances[gInstanceStart + instId];
+        model = inst.model;
+        color = inst.color;
+        emissive = inst.emissive;
+    }
     PSInput o;
-    float4 world = mul(float4(input.pos, 1.0), gModel);
+    float4 world = mul(float4(input.pos, 1.0), model);
     o.worldPos = world.xyz;
-    o.nrm = mul(float4(input.nrm, 0.0), gModel).xyz;
+    o.nrm = mul(float4(input.nrm, 0.0), model).xyz;
     o.sv = mul(float4(world.xyz, 1.0), gViewProj);
     o.uv = input.uv;
-    o.color = gColor;
+    o.color = color;
+    o.emissive = emissive;
     return o;
 }
 
@@ -193,9 +222,9 @@ float4 PSMain(PSInput input) : SV_TARGET
     float3 baseSrgb = input.color.rgb * texRgb;
 
     // Emissive colors are authored like bright display colors; convert them to linear radiance.
-    float3 emissiveLin = toLinear(saturate(gEmissive.rgb)) * kEmissiveGain;
+    float3 emissiveLin = toLinear(saturate(input.emissive.rgb)) * kEmissiveGain;
 
-    int flags = (int)(gEmissive.w + 0.5);
+    int flags = (int)(input.emissive.w + 0.5);
     if ((flags & 1) != 0)
     {
         // Grid lines on flagged floor geometry (anti-aliased with screen-space derivatives).
@@ -224,7 +253,7 @@ float4 PSMain(PSInput input) : SV_TARGET
         float handedness = (dot(dp1, dp2perp) < 0.0) ? -1.0 : 1.0;
         float invmax = handedness * rsqrt(max(max(dot(T, T), dot(B, B)), 1e-8));
         float3 nt = gNormalMap.Sample(gSampler, input.uv).xyz * 2.0 - 1.0;
-        if (gColor.a > 0.5) nt.y = -nt.y;  // glTF normal maps: OpenGL (+Y up) -> engine TBN (+V down)
+        if (input.color.a > 0.5) nt.y = -nt.y;  // glTF normal maps: OpenGL (+Y up) -> engine TBN (+V down)
         n = normalize(T * (nt.x * invmax) + B * (nt.y * invmax) + n * max(nt.z, 0.05));
     }
 
@@ -305,11 +334,13 @@ struct ShadowVSInput
     float3 nrm : NORMAL;
 };
 
-float4 ShadowVSMain(ShadowVSInput input) : SV_POSITION
+float4 ShadowVSMain(ShadowVSInput input, uint instId : SV_InstanceID) : SV_POSITION
 {
+    float4x4 model = gModel;
+    if (gInstanceMode != 0) model = gInstances[gInstanceStart + instId].model;
     // Offset slightly along the normal to reduce shadow acne.
     float3 pushed = input.pos + input.nrm * (gShadowParams.z * 0.6);
-    float4 world = mul(float4(pushed, 1.0), gModel);
+    float4 world = mul(float4(pushed, 1.0), model);
     return mul(float4(world.xyz, 1.0), gLightViewProj);
 }
 
@@ -412,17 +443,31 @@ struct ParticleVSOut
 {
     float4 sv : SV_POSITION;
     float2 uv : TEXCOORD0;
+    float4 color : COLOR0;
+    float4 emissive : COLOR1;
 };
 
-ParticleVSOut ParticleVSMain(VSInput input)
+ParticleVSOut ParticleVSMain(VSInput input, uint instId : SV_InstanceID)
 {
-    float3 center = float3(gModel._m30, gModel._m31, gModel._m32);
-    float sx = length(float3(gModel._m00, gModel._m01, gModel._m02));
-    float sy = length(float3(gModel._m10, gModel._m11, gModel._m12));
+    float4x4 model = gModel;
+    float4 color = gColor;
+    float4 emissive = gEmissive;
+    if (gInstanceMode != 0)
+    {
+        InstanceData inst = gInstances[gInstanceStart + instId];
+        model = inst.model;
+        color = inst.color;
+        emissive = inst.emissive;
+    }
+    float3 center = float3(model._m30, model._m31, model._m32);
+    float sx = length(float3(model._m00, model._m01, model._m02));
+    float sy = length(float3(model._m10, model._m11, model._m12));
     float3 world = center + gCamRight.xyz * (input.pos.x * sx) + gCamUp.xyz * (input.pos.z * sy);
     ParticleVSOut o;
     o.sv = mul(float4(world, 1.0), gViewProj);
     o.uv = input.uv;
+    o.color = color;
+    o.emissive = emissive;
     return o;
 }
 
@@ -431,8 +476,8 @@ float4 ParticlePSMain(ParticleVSOut input) : SV_TARGET
     float2 q = input.uv * 2.0 - 1.0;
     float r = saturate(1.0 - length(q));
     float glow = r * r;
-    float3 baseLin = toLinear(saturate(gColor.rgb));
-    float3 emLin = toLinear(saturate(gEmissive.rgb)) * (kEmissiveGain * 1.5);
+    float3 baseLin = toLinear(saturate(input.color.rgb));
+    float3 emLin = toLinear(saturate(input.emissive.rgb)) * (kEmissiveGain * 1.5);
     float3 col = (baseLin * 0.55 + emLin) * glow;
     return float4(col, 1.0);
 }
