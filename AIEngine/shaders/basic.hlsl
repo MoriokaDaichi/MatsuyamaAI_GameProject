@@ -100,7 +100,10 @@ float3 transformNormal(float3 nrm, float4x4 model)
     {
         return nLen > 1e-8 ? nrm / nLen : float3(0.0, 1.0, 0.0);
     }
-    return transformed / (det * tLen);
+    // transformed = det * (n * A^{-T}); divide by |transformed| to keep unit length and
+    // multiply by the sign of the determinant so mirrored (negative scale) models flip the normal.
+    float3 unit = transformed / tLen;
+    return det < 0.0 ? -unit : unit;
 }
 
 // Filmic (ACES-like) tone mapping so bright emissive objects and highlights roll off naturally.
