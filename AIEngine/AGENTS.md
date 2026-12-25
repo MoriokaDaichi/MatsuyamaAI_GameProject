@@ -229,3 +229,11 @@ tools\studio.bat                    :: Studio を AIEngine/ から起動（build
 - 負荷シーン: `tools\make_bench_scenes.ps1` が固定シード LCG で `scenes\bench_1k.json`（1,000 entities）と `scenes\bench_5k.json`（5,000 entities）を生成。メッシュ・色・大きさを混ぜ、約半分をカメラ外に配置、player と 9 collectibles を含む（validate --strict PASS）。bench_1k/5k は `--bot idle`、collector は `--bot greedy` で計測。
 - F3（play/watch）と Studio デバッグ表示に `cpu / gpu / draws / tris` を追加。CI に `bench --warp --warmup 0 --frames 10` を追加（exit 1 許容ラッパーなし）。
 - 基準PC（RTX 4060 Ti・1080p）実測（600 frames・warmup 120・3回平均）: collector frame p95 3.290ms / gpu p95 1.306ms、bench_1k frame p95 3.944ms / gpu p95 3.591ms・draws 2002、bench_5k frame p95 6.095ms / gpu p95 5.647ms・draws 10002。仮目標（1k ≤6.9ms、5k ≤16.6ms）を満たす。WARP bench（10 frames）exit 0。`--gpu-debug` 付き watch/play/Studio/bench はエラー0件。
+
+## Sprint 22 メモ（高FPS化・計算と描画の分離）
+- `play` のみ実時間アキュムレータで 1/60 秒ごとに最大4回 `Game::step`、描画は補間 alpha で行う（`watch` は従来の1計算=1描画、`sim` は不変）。
+- `Entity` / `Particle` に `prevPos`、`Entity` に `prevYaw`、`Game` に `prevPlayerYaw` / `prevCamera` を追加（`stateHash`・セーブには含めない）。`Game::reset` / `loadStateJson` / flow の瞬間移動で `snapInterpolation()`。`Game::buildDrawList(out, alpha = 1)` と `Game::interpolatedCamera(alpha)` が位置・向き（最短回り）・カメラ・粒子を補間。
+- 計算が0回のフレームで押したジャンプは `jumpQueued` に保持し、次の計算で1回だけ渡す。
+- `settings.json` に `vsync`（既定 true）と `fpsLimit`（既定 0=無制限）を追加。Studio 設定タブで編集可能。`Renderer::init(..., allowTearing=true)` + `setVsyncEnabled(settings.vsync)` を play で使用し、垂直同期OFF時は対応環境で `ALLOW_TEARING`。FPS上限は `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`（不可なら sleep）で待つ。
+- 検証: 同入力（D を 2 秒保持）で fpsLimit 30/60/144/無制限の移動距離は 13.977 / 14.033 / 13.977 / 14.033（差はタイマー・保存タイミング程度）。0-step フレームでの Space 押下（8ms）は 3 回とも y=1.175 で空中になり、ジャンプが1回伝わった。build / playtest ALL OK（hash f3dd4c07d56f5920）/ validate PASS / --gpu-debug（watch/play/Studio）エラー0件。
+- 交互測定（collector 1080p、600 frames、warmup 120、5回交互、安定した再測定バッチ）: 変更前→変更後 frameMs p50 中央値 0.588→0.535ms、p95 中央値 1.034→1.217ms（1回目バッチは変更前 p50 最大/最小=2.198 で不安定のため再測定）。144Hz の滑らかさは未確認（人間が確認）。

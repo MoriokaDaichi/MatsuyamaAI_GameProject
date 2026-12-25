@@ -11,6 +11,16 @@ constexpr float kPi = 3.14159265358979f;
 constexpr float kDegToRad = kPi / 180.0f;
 constexpr float kLookYawSpeed = 2.2f;    // rad/s at full lookX
 constexpr float kLookPitchSpeed = 1.4f;  // rad/s at full lookY
+
+Vec3 lerpVec(const Vec3& a, const Vec3& b, float t) {
+  return Vec3{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t};
+}
+float lerpAngle(float a, float b, float t) {
+  float d = b - a;
+  while (d > kPi) d -= 2.0f * kPi;
+  while (d < -kPi) d += 2.0f * kPi;
+  return a + d * t;
+}
 }  // namespace
 
 void Game::load(const SceneDef& def) {
@@ -91,11 +101,30 @@ void Game::reset() {
   }
   playerCharacter_ = physics_.addCharacter(entities[playerIndex].pos, playerRadius);
   updateCamera(InputState{}, 0.0f);
+  snapInterpolation();
+}
+
+void Game::snapInterpolation() {
+  for (Entity& e : entities) {
+    e.prevPos = e.pos;
+    e.prevYaw = e.yaw;
+  }
+  for (Particle& p : particles_) p.prevPos = p.pos;
+  prevPlayerYaw = playerYaw;
+  prevCamera = camera;
 }
 
 void Game::step(const InputState& inRaw, float dt) {
   frame++;
   time += dt;
+  // Save previous-step render state before any simulation mutation (Sprint 22 interpolation; not hashed/saved).
+  for (Entity& e : entities) {
+    e.prevPos = e.pos;
+    e.prevYaw = e.yaw;
+  }
+  for (Particle& p : particles_) p.prevPos = p.pos;
+  prevPlayerYaw = playerYaw;
+  prevCamera = camera;
 
   if (playerIndex < 0 || playerIndex >= (int)entities.size()) return;
   Entity& p = entities[playerIndex];
@@ -306,6 +335,7 @@ void Game::updateParticles(float dt) {
       const float spawnR = e.def.emitRadius * nextRand01();
       Particle p;
       p.pos = Vec3{e.pos.x + dir.x * spawnR, e.pos.y + dir.y * spawnR, e.pos.z + dir.z * spawnR};
+      p.prevPos = p.pos;
       const float sp = e.def.emitSpeed * (0.5f + 0.8f * nextRand01());
       p.vel = Vec3{dir.x * sp, dir.y * sp + e.def.emitRise, dir.z * sp};
       p.life = e.def.emitLife * (0.75f + 0.5f * nextRand01());
@@ -387,6 +417,8 @@ void Game::updateFlowEvents(size_t triggersBefore) {
       e.triggerInside = false;
       if (ev.hasPos) {
         e.pos = ev.pos;
+        e.prevPos = e.pos;
+        e.prevYaw = e.yaw;
         if (idx == playerIndex) {
           playerVel = Vec3(0.0f, 0.0f, 0.0f);
           physics_.characterSetPosition(playerCharacter_, e.pos);
@@ -632,6 +664,7 @@ bool Game::loadStateJson(const Json& j, std::string* errOut) {
     }
   }
   updateCamera(InputState{}, 0.0f);
+  snapInterpolation();
   return true;
 }
 
@@ -739,23 +772,33 @@ void Game::updateCamera(const InputState& in, float dt) {
   }
 }
 
-void Game::buildDrawList(std::vector<DrawItem>& out) const {
+CameraState Game::interpolatedCamera(float alpha) const {
+  const float t = clampf(alpha, 0.0f, 1.0f);
+  CameraState c;
+  c.eye = lerpVec(prevCamera.eye, camera.eye, t);
+  c.target = lerpVec(prevCamera.target, camera.target, t);
+  c.fovDeg = prevCamera.fovDeg + (camera.fovDeg - prevCamera.fovDeg) * t;
+  return c;
+}
+
+void Game::buildDrawList(std::vector<DrawItem>& out, float alpha) const {
   out.clear();
   out.reserve(entities.size() + particles_.size());
+  const float t = clampf(alpha, 0.0f, 1.0f);
   for (int i = 0; i < (int)entities.size(); ++i) {
     const Entity& e = entities[i];
     if (!e.active) continue;
     if (i == playerIndex && scene.camera.mode == "firstPerson") continue;  // hide own mesh in first person
     DrawItem d;
     d.mesh = e.def.mesh;
-    d.pos = e.pos;
+    d.pos = lerpVec(e.prevPos, e.pos, t);
     d.scale = e.def.scale;
     d.color = e.def.color;
     d.emissive = e.def.emissive;
     d.metallic = e.def.metallic;
     d.roughness = e.def.roughness;
     d.opacity = e.def.model.empty() ? e.def.opacity : 1.0f;  // glTF/GLB models stay opaque for now
-    d.yaw = (i == playerIndex) ? playerYaw : e.yaw;
+    d.yaw = (i == playerIndex) ? lerpAngle(prevPlayerYaw, playerYaw, t) : lerpAngle(e.prevYaw, e.yaw, t);
     d.grid = e.def.grid;
     d.texture = e.def.texture;
     d.normalTexture = e.def.normalTexture;
@@ -768,9 +811,9 @@ void Game::buildDrawList(std::vector<DrawItem>& out) const {
     DrawItem d;
     d.mesh = MeshKind::Plane;
     d.sprite = true;
-    d.pos = p.pos;
-    const float t = clampf(p.life > 0.0f ? p.age / p.life : 1.0f, 0.0f, 1.0f);
-    const float s = p.size * (0.55f + 0.45f * (1.0f - t)) * 2.6f;
+    d.pos = lerpVec(p.prevPos, p.pos, t);
+    const float lifeT = clampf(p.life > 0.0f ? p.age / p.life : 1.0f, 0.0f, 1.0f);
+    const float s = p.size * (0.55f + 0.45f * (1.0f - lifeT)) * 2.6f;
     d.scale = Vec3(s, s, s);
     d.color = p.color;
     d.emissive = p.emissive;
