@@ -1915,7 +1915,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     if (created) textures_.back().key = "<neutral_orm>";
   }
 
-  // ----- Root signature (v5, Sprint 25 adds a configurable anisotropy sampler table):
+  // ----- Root signature (v6, Sprint 28 adds the cascade slice index b7; Sprint 25 added the anisotropy sampler table):
   //   param0: root CBV b0 (Frame constants)
   //   param1..3: root constants b1 (16) / b2 (12: color + material + opacity/emissiveIntensity) / b3 (4: emissive + flags)
   //   param4..7: descriptor tables t0 (base texture), t1 (shadow map), t3 (normal map), t4 (ORM map)

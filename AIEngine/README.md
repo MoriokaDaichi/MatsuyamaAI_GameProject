@@ -226,7 +226,7 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 ### 解像度と画質設定（Sprint 27）
 
 - **ウィンドウ / フルスクリーン**: ランタイムのウィンドウはリサイズ可能（`WS_OVERLAPPEDWINDOW`、クライアントサイズは `WM_SIZE` に追従）。`--width/--height` で 720p〜4K（最大 7680×4320）のクライアントサイズを指定できます。`WM_GETMINMAXINFO` で最大トラッキングサイズを 8192² に緩めているので、1080p モニタでも 1440p/4K のウィンドウを作って画面外にはみ出したままレンダリングできます（モニタに収まるサイズの枠なしフルスクリーンは `F11` または `--fullscreen`、`F11` で元のウィンドウ位置・サイズ・スタイルへ戻ります）。最小化でクライアントサイズ 0×0 になっている間は描画をスキップし、復帰時にリサイズして描画を再開します。
-- **画質プリセット**（`settings.json` の `quality`。既定 `high` = Sprint 26 と同じ見た目。`--quality` で上書き可）:
+- **画質プリセット**（`settings.json` の `quality`。既定 `high` = 4 カスケードシャドウを含む高画質設定。`--quality` で上書き可）:
 
 | プリセット | 内部解像度の既定 | MSAA（要求。非対応は 1x） | FXAA | ブルーム | 異方性フィルタ | 影（カスケード数 × 解像度） |
 |---|---|---|---|---|---|---|
@@ -238,7 +238,7 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
   - `internalResolution`（50..100、キー省略時はプリセット既定）を指定すると 3D 内部解像度だけをプリセットから上書きできます。Studio の「設定」タブで画質プリセット・内部解像度・「フルスクリーンで起動」を編集して保存できます（Studio のビューポートプレビューは高画質相当のまま、ランタイム `play` に反映）。`watch` は `bench` と同じく `--quality` / `--internal-res` の指定が無ければ常に `high` / 100% に固定し、`settings.json` の画質設定には従いません（比較用スクリーンショットが Studio 側の画質変更で変わらないようにするため）。`play` は従来どおり `settings.json` の画質設定を読みます。
   - 異方性フィルタは、シーンが `render.anisotropy` を既定値 8 以外に指定している場合はシーン値を優先します（プリセットの異方性はシーン値が既定の 8 のときだけ適用）。
   - **3D 内部解像度**: HDR の 3D 描画・MSAA・深度・ブルームは `round(出力サイズ × 内部解像度%)` でレンダリングし、トーンマップで出力解像度の `ldrTarget_` へアップスケール、FXAA は出力解像度で実行、HUD は常に出力解像度（`width × height`、UI スケールは高さ/720）で描画します。`watch --shots` の PNG は既定で 1280×720 のまま、内部解像度を下げてもファイルサイズ・解像度は出力解像度です。
-  - **既定値の互換**: `quality=high`・`internalResolution=100`・影 2048²（Sprint 28 以降は 4 カスケード）・ブルーム 6 段・異方性 8・MSAA 4x・FXAA/ブルームはシーン値という Sprint 26 と同じ条件なので、Sprint 26 の collector watch 90 フレームの `final.png` と image-diff で meanAbsDiff 0.0000（0 px）の完全一致を確認しています（merge `67e7e24` より前）。`origin/feature/integrate-sprint21-26`（#25〜#33・#32 パーティクル強化を含む）の取り込み後は、#32 のパーティクル重力・抗力・フェード `(1-age/life)^2` により collector watch 90 の差分が meanAbsDiff 0.1375 / changed 0.204%（1882 px、bbox [824,238,1029,323] のパーティクル領域）となりました（#32 による意図した変化。パーティクル以外の描画条件は同一）。`watch` は `settings.json` の画質設定を読まず既定 `high` / 100%（`bench` と同じ）で、`play` は `settings.json` の `quality` / `internalResolution` を使用します。
+  - **既定値の互換（Sprint 27 時点の記録）**: Sprint 28 より前は、`quality=high`・`internalResolution=100`・影 2048²・ブルーム 6 段・異方性 8・MSAA 4x・FXAA/ブルームはシーン値という Sprint 26 と同じ条件だったため、Sprint 26 の collector watch 90 フレームの `final.png` と image-diff で meanAbsDiff 0.0000（0 px）の完全一致を確認しています（merge `67e7e24` より前）。`origin/feature/integrate-sprint21-26`（#25〜#33・#32 パーティクル強化を含む）の取り込み後は、#32 のパーティクル重力・抗力・フェード `(1-age/life)^2` により collector watch 90 の差分が meanAbsDiff 0.1375 / changed 0.204%（1882 px、bbox [824,238,1029,323] のパーティクル領域）となりました（#32 による意図した変化。パーティクル以外の描画条件は同一）。`watch` は `settings.json` の画質設定を読まず既定 `high` / 100%（`bench` と同じ）で、`play` は `settings.json` の `quality` / `internalResolution` を使用します。
 - **カスケードシャドウによる見た目の変化（Sprint 28）**: `high` は Sprint 27 までの単一 2048² 影マップから 4 カスケード × 2048²＋比較サンプラ PCF に切り替わります。近景の影は精細かつ縁が柔らかくなり、画面外の物体（カメラの後ろの壁など）の影も見える範囲へ落ちるようになります（collector watch 90 の Sprint 27 exe との image-diff は meanAbsDiff 0.0172 / 3 px、影の縁のみの差）。詳細と検証結果は「影：カスケードシャドウ（Sprint 28）」を参照してください。
 - **リサイズで作り直す解像度依存リソース（一覧）**:
 
