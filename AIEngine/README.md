@@ -236,6 +236,7 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 | `ultra` | 100% | 4x | シーン設定に従う（既定 ON） | ON・6 段・シーンの強度/しきい値 | 16x | 4096² |
 
   - `internalResolution`（50..100、キー省略時はプリセット既定）を指定すると 3D 内部解像度だけをプリセットから上書きできます。Studio の「設定」タブで画質プリセット・内部解像度・「フルスクリーンで起動」を編集して保存できます（Studio のビューポートプレビューは高画質相当のまま、ランタイム `play`/`watch` に反映）。
+  - 異方性フィルタは、シーンが `render.anisotropy` を既定値 8 以外に指定している場合はシーン値を優先します（プリセットの異方性はシーン値が既定の 8 のときだけ適用）。
   - **3D 内部解像度**: HDR の 3D 描画・MSAA・深度・ブルームは `round(出力サイズ × 内部解像度%)` でレンダリングし、トーンマップで出力解像度の `ldrTarget_` へアップスケール、FXAA は出力解像度で実行、HUD は常に出力解像度（`width × height`、UI スケールは高さ/720）で描画します。`watch --shots` の PNG は既定で 1280×720 のまま、内部解像度を下げてもファイルサイズ・解像度は出力解像度です。
   - **既定値の互換**: `quality=high`・`internalResolution=100`・影 2048²・ブルーム 6 段・異方性 8・MSAA 4x・FXAA/ブルームはシーン値という Sprint 26 と同じ条件なので、Sprint 26 の collector watch 90 フレームの `final.png` と image-diff で meanAbsDiff 0.0000（0 px）の完全一致を確認しています。
 - **リサイズで作り直す解像度依存リソース（一覧）**:

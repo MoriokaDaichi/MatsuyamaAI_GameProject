@@ -334,12 +334,14 @@ static Options parseArgs(int argc, char** argv, std::string& err, bool& hasErr) 
 }
 
 // Sprint 27: effective render config after applying the active quality preset (3D internal resolution is handled
-// by SceneGpuOptions; FXAA/bloom/anisotropy are per-frame RenderCfg overrides).
+// by SceneGpuOptions; FXAA/bloom/anisotropy are per-frame RenderCfg overrides). An explicit scene anisotropy
+// (Sprint 25 render.anisotropy other than the default 8) is kept so existing scene JSON keeps its effect.
 static RenderCfg applyQualityProfile(const RenderCfg& src, const QualityProfile& q) {
   RenderCfg rc = src;
   rc.fxaa = q.fxaa && src.fxaa;
   if (!q.bloom) rc.bloom = 0.0f;
-  rc.anisotropy = q.anisotropy;
+  const RenderCfg defaults;
+  if (rc.anisotropy == defaults.anisotropy) rc.anisotropy = q.anisotropy;
   return rc;
 }
 
@@ -352,10 +354,10 @@ static SceneGpuOptions sceneGpuOptionsFor(const QualityProfile& q) {
   return o;
 }
 
-static std::string qualitySummary(const QualityProfile& q) {
+static std::string qualitySummary(const QualityProfile& q, int effectiveAnisotropy) {
   char buf[192];
   std::snprintf(buf, sizeof(buf), "internalRes=%d%% msaa=%d shadow=%d bloomLevels=%d anisotropy=%d fxaa=%s bloom=%s",
-                q.internalResolution, q.msaa, q.shadowMapSize, q.bloomLevels, q.anisotropy,
+                q.internalResolution, q.msaa, q.shadowMapSize, q.bloomLevels, effectiveAnisotropy,
                 q.fxaa ? "scene" : "off", q.bloom ? "scene" : "off");
   return std::string(buf);
 }
@@ -541,7 +543,7 @@ static int runPlay(const Options& opt, const SceneDef& def) {
   std::cout << "[gpu] " << rend.adapterName() << (opt.warp ? " (WARP)" : "")
             << "  debugLayer=" << (rend.debugLayerActive() ? "on" : "off") << "  vsync=" << (settings.vsync ? "on" : "off")
             << "  fpsLimit=" << settings.fpsLimit << "\n";
-  std::cout << "[quality] preset=" << settings.quality << " " << qualitySummary(qp) << " msaa=" << rend.msaaSamples()
+  std::cout << "[quality] preset=" << settings.quality << " " << qualitySummary(qp, drawRc.anisotropy) << " msaa=" << rend.msaaSamples()
             << "  output=" << rend.width() << "x" << rend.height() << "  internal=" << rend.internalWidth() << "x"
             << rend.internalHeight() << "\n";
   rend.pollGpuErrors();
@@ -995,7 +997,7 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
   rend.init(win.hwnd(), win.width(), win.height(), resolveAsset("shaders/basic.hlsl"), gpuOpts, false, sgOpts);
   std::cout << "[gpu] " << rend.adapterName() << (opt.warp ? " (WARP)" : "")
             << "  debugLayer=" << (rend.debugLayerActive() ? "on" : "off") << "\n";
-  std::cout << "[quality] preset=" << settings.quality << " " << qualitySummary(qp) << " msaa=" << rend.msaaSamples()
+  std::cout << "[quality] preset=" << settings.quality << " " << qualitySummary(qp, drawRc.anisotropy) << " msaa=" << rend.msaaSamples()
             << "  output=" << rend.width() << "x" << rend.height() << "  internal=" << rend.internalWidth() << "x"
             << rend.internalHeight() << "\n";
   rend.setCullingEnabled(!opt.noCull);
@@ -1358,7 +1360,7 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   const int internalH = rend.internalHeight();
   std::cout << "[gpu] " << gpuName << (opt.warp ? " (WARP)" : "") << "  debugLayer=" << (debugActive ? "on" : "off")
             << "\n";
-  std::cout << "[quality] preset=" << quality << " " << qualitySummary(qp) << " msaa=" << rend.msaaSamples()
+  std::cout << "[quality] preset=" << quality << " " << qualitySummary(qp, benchRc.anisotropy) << " msaa=" << rend.msaaSamples()
             << "  output=" << renderW << "x" << renderH << "  internal=" << internalW << "x" << internalH << "\n";
   rend.pollGpuErrors();
 
@@ -1520,7 +1522,7 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   rep.set("internalWidth", Json::makeNumber(internalW));
   rep.set("internalHeight", Json::makeNumber(internalH));
   rep.set("shadowMapSize", Json::makeNumber(qp.shadowMapSize));
-  rep.set("anisotropy", Json::makeNumber(qp.anisotropy));
+  rep.set("anisotropy", Json::makeNumber(benchRc.anisotropy));
   rep.set("bloomLevels", Json::makeNumber(qp.bloomLevels));
   rep.set("windowWidth", Json::makeNumber(windowW));
   rep.set("windowHeight", Json::makeNumber(windowH));
