@@ -17,7 +17,7 @@
 
 | 機能 | 内容 |
 |---|---|
-| **ネイティブ 3D 描画** | Win32 ウィンドウ + Direct3D 12（追加の描画ライブラリなし）。透視カメラ、深度バッファ、メッシュ描画、グリッド床、フォグ。**シャドウマップ（2048²・PCF 3×3）**、**PNG テクスチャ**、**法線マップ＋ORM（AO/ラフネス/メタリック）テクスチャ**、**glTF/GLB 静的モデル**（複数プリミティブ・ノード変換・baseColor 係数/テクスチャ・metallic/roughness 係数）、グラデーション空（星・太陽グロー）、**PBR ライティング（Cook-Torrance GGX・メタリック/ラフネス・手続き IBL）**、**ローカルライト最大 8 灯（point / spot）**、**ポストプロセス（FXAA＋軽量ブルーム＋4x MSAA）**、リニアライティング、フィルミックトーンマップ＋ガンマ補正 |
+| **ネイティブ 3D 描画** | Win32 ウィンドウ + Direct3D 12（追加の描画ライブラリなし）。透視カメラ、深度バッファ、メッシュ描画、グリッド床、フォグ。**シャドウマップ（2048²・PCF 3×3）**、**PNG テクスチャ**、**法線マップ＋ORM（AO/ラフネス/メタリック）テクスチャ**、**glTF/GLB 静的モデル**（複数プリミティブ・ノード変換・baseColor 係数/テクスチャ・metallic/roughness 係数）、グラデーション空（星・太陽グロー）、**PBR ライティング（Cook-Torrance GGX・メタリック/ラフネス・手続き IBL）**、**ローカルライト最大 8 灯（point / spot）**、**ポストプロセス（FXAA＋軽量ブルーム＋4x MSAA）**、**ミップマップ（ベースはリニア空間縮小・法線は縮小後正規化・ORM は平均）＋異方性フィルタ（既定 8x、`render.anisotropy` で 1..16）**、**法線の逆転置行列変換（非一様スケール対応・倍率 0 でも NaN なし）**、リニアライティング、フィルミックトーンマップ＋ガンマ補正 |
 | **メッシュ** | `sphere` / `cube` / `plane` / `diamond` を手続き生成（テクスチャ UV 付き）＋ glTF/GLB 静的モデル |
 | **シーン** | `scenes/collector.json`（テキスト JSON）。カメラリグ、プレイヤー、ライティング、HUD、サウンド、ゲームフロー、エンティティ、コンポーネントを定義 |
 | **物理（Jolt Physics 5.7.0）** | 60Hz 固定ステップ・決定論的（シングルスレッド JobSystem）。プレイヤーは `CharacterVirtual`（球・不可視のアリーナ境界壁）、動く球は動的剛体、床・壁・`solid` エンティティ（立方体→静的箱コライダー）は静的ボックス。`PhysicsWorld::raycast()`（静的のみ指定可）、Jolt `ContactListener` による接触 begin/end イベント、球トリガー（`trigger`）の enter/exit イベント |
@@ -122,9 +122,10 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - `bench` は `frameMs`（全体）、`cpuWorkMs`（計算と命令記録）、`gpuWaitMs`（フェンス待ち）、`presentMs`、`gpuMs`（影・不透明・半透明・粒子・ポスト・HUD のパス別と合計）を計測し、平均・p50・p95・p99・最大、描画命令数、三角形数、GPU名、解像度、Release/Debug、デバッグ有無、WARP有無を JSON レポートに出力する（GPU時間は `D3D12_QUERY_TYPE_TIMESTAMP`、完了済みフレームのみ読み出し）
 - 負荷用シーンは `tools\make_bench_scenes.ps1` で生成する（`scenes\bench_1k.json` = 1,000エンティティ、`scenes\bench_5k.json` = 5,000エンティティ、固定シード、約半分がカメラ外）。`bench_1k` / `bench_5k` は `--bot idle` で測る
 - F3 デバッグ表示（Studio はデバッグ表示）に `cpu` / `gpu` 時間、`draws`（描画命令数）、`tris`（三角形数）を追加
-- bench レポートに `cpuWorkBreakdown`（`simMs` / `buildDrawListMs` / `fileCheckMs` / `otherRecordMs`）と `gpuResources`（`srvSlotsInUse` / `textureResources` / `modelResources` / `textureReloads` / `modelReloads` / `shaderReloads`）を追加（Sprint 23）。Sprint 24 で `culled`（`view` / `shadow` のカリング数 `{mean,max}`）と `culling`（bool）を追加
+- bench レポートに `cpuWorkBreakdown`（`simMs` / `buildDrawListMs` / `fileCheckMs` / `otherRecordMs`）と `gpuResources`（`srvSlotsInUse` / `textureResources` / `modelResources` / `textureReloads` / `modelReloads` / `shaderReloads`）を追加（Sprint 23）。Sprint 24 で `culled`（`view` / `shadow` のカリング数 `{mean,max}`）と `culling`（bool）を追加。Sprint 25 で `sceneLoadMs`（`preloadScene` 全体）・`mipGenMs`（ミップ生成の CPU 時間）・`mipTextures`（2 レベル以上のミップを生成したテクスチャ数。1x1 フォールバックは含まない）を追加し、play / watch / bench の起動ログにも `[assets] preload ... ms (mip generation ... ms, ... textures)` を出力する
 - Sprint 23: テクスチャ・モデルのファイル確認を 0.5 秒キャッシュ、DrawItem を整数ハンドル化、SRV ヒープ 2048 化＋フェンス完了後の SRV 枠・リソース再利用、VB/IB の DEFAULT ヒープ化、シーン読み込み時の一括先読み（`preloadScene`）。ランタイムにもシェーダーホットリロードを追加（0.5 秒ごとに mtime 確認、両フェンス完了後に再初期化）。`SceneGpu::init` は全構築成功時のみ差し替えるトランザクション方式で、壊れたシェーダーでは旧パイプラインのまま継続しエラーを1回だけ表示（次回保存時に再試行）。Studio の `preloadScene` 失敗も1回だけ表示しシーン変更まで再試行しない
 - Sprint 24: 境界球による視錐台カリング（カメラ用と影用は別判定。glTF は読み込み時に境界球を計算し、非一様スケールは最大倍率で保守的に拡大）。同じメッシュ・同じ素材の不透明物（手続きメッシュと glTF パート）と加算パーティクルを 4 スロットのインスタンス用 StructuredBuffer にまとめて `DrawInstanced` / `DrawIndexedInstanced` で描画。半透明は奥から手前の順を維持。`--no-cull` で ON/OFF の画像比較が可能
+- Sprint 25: 全テクスチャのフルミップ生成（ベースカラーは 2.2 ガンマでリニア化してボックス縮小・法線は縮小後に正規化・ORM はチャンネル平均）、異方性フィルタ（`render.anisotropy`、既定 8、1..16 の整数、1 はトリリニア）、シェーダの法線を逆転置行列で変換（通常・インスタンス・glTF・半透明・影の法線押し出しに共通適用、倍率 0 はフォールバックして NaN なし）。詳細と計測は「テクスチャと法線（Sprint 25）」を参照
 
 ### 物理・カメラ・トリガー・入力リプレイ（Sprint 2）
 
@@ -195,6 +196,15 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - **シェーダ/ルートシグネチャ**: テクスチャレジスタ `t0`（ベース）・`t1`（シャドウ）に加え、`t3`（法線マップ）・`t4`（ORM）を追加。ルートシグネチャは descriptor table 4 本（param4..7）になりました。b2 の `gMaterial = (metallic, roughness, hasNormalMap, hasOrmMap)` でサンプリング有無を切り替えます。既定テクスチャは初期化時に SRV ヒープへ 1×1 で作成します。
 - **デモ**: `crate_01` / `crate_02` に `crate_normal.png` / `crate_orm.png` を設定。`crate.png` の輝度からプランクの溝を法線に、彩度の低い金属バー・ビスを metallic にする ORM を生成しています（`assets/textures/crate_{normal,orm}.png`）。
 - **glTF/GLB マップ（Sprint 15）**: モデルのマテリアルから `normalTexture`（緑チャネルは glTF の +Y 規約に合わせてシェーダ内で反転）と `metallicRoughnessTexture`（G=roughness / B=metallic。R は `occlusionTexture` が同じ画像を指すときだけ AO として使用）を読み込み、モデル描画でも法線マップ・ORM を適用します。テクスチャは GLB 埋め込み・data URI・外部画像に対応。`occlusionTexture` 単独の指定は未使用です（メタリック/ラフネステクスチャに AO が同梱されている ORM 前提）。glTF の metallic/roughness 係数はテクスチャがある場合 ORM 値で上書きされます（乗算ではなく置換）。一時的なデータ URI 埋め込み glTF（木箱テクスチャ＋法線＋ORM）で読み込み・描画を確認済みです。
+
+### テクスチャと法線（Sprint 25）
+
+- **ミップマップ**: すべてのテクスチャ（手続きメッシュ用 PNG と glTF の埋め込み/外部画像）で 1x1 までのフルミップチェーンを CPU で生成し、`GetCopyableFootprints` でサブリソースを一括アップロードします。ベースカラーは 2.2 ガンマでリニア化して 2×2 平均し、ガンマに戻して保存（シェーダの `toLinear` と一致）。法線マップは縮小後にベクトルを再正規化（ゼロ長は (0,0,1)）。ORM はチャンネルをそのまま平均します。テクスチャの用途は手続きメッシュでは `texture` / `normalTexture` / `ormTexture`、glTF ではプリミティブからの参照（baseColor / normal / ORM）で判定します。
+- **異方性フィルタ**: `render.anisotropy`（整数 1..16、既定 8、既定値以外のみ `saveScene` が出力）。1 はトリリニア、2..16 は `D3D12_FILTER_ANISOTROPIC` で `MaxAnisotropy` にその値を使用。`s0` は静的サンプラから SAMPLER ヒープの記述子テーブル（ルートシグネチャ param10、16 スロット）に移し、`record()` が毎フレーム選びます。範囲外・非整数はロード時エラーと `validate` error。Studio のレンダー設定にスライダーがあります。
+- **法線の逆転置変換**: `basic.hlsl` の `transformNormal()` がモデル行列の 3×3 線形部の余因子から `A^{-1}` を求め、法線を `n' = n * A^{-T}` として変換します。`VSMain`（通常・インスタンス・glTF・半透明の共通 VS）と `ShadowVSMain`（ワールド空間での法線押し出し）の両方で使用。行列式がほぼ 0 の倍率（X/Y/Z のいずれかが 0 など）や NaN/Inf は元の法線（正規化、ゼロなら +Y）へフォールバックするので NaN を出しません。法線マップのサンプル値も正規化してから TBN に適用します。
+- **計測**: ミップ生成の CPU 時間は `[assets] preload ... (mip generation ...)` と bench レポートの `mipGenMs` で確認できます。collector / bench_1k / bench_5k で 10 回交互計測した中央値は、`preloadScene` がミップなし 22.95 / 22.90 / 22.80 ms → ミップあり 24.94 / 24.43 / 24.71 ms（+1.98 / +1.53 / +1.91 ms、うちミップ生成 2.07 / 2.08 / 2.10 ms）。生成データは `crate.png`（9 レベル）で L1 平均がリニア空間縮小と一致、`crate_normal.png` は各レベルの平均ノルム長 0.99986〜1.00095、`crate_orm.png` はチャンネル平均と一致することを集計で確認しました。
+- **比較画像**: `reports/compare/sprint25/`（git 対象外）に `before_*.png` / `after_*.png` を保存しています（collector、bench_1k、近/遠の編み目床・木箱と XYZ 倍率の違う球・倍率 0・非一様スケール glTF を含む比較シーン）。`image-diff` の平均差は、法線修正後に `after` を再撮影して比較した値で collector 0.034、bench_1k 7.325（主に非一様スケール物の法線修正）、比較シーン 0.787。
+- **制限**: ミップは CPU 縮小のため巨大テクスチャの読み込みは遅くなります（4096² 以上は未検証）。法線マップのミップ境界は GPU のトライリニア/異方性補間後に再正規化しない（ピクセルシェーダで最終 `n` は正規化）。glTF のテクスチャが複数用途で共有される場合は法線 > ORM > ベースカラーの順で 1 種類として扱います。
 
 ### ポストプロセス：FXAA・軽量ブルーム（Sprint 9）／MSAA 4x（Sprint 10）
 

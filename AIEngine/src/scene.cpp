@@ -2,6 +2,7 @@
 
 #include "json.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -116,6 +117,7 @@ void saveScene(const SceneDef& s, const std::string& path) {
   if (!s.render.fxaa) rd.set("fxaa", Json::makeBool(false));
   if (s.render.bloom != 0.55f) rd.set("bloom", num(s.render.bloom));
   if (s.render.bloomThreshold != 0.65f) rd.set("bloomThreshold", num(s.render.bloomThreshold));
+  if (s.render.anisotropy != 8) rd.set("anisotropy", Json::makeNumber(s.render.anisotropy));
   if (!s.render.lights.empty()) {
     Json la = Json::makeArray();
     for (const LightDef& l : s.render.lights) {
@@ -462,6 +464,12 @@ SceneDef loadScene(const std::string& path) {
       throw std::runtime_error("scene: 'render.bloom' must be in 0..3");
     if (s.render.bloomThreshold < 0.0f || s.render.bloomThreshold > 1.5f)
       throw std::runtime_error("scene: 'render.bloomThreshold' must be in 0..1.5");
+    {
+      const float an = readNum(c, "anisotropy", static_cast<float>(s.render.anisotropy));
+      if (an < 1.0f || an > 16.0f || an != std::floor(an))
+        throw std::runtime_error("scene: 'render.anisotropy' must be an integer in 1..16");
+      s.render.anisotropy = static_cast<int>(an);
+    }
     if (c.has("lights")) {
       const Json& la = c.at("lights");
       if (!la.isArray()) throw std::runtime_error("scene: 'render.lights' must be an array");

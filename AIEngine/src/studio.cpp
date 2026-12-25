@@ -1519,6 +1519,9 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
     changed |= ImGui::Checkbox("FXAA", &st.sceneDef.render.fxaa);
     changed |= ImGui::SliderFloat("ブルーム強度 (bloom)", &st.sceneDef.render.bloom, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     changed |= ImGui::SliderFloat("ブルームしきい値 (bloomThreshold)", &st.sceneDef.render.bloomThreshold, 0.0f, 1.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SeparatorText("テクスチャ (Sprint 25)");
+    changed |= ImGui::SliderInt("異方性フィルタ (anisotropy)", &st.sceneDef.render.anisotropy, 1, 16, "%dx", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::TextDisabled("ミップは常に生成（ベース=リニア空間で縮小、法線=正規化、ORM=平均）。1 はトリリニア。");
     ImGui::TextDisabled("MSAA 4x は 4x 対応 GPU で自動適用 (Sprint 10)。変更は再生ビューに即時反映されます。");
     ImGui::SeparatorText("ローカルライト (render.lights・Sprint 19)");
     auto& lights = st.sceneDef.render.lights;
