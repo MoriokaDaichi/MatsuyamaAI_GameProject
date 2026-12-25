@@ -3,10 +3,12 @@
 #include <wrl/client.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
+#include <cstddef>
 #include <string>
 #include <vector>
 
 #include "game.h"
+#include "gpu_device.h"
 #include "scene.h"
 #include "scene_gpu.h"
 
@@ -20,8 +22,14 @@ public:
   Renderer(const Renderer&) = delete;
   Renderer& operator=(const Renderer&) = delete;
 
-  void init(HWND hwnd, int width, int height, const std::string& shaderPath);
+  void init(HWND hwnd, int width, int height, const std::string& shaderPath,
+            const GpuDeviceOptions& gpuOptions = GpuDeviceOptions{});
   void shutdown();
+  // Drains new D3D12 debug-layer ERROR/CORRUPTION messages to stderr and counts them (no-op without --gpu-debug).
+  void pollGpuErrors();
+  const std::string& adapterName() const { return adapterName_; }
+  bool debugLayerActive() const { return debugLayerActive_; }
+  std::size_t gpuErrorCount() const { return gpuErrorCount_; }
   // grabDownscaled: optional output for GIF recording (downscaled BGRA frame, box filtered from the color target).
   void render(const CameraState& cam, const RenderCfg& rc, const std::vector<DrawItem>& items,
               const wchar_t* shotPath, const HudFrameInput* hud = nullptr,
@@ -41,6 +49,10 @@ private:
 
   Microsoft::WRL::ComPtr<IDXGIFactory4> factory_;
   Microsoft::WRL::ComPtr<ID3D12Device> device_;
+  Microsoft::WRL::ComPtr<ID3D12InfoQueue> infoQueue_;
+  std::string adapterName_;
+  bool debugLayerActive_ = false;
+  std::size_t gpuErrorCount_ = 0;
   Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue_;
   Microsoft::WRL::ComPtr<IDXGISwapChain3> swap_;
   Microsoft::WRL::ComPtr<ID3D12Resource> readback_;
