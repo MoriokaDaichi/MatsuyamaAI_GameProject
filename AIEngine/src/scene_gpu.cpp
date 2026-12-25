@@ -91,6 +91,11 @@ uint32_t floatBits(float v) {
   return u;
 }
 
+uint64_t texCacheKey(int id, UINT fallbackSrv, TextureKind kind) {
+  return (static_cast<uint64_t>(static_cast<uint32_t>(id)) << 32) |
+         (static_cast<uint64_t>(fallbackSrv & 0xFFFFu) << 8) | static_cast<uint64_t>(static_cast<uint32_t>(kind) & 0xFFu);
+}
+
 // Sprint 24: grouping keys for instanced opaque draws.
 struct ProcMatKey {
   uint32_t mesh = 0;
@@ -453,6 +458,111 @@ std::vector<float> makeSphere(int stacks, int slices) {
   return out;
 }
 
+// ---------------------------------------------------------------- Sprint 25: CPU mip chain generation
+
+constexpr float kSrgbGamma = 2.2f;
+constexpr int kMaxMipLevels = 16;
+
+struct MipLevelImage {
+  int w = 0;
+  int h = 0;
+  std::vector<uint8_t> bgra;
+};
+
+// Builds the full box-filtered mip chain (down to 1x1). Base color is filtered in linear space
+// (2.2 gamma, matching the shader's toLinear), normal maps re-normalize each level, ORM channels
+// are averaged as plain data. Input/output pixels are BGRA bytes.
+std::vector<MipLevelImage> buildMipChain(const std::vector<uint8_t>& pixels, const int w, const int h,
+                                         const TextureKind kind) {
+  std::vector<MipLevelImage> levels;
+  if (w <= 0 || h <= 0 || pixels.size() < static_cast<size_t>(w) * static_cast<size_t>(h) * 4) return levels;
+  MipLevelImage base;
+  base.w = w;
+  base.h = h;
+  base.bgra = pixels;
+  levels.push_back(std::move(base));
+  std::array<float, 256> toLinear{};
+  if (kind == TextureKind::BaseColor) {
+    for (int i = 0; i < 256; ++i) toLinear[static_cast<size_t>(i)] = std::pow(static_cast<float>(i) / 255.0f, kSrgbGamma);
+  }
+  const float invGamma = 1.0f / kSrgbGamma;
+  auto encodeByte = [](const float v) -> uint8_t {
+    const float c = std::clamp(v, 0.0f, 1.0f) * 255.0f;
+    return static_cast<uint8_t>(std::lround(c));
+  };
+  while (levels.back().w > 1 || levels.back().h > 1) {
+    if (levels.size() >= static_cast<size_t>(kMaxMipLevels)) break;
+    const MipLevelImage& src = levels.back();
+    MipLevelImage dst;
+    dst.w = std::max(1, src.w / 2);
+    dst.h = std::max(1, src.h / 2);
+    dst.bgra.resize(static_cast<size_t>(dst.w) * static_cast<size_t>(dst.h) * 4);
+    for (int y = 0; y < dst.h; ++y) {
+      const int sy0 = y * 2;
+      const int sy1 = std::min(sy0 + 1, src.h - 1);
+      for (int x = 0; x < dst.w; ++x) {
+        const int sx0 = x * 2;
+        const int sx1 = std::min(sx0 + 1, src.w - 1);
+        const float sampleCount = static_cast<float>((sx1 - sx0 + 1) * (sy1 - sy0 + 1));
+        uint8_t* out = dst.bgra.data() + (static_cast<size_t>(y) * static_cast<size_t>(dst.w) + static_cast<size_t>(x)) * 4;
+        if (kind == TextureKind::BaseColor) {
+          float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+          for (int sy = sy0; sy <= sy1; ++sy) {
+            for (int sx = sx0; sx <= sx1; ++sx) {
+              const uint8_t* p = src.bgra.data() + (static_cast<size_t>(sy) * static_cast<size_t>(src.w) + static_cast<size_t>(sx)) * 4;
+              acc[0] += toLinear[p[0]];
+              acc[1] += toLinear[p[1]];
+              acc[2] += toLinear[p[2]];
+              acc[3] += static_cast<float>(p[3]) / 255.0f;
+            }
+          }
+          for (int c = 0; c < 3; ++c) out[c] = encodeByte(std::pow(acc[c] / sampleCount, invGamma));
+          out[3] = encodeByte(acc[3] / sampleCount);
+        } else if (kind == TextureKind::Normal) {
+          float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+          for (int sy = sy0; sy <= sy1; ++sy) {
+            for (int sx = sx0; sx <= sx1; ++sx) {
+              const uint8_t* p = src.bgra.data() + (static_cast<size_t>(sy) * static_cast<size_t>(src.w) + static_cast<size_t>(sx)) * 4;
+              acc[0] += static_cast<float>(p[0]);
+              acc[1] += static_cast<float>(p[1]);
+              acc[2] += static_cast<float>(p[2]);
+              acc[3] += static_cast<float>(p[3]);
+            }
+          }
+          const float avgR = acc[2] / sampleCount / 255.0f * 2.0f - 1.0f;
+          const float avgG = acc[1] / sampleCount / 255.0f * 2.0f - 1.0f;
+          const float avgB = acc[0] / sampleCount / 255.0f * 2.0f - 1.0f;
+          float nx = avgR, ny = avgG, nz = avgB;
+          const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+          if (len > 1e-6f) {
+            nx /= len; ny /= len; nz /= len;
+          } else {
+            nx = 0.0f; ny = 0.0f; nz = 1.0f;
+          }
+          out[0] = encodeByte(nz * 0.5f + 0.5f);  // B
+          out[1] = encodeByte(ny * 0.5f + 0.5f);  // G
+          out[2] = encodeByte(nx * 0.5f + 0.5f);  // R
+          out[3] = encodeByte(acc[3] / sampleCount / 255.0f);
+        } else {
+          float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+          for (int sy = sy0; sy <= sy1; ++sy) {
+            for (int sx = sx0; sx <= sx1; ++sx) {
+              const uint8_t* p = src.bgra.data() + (static_cast<size_t>(sy) * static_cast<size_t>(src.w) + static_cast<size_t>(sx)) * 4;
+              acc[0] += static_cast<float>(p[0]);
+              acc[1] += static_cast<float>(p[1]);
+              acc[2] += static_cast<float>(p[2]);
+              acc[3] += static_cast<float>(p[3]);
+            }
+          }
+          for (int c = 0; c < 4; ++c) out[c] = encodeByte(acc[c] / sampleCount / 255.0f);
+        }
+      }
+    }
+    levels.push_back(std::move(dst));
+  }
+  return levels;
+}
+
 }  // namespace
 
 // ============================================================================
@@ -477,6 +587,18 @@ D3D12_CPU_DESCRIPTOR_HANDLE SceneGpu::srvCpu(UINT index) const {
 D3D12_GPU_DESCRIPTOR_HANDLE SceneGpu::srvGpu(UINT index) const {
   D3D12_GPU_DESCRIPTOR_HANDLE h = srvHeap_->GetGPUDescriptorHandleForHeapStart();
   h.ptr += static_cast<UINT64>(index) * srvInc_;
+  return h;
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE SceneGpu::samplerCpu(UINT index) const {
+  D3D12_CPU_DESCRIPTOR_HANDLE h = samplerHeap_->GetCPUDescriptorHandleForHeapStart();
+  h.ptr += static_cast<SIZE_T>(index) * samplerInc_;
+  return h;
+}
+
+D3D12_GPU_DESCRIPTOR_HANDLE SceneGpu::samplerGpu(UINT index) const {
+  D3D12_GPU_DESCRIPTOR_HANDLE h = samplerHeap_->GetGPUDescriptorHandleForHeapStart();
+  h.ptr += static_cast<UINT64>(index) * samplerInc_;
   return h;
 }
 
@@ -552,6 +674,10 @@ void SceneGpu::shutdown() {
   batchStaging_.clear();
   textureReloadCount_ = 0;
   modelReloadCount_ = 0;
+  lastPreloadMs_ = 0.0;
+  lastPreloadMipMs_ = 0.0;
+  totalMipGenMs_ = 0.0;
+  mipTextureCount_ = 0;
   pso_.Reset();
   skyPso_.Reset();
   postPso_.Reset();
@@ -566,6 +692,7 @@ void SceneGpu::shutdown() {
   sceneColor_.Reset();
   offscreen_.Reset();
   postSrvHeap_.Reset();
+  samplerHeap_.Reset();
   srvHeap_.Reset();
   dsvHeap_.Reset();
   rtvHeap_.Reset();
@@ -631,12 +758,14 @@ void SceneGpu::endUploadBatch() {
 }
 
 void SceneGpu::preloadScene(const SceneDef& scene) {
+  const auto start = std::chrono::steady_clock::now();
+  const double mipBefore = totalMipGenMs_;
   beginUploadBatch();
   try {
     for (const EntityDef& e : scene.entities) {
-      if (e.textureId >= 0) ensureTextureId(e.textureId);
-      if (e.normalTextureId >= 0) ensureTextureId(e.normalTextureId, flatNormalSrv_);
-      if (e.ormTextureId >= 0) ensureTextureId(e.ormTextureId, defaultOrmSrv_);
+      if (e.textureId >= 0) ensureTextureId(e.textureId, kDefaultWhiteSrv, nullptr, TextureKind::BaseColor);
+      if (e.normalTextureId >= 0) ensureTextureId(e.normalTextureId, flatNormalSrv_, nullptr, TextureKind::Normal);
+      if (e.ormTextureId >= 0) ensureTextureId(e.ormTextureId, defaultOrmSrv_, nullptr, TextureKind::Orm);
       if (e.modelId >= 0) ensureModelId(e.modelId);
     }
   } catch (...) {
@@ -645,6 +774,8 @@ void SceneGpu::preloadScene(const SceneDef& scene) {
     throw;
   }
   endUploadBatch();
+  lastPreloadMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+  lastPreloadMipMs_ = totalMipGenMs_ - mipBefore;
 }
 
 void SceneGpu::createMesh(int slot, const std::vector<float>& verts) {
@@ -742,7 +873,7 @@ UINT SceneGpu::liveModelResources() const {
   return n;
 }
 
-UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, int h, bool* outCreated) {
+UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, int h, bool* outCreated, TextureKind kind) {
   if (outCreated) *outCreated = false;
   if (w <= 0 || h <= 0) return kDefaultWhiteSrv;
   const UINT srvIndex = allocSrvIndex();
@@ -751,12 +882,29 @@ UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, 
     freeSrvIndices_.push_back(srvIndex);
     return kDefaultWhiteSrv;
   };
-  const UINT rowPitch = (static_cast<UINT>(w) * 4u + 255u) & ~255u;
-  const UINT64 uploadSize = static_cast<UINT64>(rowPitch) * static_cast<UINT64>(h);
 
-  D3D12_RESOURCE_DESC bufDesc = bufferDesc(uploadSize);
-  const D3D12_HEAP_PROPERTIES uploadHeap = heapProps(D3D12_HEAP_TYPE_UPLOAD);
+  // Sprint 25: generate every mip level on the CPU so base color can be filtered in linear space,
+  // normal maps re-normalized and ORM channels averaged without GPU compute shaders.
+  const auto mipStart = std::chrono::steady_clock::now();
+  std::vector<MipLevelImage> mips = buildMipChain(pixels, w, h, kind);
+  totalMipGenMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - mipStart).count();
+  ++mipTextureCount_;
+  if (mips.empty()) return fail();
+  const UINT mipCount = static_cast<UINT>(mips.size());
+
+  D3D12_RESOURCE_DESC texDesc = tex2dDesc(static_cast<UINT64>(w), static_cast<UINT64>(h), DXGI_FORMAT_B8G8R8A8_UNORM,
+                                          D3D12_RESOURCE_FLAG_NONE);
+  texDesc.MipLevels = static_cast<UINT16>(mipCount);
+  std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(mipCount);
+  std::vector<UINT> numRows(mipCount, 0);
+  std::vector<UINT64> rowSizes(mipCount, 0);
+  UINT64 uploadSize = 0;
+  device_->GetCopyableFootprints(&texDesc, 0, mipCount, 0, footprints.data(), numRows.data(), rowSizes.data(), &uploadSize);
+
+  D3D12_HEAP_PROPERTIES uploadHeap = heapProps(D3D12_HEAP_TYPE_UPLOAD);
   ComPtr<ID3D12Resource> upload;
+  if (uploadSize == 0) return fail();
+  D3D12_RESOURCE_DESC bufDesc = bufferDesc(uploadSize);
   if (FAILED(device_->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &bufDesc, D3D12_RESOURCE_STATE_GENERIC_READ,
                                               nullptr, IID_PPV_ARGS(upload.GetAddressOf())))) {
     return fail();
@@ -764,14 +912,17 @@ UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, 
   uint8_t* dst = nullptr;
   D3D12_RANGE noRead{0, 0};
   if (FAILED(upload->Map(0, &noRead, reinterpret_cast<void**>(&dst)))) return fail();
-  for (int y = 0; y < h; ++y) {
-    std::memcpy(dst + static_cast<size_t>(y) * rowPitch, pixels.data() + static_cast<size_t>(y) * w * 4,
-                static_cast<size_t>(w) * 4);
+  for (UINT level = 0; level < mipCount; ++level) {
+    const MipLevelImage& mip = mips[level];
+    const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& fp = footprints[level];
+    const UINT srcRowBytes = static_cast<UINT>(mip.w) * 4u;
+    for (int y = 0; y < mip.h; ++y) {
+      std::memcpy(dst + fp.Offset + static_cast<size_t>(y) * fp.Footprint.RowPitch,
+                  mip.bgra.data() + static_cast<size_t>(y) * srcRowBytes, srcRowBytes);
+    }
   }
   upload->Unmap(0, nullptr);
 
-  D3D12_RESOURCE_DESC texDesc = tex2dDesc(static_cast<UINT64>(w), static_cast<UINT64>(h), DXGI_FORMAT_B8G8R8A8_UNORM,
-                                          D3D12_RESOURCE_FLAG_NONE);
   const D3D12_HEAP_PROPERTIES defaultHeap = heapProps(D3D12_HEAP_TYPE_DEFAULT);
   ComPtr<ID3D12Resource> tex;
   if (FAILED(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &texDesc, D3D12_RESOURCE_STATE_COPY_DEST,
@@ -781,19 +932,18 @@ UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, 
   if (!uploadBatch_) {
     if (FAILED(uploadAlloc_->Reset()) || FAILED(uploadCmd_->Reset(uploadAlloc_.Get(), nullptr))) return fail();
   }
-  D3D12_TEXTURE_COPY_LOCATION srcLoc{};
-  srcLoc.pResource = upload.Get();
-  srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-  srcLoc.PlacedFootprint.Footprint.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-  srcLoc.PlacedFootprint.Footprint.Width = static_cast<UINT>(w);
-  srcLoc.PlacedFootprint.Footprint.Height = static_cast<UINT>(h);
-  srcLoc.PlacedFootprint.Footprint.Depth = 1;
-  srcLoc.PlacedFootprint.Footprint.RowPitch = rowPitch;
-  D3D12_TEXTURE_COPY_LOCATION dstLoc{};
-  dstLoc.pResource = tex.Get();
-  dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-  dstLoc.SubresourceIndex = 0;
-  uploadCmd_->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
+  for (UINT level = 0; level < mipCount; ++level) {
+    D3D12_TEXTURE_COPY_LOCATION srcLoc{};
+    srcLoc.pResource = upload.Get();
+    srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    srcLoc.PlacedFootprint = footprints[level];
+    srcLoc.PlacedFootprint.Footprint.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    D3D12_TEXTURE_COPY_LOCATION dstLoc{};
+    dstLoc.pResource = tex.Get();
+    dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dstLoc.SubresourceIndex = level;
+    uploadCmd_->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
+  }
   D3D12_RESOURCE_BARRIER barrier{};
   barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
   barrier.Transition.pResource = tex.Get();
@@ -813,7 +963,7 @@ UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, 
   srv.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
   srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
   srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-  srv.Texture2D.MipLevels = 1;
+  srv.Texture2D.MipLevels = mipCount;
   const D3D12_CPU_DESCRIPTOR_HANDLE srvHandle = srvCpu(srvIndex);
   device_->CreateShaderResourceView(tex.Get(), &srv, srvHandle);
 
@@ -835,7 +985,8 @@ UINT SceneGpu::createWhiteTexture() {
   return srv;
 }
 
-UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool* outOk, double* outNextCheck) {
+UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool* outOk, double* outNextCheck,
+                             TextureKind kind) {
   if (outOk) *outOk = false;
   if (relPath.empty()) return fallbackSrv;
   const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -929,7 +1080,7 @@ UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool*
   // Reload: retire the previous entry (SRV slot + resource) and reuse it after the fence completes.
   removeOldTextureEntries(relPath);
   bool created = false;
-  const UINT srv = uploadTextureFromBgra(pixels, w, h, &created);
+  const UINT srv = uploadTextureFromBgra(pixels, w, h, &created, kind);
   if (created) {
     textures_.back().key = relPath;
     textures_.back().mtime = m;
@@ -959,10 +1110,10 @@ void SceneGpu::retireModelTextures(const std::string& modelPath) {
   }
 }
 
-UINT SceneGpu::ensureTextureId(int id, UINT fallbackSrv, bool* outOk) {
+UINT SceneGpu::ensureTextureId(int id, UINT fallbackSrv, bool* outOk, TextureKind kind) {
   if (outOk) *outOk = false;
   if (id < 0) return fallbackSrv;
-  const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(id)) << 32) | static_cast<uint32_t>(fallbackSrv);
+  const uint64_t key = texCacheKey(id, fallbackSrv, kind);
   const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   auto it = texIdCache_.find(key);
   if (it != texIdCache_.end() && it->second.valid && it->second.nextCheck > nowSec) {
@@ -971,7 +1122,7 @@ UINT SceneGpu::ensureTextureId(int id, UINT fallbackSrv, bool* outOk) {
   }
   bool ok = false;
   double nextCheck = nowSec + 0.5;
-  const UINT srv = ensureTexture(textureAssetPath(id), fallbackSrv, &ok, &nextCheck);
+  const UINT srv = ensureTexture(textureAssetPath(id), fallbackSrv, &ok, &nextCheck, kind);
   TexIdCache& c = texIdCache_[key];
   c.srv = srv;
   c.ok = ok;
@@ -999,10 +1150,10 @@ int SceneGpu::ensureModelId(int id) {
   return index;
 }
 
-UINT SceneGpu::cachedTextureId(int id, UINT fallbackSrv, bool* outOk) const {
+UINT SceneGpu::cachedTextureId(int id, UINT fallbackSrv, bool* outOk, TextureKind kind) const {
   if (outOk) *outOk = false;
   if (id < 0) return fallbackSrv;
-  const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(id)) << 32) | static_cast<uint32_t>(fallbackSrv);
+  const uint64_t key = texCacheKey(id, fallbackSrv, kind);
   const auto it = texIdCache_.find(key);
   if (it == texIdCache_.end() || !it->second.valid) return fallbackSrv;
   if (outOk) *outOk = it->second.ok;
@@ -1084,6 +1235,22 @@ int SceneGpu::ensureModel(const std::string& relPath, double* outNextCheck) {
   entry->nextCheck = nextCheck;
 
   // Textures referenced by the glTF materials (embedded in GLB or external image files).
+  // Classify each image by how the primitives use it so mip generation picks the right filter.
+  std::vector<TextureKind> texKinds(gm.textures.size(), TextureKind::BaseColor);
+  {
+    std::vector<bool> usedNormal(gm.textures.size(), false);
+    std::vector<bool> usedOrm(gm.textures.size(), false);
+    for (const GltfPrimitive& gp : gm.primitives) {
+      if (gp.normalTextureIndex >= 0 && gp.normalTextureIndex < static_cast<int>(gm.textures.size()))
+        usedNormal[static_cast<size_t>(gp.normalTextureIndex)] = true;
+      if (gp.ormTextureIndex >= 0 && gp.ormTextureIndex < static_cast<int>(gm.textures.size()))
+        usedOrm[static_cast<size_t>(gp.ormTextureIndex)] = true;
+    }
+    for (size_t i = 0; i < gm.textures.size(); ++i) {
+      if (usedNormal[i]) texKinds[i] = TextureKind::Normal;
+      else if (usedOrm[i]) texKinds[i] = TextureKind::Orm;
+    }
+  }
   std::vector<UINT> texSrv(gm.textures.size(), kDefaultWhiteSrv);
   std::vector<bool> texOk(gm.textures.size(), false);
   for (size_t i = 0; i < gm.textures.size(); ++i) {
@@ -1100,7 +1267,7 @@ int SceneGpu::ensureModel(const std::string& relPath, double* outNextCheck) {
     }
     if (ok) {
       bool created = false;
-      const UINT srv = uploadTextureFromBgra(pixels, w, h, &created);
+      const UINT srv = uploadTextureFromBgra(pixels, w, h, &created, texKinds[i]);
       if (created) textures_.back().key = "<model:" + relPath + ":" + std::to_string(i) + ">";
       texSrv[i] = srv;
       texOk[i] = true;
@@ -1195,7 +1362,9 @@ void SceneGpu::swapWith(SceneGpu& other) noexcept {
   swap(dsvHeap_, other.dsvHeap_);
   swap(srvHeap_, other.srvHeap_);
   swap(postSrvHeap_, other.postSrvHeap_);
+  swap(samplerHeap_, other.samplerHeap_);
   swap(srvInc_, other.srvInc_);
+  swap(samplerInc_, other.samplerInc_);
   swap(dsvInc_, other.dsvInc_);
   swap(rtvInc_, other.rtvInc_);
   swap(msaaSamples_, other.msaaSamples_);
@@ -1236,6 +1405,10 @@ void SceneGpu::swapWith(SceneGpu& other) noexcept {
   swap(frameFileCheckMs_, other.frameFileCheckMs_);
   swap(textureReloadCount_, other.textureReloadCount_);
   swap(modelReloadCount_, other.modelReloadCount_);
+  swap(lastPreloadMs_, other.lastPreloadMs_);
+  swap(lastPreloadMipMs_, other.lastPreloadMipMs_);
+  swap(totalMipGenMs_, other.totalMipGenMs_);
+  swap(mipTextureCount_, other.mipTextureCount_);
   swap(uploadAlloc_, other.uploadAlloc_);
   swap(uploadCmd_, other.uploadCmd_);
   swap(uploadFence_, other.uploadFence_);
@@ -1298,6 +1471,10 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
   batchStaging_.clear();
   textureReloadCount_ = 0;
   modelReloadCount_ = 0;
+  lastPreloadMs_ = 0.0;
+  lastPreloadMipMs_ = 0.0;
+  totalMipGenMs_ = 0.0;
+  mipTextureCount_ = 0;
 
   // ----- Descriptor heaps
   {
@@ -1324,6 +1501,31 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     postHd.NumDescriptors = 1;
     postHd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     check(device_->CreateDescriptorHeap(&postHd, IID_PPV_ARGS(postSrvHeap_.GetAddressOf())), "SceneGpu create post SRV heap");
+
+    // Sprint 25: sampler heap holds one sampler per anisotropy level 1..16 (slot 0 = trilinear).
+    D3D12_DESCRIPTOR_HEAP_DESC smpHd{};
+    smpHd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;
+    smpHd.NumDescriptors = 16;
+    smpHd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    check(device_->CreateDescriptorHeap(&smpHd, IID_PPV_ARGS(samplerHeap_.GetAddressOf())), "SceneGpu create sampler heap");
+    samplerInc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+    for (UINT a = 1; a <= 16; ++a) {
+      D3D12_SAMPLER_DESC sDesc{};
+      sDesc.Filter = (a == 1) ? D3D12_FILTER_MIN_MAG_MIP_LINEAR : D3D12_FILTER_ANISOTROPIC;
+      sDesc.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+      sDesc.AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+      sDesc.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+      sDesc.MipLODBias = 0.0f;
+      sDesc.MaxAnisotropy = a;
+      sDesc.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+      sDesc.BorderColor[0] = 0.0f;
+      sDesc.BorderColor[1] = 0.0f;
+      sDesc.BorderColor[2] = 0.0f;
+      sDesc.BorderColor[3] = 0.0f;
+      sDesc.MinLOD = 0.0f;
+      sDesc.MaxLOD = D3D12_FLOAT32_MAX;
+      device_->CreateSampler(&sDesc, samplerCpu(a - 1));
+    }
   }
 
   // ----- Upload command objects (textures / models)
@@ -1504,22 +1706,23 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
   {
     bool created = false;
     std::vector<uint8_t> flatNormal = {255, 128, 128, 255};
-    flatNormalSrv_ = uploadTextureFromBgra(flatNormal, 1, 1, &created);
+    flatNormalSrv_ = uploadTextureFromBgra(flatNormal, 1, 1, &created, TextureKind::Normal);
     if (created) textures_.back().key = "<flat_normal>";
     created = false;
     std::vector<uint8_t> neutralOrm = {0, 255, 255, 255};
-    defaultOrmSrv_ = uploadTextureFromBgra(neutralOrm, 1, 1, &created);
+    defaultOrmSrv_ = uploadTextureFromBgra(neutralOrm, 1, 1, &created, TextureKind::Orm);
     if (created) textures_.back().key = "<neutral_orm>";
   }
 
-  // ----- Root signature (v4, Sprint 24 adds instancing):
+  // ----- Root signature (v5, Sprint 25 adds a configurable anisotropy sampler table):
   //   param0: root CBV b0 (Frame constants)
   //   param1..3: root constants b1 (16) / b2 (12: color + material + opacity) / b3 (4: emissive + flags)
   //   param4..7: descriptor tables t0 (base texture), t1 (shadow map), t3 (normal map), t4 (ORM map)
   //   param8: root SRV t6 (instance data structured buffer; 96-byte stride)
   //   param9: root constants b6 (4 dwords: instance start index, instance mode 0/1, padding)
-  //   static samplers s0 (linear wrap) / s1 (comparison, border white)
-  //   Root DWORD cost: 2 (CBV) + 16+12+4+4 (constants) + 4 (tables) + 2 (SRV) = 44 <= 64.
+  //   param10: descriptor table sampler s0 (selected from samplerHeap_ by render.anisotropy)
+  //   static sampler s1 (shadow comparison, border white)
+  //   Root DWORD cost: 2 (CBV) + 16+12+4+4 (constants) + 4+1 (tables) + 2 (SRV) = 45 <= 64.
   {
     D3D12_DESCRIPTOR_RANGE ranges[4]{};
     const UINT tableRegs[4] = {0, 1, 3, 4};
@@ -1530,8 +1733,14 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
       ranges[i].RegisterSpace = 0;
       ranges[i].OffsetInDescriptorsFromTableStart = 0;
     }
+    D3D12_DESCRIPTOR_RANGE samplerRange{};
+    samplerRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
+    samplerRange.NumDescriptors = 1;
+    samplerRange.BaseShaderRegister = 0;
+    samplerRange.RegisterSpace = 0;
+    samplerRange.OffsetInDescriptorsFromTableStart = 0;
 
-    D3D12_ROOT_PARAMETER params[10]{};
+    D3D12_ROOT_PARAMETER params[11]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     params[0].Descriptor.ShaderRegister = 0;
     params[0].Descriptor.RegisterSpace = 0;
@@ -1559,31 +1768,27 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     params[9].Constants.RegisterSpace = 0;
     params[9].Constants.Num32BitValues = 4;
     params[9].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    params[10].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[10].DescriptorTable.NumDescriptorRanges = 1;
+    params[10].DescriptorTable.pDescriptorRanges = &samplerRange;
+    params[10].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
-    D3D12_STATIC_SAMPLER_DESC samplers[2]{};
-    samplers[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-    samplers[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-    samplers[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-    samplers[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-    samplers[0].ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-    samplers[0].MaxLOD = D3D12_FLOAT32_MAX;
-    samplers[0].ShaderRegister = 0;
-    samplers[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    samplers[1].Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
-    samplers[1].AddressU = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
-    samplers[1].AddressV = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
-    samplers[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
-    samplers[1].ComparisonFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
-    samplers[1].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE;
-    samplers[1].MaxLOD = D3D12_FLOAT32_MAX;
-    samplers[1].ShaderRegister = 1;
-    samplers[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    D3D12_STATIC_SAMPLER_DESC shadowSampler{};
+    shadowSampler.Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+    shadowSampler.AddressU = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+    shadowSampler.AddressV = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+    shadowSampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+    shadowSampler.ComparisonFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+    shadowSampler.BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE;
+    shadowSampler.MaxLOD = D3D12_FLOAT32_MAX;
+    shadowSampler.ShaderRegister = 1;
+    shadowSampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     D3D12_ROOT_SIGNATURE_DESC rsd{};
-    rsd.NumParameters = 10;
+    rsd.NumParameters = 11;
     rsd.pParameters = params;
-    rsd.NumStaticSamplers = 2;
-    rsd.pStaticSamplers = samplers;
+    rsd.NumStaticSamplers = 1;
+    rsd.pStaticSamplers = &shadowSampler;
     rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
     ComPtr<ID3DBlob> sigBlob, errBlob;
     HRESULT hr = D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, sigBlob.GetAddressOf(), errBlob.GetAddressOf());
@@ -1839,9 +2044,9 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
       const int mi = ensureModelId(it.modelId);
       if (mi >= 0) continue;
     }
-    ensureTextureId(it.textureId);
-    ensureTextureId(it.normalTextureId, flatNormalSrv_);
-    ensureTextureId(it.ormTextureId, defaultOrmSrv_);
+    ensureTextureId(it.textureId, kDefaultWhiteSrv, nullptr, TextureKind::BaseColor);
+    ensureTextureId(it.normalTextureId, flatNormalSrv_, nullptr, TextureKind::Normal);
+    ensureTextureId(it.ormTextureId, defaultOrmSrv_, nullptr, TextureKind::Orm);
   }
 
   // ------------------------------------------------------------ Camera + sun matrices
@@ -2135,8 +2340,8 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     bool normalOk = false;
     bool ormOk = false;
     const UINT texSrv = cachedTextureId(it.textureId);
-    const UINT normalSrv = cachedTextureId(it.normalTextureId, flatNormalSrv_, &normalOk);
-    const UINT ormSrv = cachedTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk);
+    const UINT normalSrv = cachedTextureId(it.normalTextureId, flatNormalSrv_, &normalOk, TextureKind::Normal);
+    const UINT ormSrv = cachedTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk, TextureKind::Orm);
     ProcMatKey key;
     key.mesh = static_cast<uint32_t>(kind);
     key.tex = texSrv;
@@ -2305,11 +2510,13 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   cmd->RSSetViewports(1, &vp);
   cmd->RSSetScissorRects(1, &sc);
   cmd->SetGraphicsRootSignature(rootSig_.Get());
-  ID3D12DescriptorHeap* heaps[] = {srvHeap_.Get()};
-  cmd->SetDescriptorHeaps(1, heaps);
+  ID3D12DescriptorHeap* heaps[] = {srvHeap_.Get(), samplerHeap_.Get()};
+  cmd->SetDescriptorHeaps(2, heaps);
   cmd->SetGraphicsRootConstantBufferView(0, cbAddr);
   cmd->SetGraphicsRootShaderResourceView(8, instanceAddr);  // Sprint 24: per-slot instance buffer (t6)
   cmd->SetGraphicsRootDescriptorTable(5, srvGpu(0));  // shadow map SRV (heap index 0)
+  const UINT anisoIdx = static_cast<UINT>(std::clamp(rc.anisotropy, 1, 16) - 1);
+  cmd->SetGraphicsRootDescriptorTable(10, samplerGpu(anisoIdx));  // Sprint 25: s0 sampler by anisotropy
   cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
   // Sky pass first (depth disabled). Inverse view-projection rides in the model-matrix root slot (b1).
@@ -2393,8 +2600,8 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
       bool normalOk = false;
       bool ormOk = false;
       const UINT texSrv = cachedTextureId(it.textureId);
-      const UINT normalSrv = cachedTextureId(it.normalTextureId, flatNormalSrv_, &normalOk);
-      const UINT ormSrv = cachedTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk);
+      const UINT normalSrv = cachedTextureId(it.normalTextureId, flatNormalSrv_, &normalOk, TextureKind::Normal);
+      const UINT ormSrv = cachedTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk, TextureKind::Orm);
       const float col[12] = {color.x, color.y, color.z, 0.0f, it.metallic, it.roughness,
                              normalOk ? 1.0f : 0.0f, ormOk ? kOrmWithAo : 0.0f,
                              1.0f, 0.0f, 0.0f, 0.0f};
@@ -2448,8 +2655,8 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
         bool normalOk = false;
         bool ormOk = false;
         const UINT texSrv = cachedTextureId(it.textureId);
-        const UINT normalSrv = cachedTextureId(it.normalTextureId, flatNormalSrv_, &normalOk);
-        const UINT ormSrv = cachedTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk);
+        const UINT normalSrv = cachedTextureId(it.normalTextureId, flatNormalSrv_, &normalOk, TextureKind::Normal);
+        const UINT ormSrv = cachedTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk, TextureKind::Orm);
         const float col[12] = {it.color.x, it.color.y, it.color.z, 0.0f, it.metallic, it.roughness,
                                normalOk ? 1.0f : 0.0f, ormOk ? kOrmWithAo : 0.0f,
                                std::clamp(it.opacity, 0.0f, 1.0f), 0.0f, 0.0f, 0.0f};
