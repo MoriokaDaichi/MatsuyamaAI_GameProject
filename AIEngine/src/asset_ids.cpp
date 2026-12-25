@@ -5,6 +5,11 @@
 
 namespace {
 
+// Rule exception: Game (headless) assigns integer asset handles in Game::load() and SceneGpu (GPU layer)
+// resolves them later from DrawItem by id without strings. A single process-wide path<->id registry is
+// kept here because the existing Game/DrawItem/SceneGpu APIs have no registry parameter; adding one
+// would thread Win32-free plumbing through every headless caller just to avoid this static table.
+
 struct AssetTable {
   std::vector<std::string> paths;
   std::unordered_map<std::string, int> ids;
