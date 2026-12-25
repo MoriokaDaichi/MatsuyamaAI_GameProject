@@ -67,8 +67,8 @@ struct RenderCfg {
   float contrast = 1.0f;    // 1 = unchanged (0.5..2), pivot 0.5
   // Post-processing (Sprint 9): final FXAA + lightweight bloom pass.
   bool fxaa = true;
-  float bloom = 0.55f;           // 0 disables bloom
-  float bloomThreshold = 0.65f;  // luminance threshold on the tone-mapped LDR image
+  float bloom = 0.25f;           // Sprint 26: HDR linear bloom chain strength (0..3, 0 disables)
+  float bloomThreshold = 0.85f;  // linear HDR luminance threshold before exposure/tone map (0..1.5)
   int anisotropy = 8;            // Sprint 25: max anisotropy 1..16 (1 = trilinear, default 8)
   std::vector<LightDef> lights;  // up to kMaxSceneLights point/spot lights
 };
@@ -95,6 +95,7 @@ struct EntityDef {
   // render (PBR-lite material: metallic 0..1, roughness 0..1; see Sprint 7)
   Vec3 color{0.8f, 0.8f, 0.8f};
   Vec3 emissive{0.0f, 0.0f, 0.0f};
+  float emissiveIntensity = 1.0f;  // Sprint 26: linear emissive multiplier 0..20 (>1 feeds HDR bloom)
   float metallic = 0.0f;
   float roughness = 0.5f;
   float opacity = 1.0f;  // < 1 enables alpha-blended transparent pass (procedural meshes only, Sprint 17)

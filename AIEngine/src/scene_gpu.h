@@ -19,13 +19,16 @@ class FontAtlas;
 // normal maps re-normalized after each downsample, ORM channels averaged as-is).
 enum class TextureKind : uint32_t { BaseColor = 0, Normal = 1, Orm = 2 };
 
-// GPU timing for one rendered frame (Sprint 21b). Times are milliseconds from D3D12 timestamp queries.
+// GPU timing for one rendered frame (Sprint 21b; Sprint 26 adds separate HDR post passes).
 struct GpuPassTimes {
   float shadowMs = 0.0f;
   float opaqueMs = 0.0f;
   float transparentMs = 0.0f;
   float particleMs = 0.0f;
-  float postMs = 0.0f;
+  float resolveMs = 0.0f;   // MSAA resolve to the HDR scene target
+  float bloomMs = 0.0f;     // progressive downsample/upsample bloom chain
+  float tonemapMs = 0.0f;   // HDR + bloom -> exposure/tonemap/gamma/grade (8-bit)
+  float fxaaMs = 0.0f;      // FXAA on the tone-mapped LDR image
   float hudMs = 0.0f;
   float totalMs = 0.0f;
   bool valid = false;
@@ -76,6 +79,7 @@ public:
   UINT lastRecordedSlot() const { return lastSlot_; }
   bool readSlotStats(UINT slot, FrameStats& out) const;
   bool gpuTimingEnabled() const { return timingEnabled_; }
+  UINT msaaSamples() const { return msaaSamples_; }  // Sprint 26: 4 when HDR + depth support 4x MSAA, else 1
   double lastFrameFileCheckMs() const { return frameFileCheckMs_; }
   // Sprint 24: culling toggle (--no-cull for ON/OFF image comparisons). Instancing stays active.
   void setCullingEnabled(bool enabled) { cullingEnabled_ = enabled; }
@@ -138,11 +142,13 @@ private:
     float boundRadius = 0.0f;
   };
 
-  // Sprint 24: per-instance data for instanced draws (structured buffer t6, 96-byte stride).
+  // Sprint 24: per-instance data for instanced draws (structured buffer t6, 112-byte stride;
+  // Sprint 26 adds extra.x = emissiveIntensity).
   struct InstanceData {
     DirectX::XMFLOAT4X4 model;
     DirectX::XMFLOAT4 color;
     DirectX::XMFLOAT4 emissive;
+    DirectX::XMFLOAT4 extra;
   };
 
   struct ModelEntry {
@@ -204,27 +210,39 @@ private:
   Microsoft::WRL::ComPtr<ID3D12Device> device_;
   Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue_;
   Microsoft::WRL::ComPtr<ID3D12Resource> offscreen_;
-  Microsoft::WRL::ComPtr<ID3D12Resource> sceneColor_;      // 3D scene target after MSAA resolve (post input, Sprint 9/10)
-  Microsoft::WRL::ComPtr<ID3D12Resource> sceneColorMsaa_;  // optional 4x MSAA 3D render target (Sprint 10)
+  Microsoft::WRL::ComPtr<ID3D12Resource> sceneColor_;      // HDR 3D scene target after MSAA resolve (post input, Sprint 26)
+  Microsoft::WRL::ComPtr<ID3D12Resource> sceneColorMsaa_;  // optional 4x MSAA HDR render target
+  Microsoft::WRL::ComPtr<ID3D12Resource> ldrTarget_;       // tone-mapped/grade LDR target (FXAA input)
+  static constexpr UINT kBloomMips = 6;                    // half..1/64 resolution HDR bloom pyramid
+  Microsoft::WRL::ComPtr<ID3D12Resource> bloomMips_[kBloomMips];
+  D3D12_RESOURCE_STATES bloomState_[kBloomMips]{};  D3D12_RESOURCE_STATES ldrState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   Microsoft::WRL::ComPtr<ID3D12Resource> depth_;
   Microsoft::WRL::ComPtr<ID3D12Resource> shadowMap_;
   Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtvHeap_;
   Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> dsvHeap_;
   Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> srvHeap_;
-  Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> postSrvHeap_;  // single SRV for sceneColor_ (post pass)
+  Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> postSrvHeap_;  // sceneColor_ + bloom mips + ldrTarget_ SRVs (post passes)
   Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> samplerHeap_;  // Sprint 25: anisotropy 1..16 samplers for s0
   UINT srvInc_ = 0;
+  UINT postSrvInc_ = 0;
   UINT samplerInc_ = 0;
   UINT dsvInc_ = 0;
   UINT rtvInc_ = 0;
   D3D12_CPU_DESCRIPTOR_HANDLE samplerCpu(UINT index) const;
   D3D12_GPU_DESCRIPTOR_HANDLE samplerGpu(UINT index) const;
-  UINT msaaSamples_ = 1;  // 4 when B8G8R8A8_UNORM + D24_UNORM_S8_UINT support 4x MSAA, else 1
+  D3D12_CPU_DESCRIPTOR_HANDLE rtvCpu(UINT index) const;
+  D3D12_CPU_DESCRIPTOR_HANDLE postSrvCpu(UINT index) const;
+  D3D12_GPU_DESCRIPTOR_HANDLE postSrvGpu(UINT index) const;
+  UINT msaaSamples_ = 1;  // 4 when R16G16B16A16_FLOAT + D24_UNORM_S8_UINT support 4x MSAA, else 1
   Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSig_;
   Microsoft::WRL::ComPtr<ID3D12RootSignature> postRootSig_;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> skyPso_;
-  Microsoft::WRL::ComPtr<ID3D12PipelineState> postPso_;
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> bloomPrefilterPso_;  // Sprint 26 HDR post chain
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> bloomDownPso_;
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> bloomUpPso_;
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> tonemapPso_;
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> fxaaPso_;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> particlePso_;      // additive billboard particles (Sprint 16)
   Microsoft::WRL::ComPtr<ID3D12PipelineState> transparentPso_;   // alpha-blended transparent meshes (Sprint 17)
   Microsoft::WRL::ComPtr<ID3D12PipelineState> shadowPso_;
@@ -235,8 +253,8 @@ private:
   float* frameCbMapped_ = nullptr;
   UINT frameSlot_ = 0;
 
-  // Sprint 21b: GPU timestamps (6 passes x 2 timestamps per frame slot, 4-slot ring, 256-byte aligned slots).
-  static constexpr UINT kTimestampCount = 12;
+  // Sprint 21b: GPU timestamps (9 passes x 2 timestamps per frame slot, 4-slot ring, 256-byte aligned slots).
+  static constexpr UINT kTimestampCount = 18;
   static constexpr UINT kTimestampSlotBytes = 256;
   Microsoft::WRL::ComPtr<ID3D12QueryHeap> timestampHeap_;
   Microsoft::WRL::ComPtr<ID3D12Resource> timestampReadback_;

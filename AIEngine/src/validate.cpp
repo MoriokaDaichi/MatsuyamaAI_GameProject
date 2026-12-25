@@ -160,6 +160,8 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
       addError(out, where + ": metallic must be in 0..1 (got " + std::to_string(e.metallic) + ")");
     if (e.roughness < 0.0f || e.roughness > 1.0f)
       addError(out, where + ": roughness must be in 0..1 (got " + std::to_string(e.roughness) + ")");
+    if (e.emissiveIntensity < 0.0f || e.emissiveIntensity > 20.0f)
+      addError(out, where + ": emissiveIntensity must be in 0..20 (got " + std::to_string(e.emissiveIntensity) + ")");
     if (e.solid && std::fmod(std::fabs(e.yawDeg), 360.0f) > 0.01f)
       addWarning(out, where + ": solid box collider is axis-aligned; yawDeg only rotates rendering (collision will not match arbitrarily rotated cubes)");
     if (e.id == "player" && e.yawDeg != 0.0f)
