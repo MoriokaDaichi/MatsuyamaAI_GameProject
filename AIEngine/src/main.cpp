@@ -59,6 +59,9 @@ struct Options {
   bool overlay = false;          // start with the F3 debug overlay visible
   std::string gif;               // record an animated GIF to this file
   int gifFps = 20;               // GIF capture rate (1..60)
+  // GPU options (play & watch)
+  bool gpuDebug = false;         // enable the D3D12 debug layer and fail on ERROR/CORRUPTION messages
+  bool warp = false;             // use the WARP software adapter
 };
 
 static const char* usageText() {
@@ -73,6 +76,8 @@ static const char* usageText() {
       "      HUD buttons (type \"button\": start/resume/restart/quit/save/load) are clickable with the mouse.\n"
       "      --overlay                    start with the debug overlay visible\n"
       "      --gif <file> [--gif-fps <n>] record the session as an animated GIF (320x180, default 20 fps)\n"
+      "      --gpu-debug                  enable the D3D12 debug layer (needs Windows Graphics Tools)\n"
+      "      --warp                       use the WARP software GPU\n"
       "      Gamepad: left stick move, right stick camera, A jump, Start reset\n"
       "      Key bindings and volumes are read from settings.json (cwd / exe folder), editable in Studio.\n"
       "\n"
@@ -92,6 +97,8 @@ static const char* usageText() {
       "      --save-state <file>          write the final game state as a save file after the run\n"
       "      --overlay                    start with the debug overlay visible (F3 toggles)\n"
       "      --gif <file> [--gif-fps <n>] record an animated GIF (320x180, default 20 fps)\n"
+      "      --gpu-debug                  enable the D3D12 debug layer and exit 1 on GPU ERROR/CORRUPTION messages\n"
+      "      --warp                       use the WARP software GPU\n"
       "\n"
       "  AIEngine.exe sim [options]\n"
       "      Headless deterministic playtest (no window, no GPU). Same options as watch,\n"
@@ -218,6 +225,10 @@ static Options parseArgs(int argc, char** argv, std::string& err, bool& hasErr) 
       } else if (a == "--gif-fps") {
         if (!parseIntArg(need("--gif-fps"), o.gifFps) || o.gifFps < 1 || o.gifFps > 60)
           throw std::runtime_error("--gif-fps must be an integer in 1..60");
+      } else if (a == "--gpu-debug") {
+        o.gpuDebug = true;
+      } else if (a == "--warp") {
+        o.warp = true;
       } else if (!a.empty() && a[0] != '-' && o.cmd == "image-diff" && o.positional.size() < 2) {
         o.positional.push_back(a);
       } else {
@@ -231,6 +242,10 @@ static Options parseArgs(int argc, char** argv, std::string& err, bool& hasErr) 
   }
   if (o.cmd == "sim" && !o.shots.empty()) {
     err = "--shots requires rendering; run 'watch' mode for screenshots";
+    hasErr = true;
+  }
+  if ((o.gpuDebug || o.warp) && o.cmd != "play" && o.cmd != "watch") {
+    err = "--gpu-debug and --warp require a GPU command (play or watch)";
     hasErr = true;
   }
   return o;
@@ -365,7 +380,13 @@ static int runPlay(const Options& opt, const SceneDef& def) {
                   1280, 720, err))
     throw std::runtime_error("window: " + err);
   Renderer rend;
-  rend.init(win.hwnd(), win.width(), win.height(), resolveAsset("shaders/basic.hlsl"));
+  GpuDeviceOptions gpuOpts;
+  gpuOpts.debugLayer = opt.gpuDebug;
+  gpuOpts.warp = opt.warp;
+  rend.init(win.hwnd(), win.width(), win.height(), resolveAsset("shaders/basic.hlsl"), gpuOpts);
+  std::cout << "[gpu] " << rend.adapterName() << (opt.warp ? " (WARP)" : "")
+            << "  debugLayer=" << (rend.debugLayerActive() ? "on" : "off") << "\n";
+  rend.pollGpuErrors();
   Game game;
   game.load(def);
   Localization loc;
@@ -600,6 +621,7 @@ static int runPlay(const Options& opt, const SceneDef& def) {
     const int gifEvery = std::max(1, 60 / std::max(1, opt.gifFps));
     const bool grab = gifRec.active() && (playFrame % gifEvery) == 0;
     rend.render(game.camera, def.render, items, nullptr, &hud, grab ? &grabBuf : nullptr, 320, 180);
+    rend.pollGpuErrors();
     if (grab) gifRec.addFrameBgra(grabBuf.data(), 320, 180);
     paceFrame(nextFrame);
   }
@@ -612,8 +634,16 @@ static int runPlay(const Options& opt, const SceneDef& def) {
   }
   steam.shutdown();
   audio.shutdown();
+  rend.pollGpuErrors();
   rend.shutdown();
   win.destroy();
+  const std::size_t gpuErrors = rend.gpuErrorCount();
+  if (gpuErrors > 0) {
+    std::cerr << "[gpu-error] GPUエラーが " << gpuErrors
+              << " 件検出されたため終了します（終了コード1: GPUエラーによる終了。プレイテスト不合格ではありません）\n";
+    std::cout << "[play] exit (gpu-error)\n";
+    return 1;
+  }
   std::cout << "[play] exit\n";
   return 0;
 }
@@ -673,7 +703,13 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
   if (!win.create(L"AIEngine - AI 自動テストプレイ  [Esc:終了]", 1280, 720, err))
     throw std::runtime_error("window: " + err);
   Renderer rend;
-  rend.init(win.hwnd(), win.width(), win.height(), resolveAsset("shaders/basic.hlsl"));
+  GpuDeviceOptions gpuOpts;
+  gpuOpts.debugLayer = opt.gpuDebug;
+  gpuOpts.warp = opt.warp;
+  rend.init(win.hwnd(), win.width(), win.height(), resolveAsset("shaders/basic.hlsl"), gpuOpts);
+  std::cout << "[gpu] " << rend.adapterName() << (opt.warp ? " (WARP)" : "")
+            << "  debugLayer=" << (rend.debugLayerActive() ? "on" : "off") << "\n";
+  rend.pollGpuErrors();
   std::cout << "[watch] scene=\"" << game.scene.name << "\" bot=" << bot.name() << " maxFrames=" << maxFrames;
   if (shotsEnabled) std::cout << " shots=" << opt.shots;
   std::cout << "\n";
@@ -763,6 +799,7 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
     const bool grab = gifRec.active() && ((game.frame % gifEvery) == 0 || finishing);
     rend.render(game.camera, game.scene.render, items, takeShot ? shotW.c_str() : nullptr, &hud,
                 grab ? &grabBuf : nullptr, 320, 180);
+    rend.pollGpuErrors();
     if (grab) gifRec.addFrameBgra(grabBuf.data(), 320, 180);
     if (finishing) break;
     paceFrame(nextFrame);
@@ -776,8 +813,10 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
   }
   steam.shutdown();
   audio.shutdown();
+  rend.pollGpuErrors();
   rend.shutdown();
   win.destroy();
+  const std::size_t gpuErrors = rend.gpuErrorCount();
   if (aborted) std::cout << "[watch] closed before finishing at frame " << game.frame << "\n";
   if (record) {
     saveInputScript(opt.recordInput, def.name, recorded);
@@ -788,8 +827,17 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
     std::cout << "[save] " << opt.saveState << " (frame " << game.frame << ")\n";
   }
   const bool ok = finishPlaytest(opt, game, pt, scenePath, shots);
+  if (gpuErrors > 0) {
+    std::cerr << "[gpu-error] GPUエラーが " << gpuErrors
+              << " 件検出されたため終了します（終了コード1: GPUエラーによる終了。プレイテスト不合格とは異なります）\n";
+    return 1;
+  }
   if (aborted) return 1;
-  return ok ? 0 : 1;
+  if (!ok) {
+    std::cout << "[playtest] 不合格により終了します（終了コード1: プレイテスト不合格。GPUエラーではありません）\n";
+    return 1;
+  }
+  return 0;
 }
 
 // -------------------------------------------------------------------- sim
