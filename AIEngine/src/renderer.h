@@ -58,6 +58,7 @@ public:
   UINT textureReloadCount() const { return scene_.textureReloadCount(); }
   UINT modelReloadCount() const { return scene_.modelReloadCount(); }
   UINT shaderReloadCount() const { return shaderReloadCount_; }
+  void setCullingEnabled(bool enabled) { scene_.setCullingEnabled(enabled); }
   bool hasCompletedStats() const { return hasCompletedStats_; }
   const FrameStats& lastCompletedStats() const { return lastCompletedStats_; }
   unsigned long long lastCompletedFrameIndex() const { return lastCompletedFrameIndex_; }

@@ -31,6 +31,8 @@ struct FrameStats {
   GpuPassTimes gpu;
   unsigned int drawCalls = 0;
   unsigned int triangles = 0;
+  unsigned int culledView = 0;    // Sprint 24: instances rejected by the camera frustum
+  unsigned int culledShadow = 0;  // Sprint 24: instances rejected by the light frustum
 };
 
 // Draws the scene's DrawItem list into an internal offscreen color target (Direct3D 12).
@@ -71,6 +73,9 @@ public:
   bool readSlotStats(UINT slot, FrameStats& out) const;
   bool gpuTimingEnabled() const { return timingEnabled_; }
   double lastFrameFileCheckMs() const { return frameFileCheckMs_; }
+  // Sprint 24: culling toggle (--no-cull for ON/OFF image comparisons). Instancing stays active.
+  void setCullingEnabled(bool enabled) { cullingEnabled_ = enabled; }
+  bool cullingEnabled() const { return cullingEnabled_; }
 
   // Sprint 23 (J): deferred GPU resource reuse. Call setRetireFence(nextFenceValue) before record(),
   // then collectGarbage(completedFenceValue) once that fence has completed (no waitIdle).
@@ -120,6 +125,15 @@ private:
   struct ModelInstance {
     int part = 0;
     DirectX::XMFLOAT4X4 matrix{};
+    float boundCenter[3] = {0.0f, 0.0f, 0.0f};  // model-space bounding sphere (Sprint 24 culling)
+    float boundRadius = 0.0f;
+  };
+
+  // Sprint 24: per-instance data for instanced draws (structured buffer t6, 96-byte stride).
+  struct InstanceData {
+    DirectX::XMFLOAT4X4 model;
+    DirectX::XMFLOAT4 color;
+    DirectX::XMFLOAT4 emissive;
   };
 
   struct ModelEntry {
@@ -163,6 +177,10 @@ private:
   // Sprint 23 (E): integer-handle fast paths (avoid per-draw string comparisons on cache hits).
   UINT ensureTextureId(int id, UINT fallbackSrv = 1, bool* outOk = nullptr);
   int ensureModelId(int id);
+  // Sprint 24 fix: cache-only lookups used after record()'s once-per-frame asset refresh so no
+  // texture/model reload can retire entries while gathering or drawing that frame.
+  UINT cachedTextureId(int id, UINT fallbackSrv = 1, bool* outOk = nullptr) const;
+  int cachedModelId(int id) const;
   struct TexIdCache { UINT srv = 1; bool ok = false; bool valid = false; double nextCheck = 0.0; };
   struct ModelIdCache { int index = -1; bool valid = false; double nextCheck = 0.0; };
   std::unordered_map<uint64_t, TexIdCache> texIdCache_;  // key = (id << 32) | fallbackSrv
@@ -214,6 +232,19 @@ private:
   UINT lastSlot_ = 0;
   UINT slotDrawCalls_[4]{};
   UINT slotTriangles_[4]{};
+  UINT slotCulledView_[4]{};
+  UINT slotCulledShadow_[4]{};
+  // Sprint 24: per-slot structured upload buffer for instanced draws (4 frame slots x 2 regions:
+  // shadow [0..kInstanceCapacity) + main [kInstanceCapacity..2*kInstanceCapacity)).
+  static constexpr UINT kInstanceCapacity = 16384;
+  Microsoft::WRL::ComPtr<ID3D12Resource> instanceBuffer_;
+  uint8_t* instanceMapped_ = nullptr;
+  std::vector<InstanceData> mainInstanceScratch_;
+  std::vector<InstanceData> shadowInstanceScratch_;
+  std::vector<InstanceData> spriteInstanceScratch_;
+  std::vector<InstanceData> instanceCompactScratch_;
+  std::vector<UINT> instanceOwnerScratch_;
+  bool cullingEnabled_ = true;
   double frameFileCheckMs_ = 0.0;  // Sprint 23: time spent in asset file existence/mtime checks during record()
   UINT textureReloadCount_ = 0;
   UINT modelReloadCount_ = 0;

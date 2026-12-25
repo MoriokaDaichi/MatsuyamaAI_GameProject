@@ -42,6 +42,113 @@ constexpr UINT kMaxImageDim = 4096;
 constexpr int kMaxLights = kMaxSceneLights;
 constexpr float kOrmNoAo = 1.0f;    // gMaterial.w: ORM map supplies roughness / metallic only
 constexpr float kOrmWithAo = 2.0f;  // gMaterial.w: ORM map also supplies AO in R
+// Sprint 24: local bounding-sphere radii for the unit procedural meshes (sphere/diamond radius 1,
+// cube side 1 -> half-diagonal, plane side 1 on XZ -> half-diagonal).
+constexpr float kMeshBoundRadius[4] = {1.0f, 0.86602540378f, 0.70710678118f, 1.0f};
+constexpr float kViewCullMargin = 0.01f;
+constexpr float kShadowCullMargin = 0.05f;  // covers the ShadowVSMain normal push (0.04 * 0.6 = 0.024)
+
+struct FrustumPlane {
+  float x, y, z, d;
+};
+
+FrustumPlane planeFromColumns(const XMFLOAT4X4& m, int colA, float signA, int colB, float signB) {
+  auto col = [&](int c, int r) { return m.m[r][c]; };
+  FrustumPlane p;
+  p.x = signA * col(colA, 0) + signB * col(colB, 0);
+  p.y = signA * col(colA, 1) + signB * col(colB, 1);
+  p.z = signA * col(colA, 2) + signB * col(colB, 2);
+  p.d = signA * col(colA, 3) + signB * col(colB, 3);
+  const float len = std::sqrt(p.x * p.x + p.y * p.y + p.z * p.z);
+  if (len > 1e-12f) {
+    const float inv = 1.0f / len;
+    p.x *= inv; p.y *= inv; p.z *= inv; p.d *= inv;
+  }
+  return p;
+}
+
+// Row-vector convention (mul(float4(p,1), M)): clip components are columns of M.
+void extractFrustumPlanes(const XMFLOAT4X4& m, FrustumPlane out[6]) {
+  out[0] = planeFromColumns(m, 3, 1.0f, 0, 1.0f);   // left:   w + x >= 0
+  out[1] = planeFromColumns(m, 3, 1.0f, 0, -1.0f);  // right:  w - x >= 0
+  out[2] = planeFromColumns(m, 3, 1.0f, 1, 1.0f);   // bottom: w + y >= 0
+  out[3] = planeFromColumns(m, 3, 1.0f, 1, -1.0f);  // top:    w - y >= 0
+  out[4] = planeFromColumns(m, 2, 1.0f, 0, 0.0f);   // near:   z >= 0 (D3D depth range 0..1)
+  out[5] = planeFromColumns(m, 3, 1.0f, 2, -1.0f);  // far:    w - z >= 0
+}
+
+bool sphereCulled(const FrustumPlane planes[6], const float cx, const float cy, const float cz, const float radius) {
+  for (int i = 0; i < 6; ++i) {
+    const FrustumPlane& p = planes[i];
+    if (p.x * cx + p.y * cy + p.z * cz + p.d < -radius) return true;
+  }
+  return false;
+}
+
+uint32_t floatBits(float v) {
+  uint32_t u = 0;
+  std::memcpy(&u, &v, sizeof(u));
+  return u;
+}
+
+// Sprint 24: grouping keys for instanced opaque draws.
+struct ProcMatKey {
+  uint32_t mesh = 0;
+  uint32_t tex = 0;
+  uint32_t normal = 0;
+  uint32_t orm = 0;
+  uint32_t flags = 0;  // bit0 = normal map active, bit1 = ORM active
+  uint32_t metallicBits = 0;
+  uint32_t roughnessBits = 0;
+  bool operator==(const ProcMatKey& o) const {
+    return mesh == o.mesh && tex == o.tex && normal == o.normal && orm == o.orm && flags == o.flags &&
+           metallicBits == o.metallicBits && roughnessBits == o.roughnessBits;
+  }
+};
+struct ProcMatKeyHash {
+  std::size_t operator()(const ProcMatKey& k) const noexcept {
+    std::size_t h = 1469598103934665603ull;
+    auto mix = [&](const uint32_t v) {
+      h ^= static_cast<std::size_t>(v);
+      h *= 1099511628211ull;
+    };
+    mix(k.mesh); mix(k.tex); mix(k.normal); mix(k.orm); mix(k.flags); mix(k.metallicBits); mix(k.roughnessBits);
+    return h;
+  }
+};
+struct ModelPartKey {
+  int modelIndex = -1;
+  int partIndex = -1;
+  bool operator==(const ModelPartKey& o) const { return modelIndex == o.modelIndex && partIndex == o.partIndex; }
+};
+struct ModelPartKeyHash {
+  std::size_t operator()(const ModelPartKey& k) const noexcept {
+    return (static_cast<std::size_t>(static_cast<uint32_t>(k.modelIndex)) << 16) ^
+           static_cast<std::size_t>(static_cast<uint32_t>(k.partIndex));
+  }
+};
+
+struct OpaqueGroup {
+  bool isModel = false;
+  MeshKind mesh = MeshKind::Cube;
+  int modelIndex = -1;
+  int partIndex = -1;
+  UINT texSrv = 1;
+  UINT normalSrv = 1;
+  UINT ormSrv = 1;
+  float b2[12]{};
+  UINT first = 0;
+  UINT count = 0;
+};
+
+struct ShadowGroup {
+  bool isModel = false;
+  MeshKind mesh = MeshKind::Cube;
+  int modelIndex = -1;
+  int partIndex = -1;
+  UINT first = 0;
+  UINT count = 0;
+};
 
 struct FrameConstants {
   XMFLOAT4X4 viewProj;
@@ -401,6 +508,17 @@ void SceneGpu::shutdown() {
     frameCbMapped_ = nullptr;
   }
   frameCB_.Reset();
+  if (instanceMapped_ && instanceBuffer_) {
+    instanceBuffer_->Unmap(0, nullptr);
+    instanceMapped_ = nullptr;
+  }
+  instanceBuffer_.Reset();
+  mainInstanceScratch_.clear();
+  shadowInstanceScratch_.clear();
+  spriteInstanceScratch_.clear();
+  instanceCompactScratch_.clear();
+  instanceOwnerScratch_.clear();
+  cullingEnabled_ = true;
   if (timestampMapped_ && timestampReadback_) {
     timestampReadback_->Unmap(0, nullptr);
     timestampMapped_ = nullptr;
@@ -743,8 +861,15 @@ UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool*
     for (size_t i = 0; i < textures_.size();) {
       const bool match = textures_[i].key == path || textures_[i].key.rfind(path + "|fallback=", 0) == 0;
       if (match) {
+        const bool hadResource = textures_[i].res != nullptr;
+        const UINT oldSrv = textures_[i].srvIndex;
         retireTextureEntry(textures_[i]);
         textures_.erase(textures_.begin() + static_cast<std::ptrdiff_t>(i));
+        if (hadResource) {
+          for (auto& kv : texIdCache_) {
+            if (kv.second.srv == oldSrv) kv.second.valid = false;
+          }
+        }
       } else {
         ++i;
       }
@@ -860,7 +985,11 @@ int SceneGpu::ensureModelId(int id) {
   if (id < 0) return -1;
   const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   auto it = modelIdCache_.find(id);
-  if (it != modelIdCache_.end() && it->second.valid && it->second.nextCheck > nowSec) return it->second.index;
+  if (it != modelIdCache_.end() && it->second.valid && it->second.nextCheck > nowSec) {
+    const int idx = it->second.index;
+    // A reload triggered by another route retires the old ModelEntry; never hand out an empty slot.
+    if (idx < 0 || (static_cast<size_t>(idx) < models_.size() && models_[static_cast<size_t>(idx)])) return idx;
+  }
   double nextCheck = nowSec + 0.5;
   const int index = ensureModel(modelAssetPath(id), &nextCheck);
   ModelIdCache& c = modelIdCache_[id];
@@ -868,6 +997,26 @@ int SceneGpu::ensureModelId(int id) {
   c.valid = true;
   c.nextCheck = nextCheck;
   return index;
+}
+
+UINT SceneGpu::cachedTextureId(int id, UINT fallbackSrv, bool* outOk) const {
+  if (outOk) *outOk = false;
+  if (id < 0) return fallbackSrv;
+  const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(id)) << 32) | static_cast<uint32_t>(fallbackSrv);
+  const auto it = texIdCache_.find(key);
+  if (it == texIdCache_.end() || !it->second.valid) return fallbackSrv;
+  if (outOk) *outOk = it->second.ok;
+  return it->second.srv;
+}
+
+int SceneGpu::cachedModelId(int id) const {
+  if (id < 0) return -1;
+  const auto it = modelIdCache_.find(id);
+  if (it == modelIdCache_.end() || !it->second.valid) return -1;
+  const int idx = it->second.index;
+  if (idx < 0) return -1;
+  if (static_cast<size_t>(idx) >= models_.size() || !models_[static_cast<size_t>(idx)]) return -1;
+  return idx;
 }
 
 int SceneGpu::ensureModel(const std::string& relPath, double* outNextCheck) {
@@ -900,8 +1049,12 @@ int SceneGpu::ensureModel(const std::string& relPath, double* outNextCheck) {
       return existing.failed ? -1 : found->second;
     }
     // Reload: retire the old model together with its embedded/texture entries before uploading replacements.
-    retireModelEntry(std::move(models_[static_cast<size_t>(found->second)]));
+    const int oldIndex = found->second;
+    retireModelEntry(std::move(models_[static_cast<size_t>(oldIndex)]));
     retireModelTextures(relPath);
+    for (auto& kv : modelIdCache_) {
+      if (kv.second.index == oldIndex) kv.second.valid = false;
+    }
   }
   auto markFailed = [&](const std::string& why) -> int {
     addAssetMessage("model failed (" + why + "): " + relPath);
@@ -1004,6 +1157,18 @@ int SceneGpu::ensureModel(const std::string& relPath, double* outNextCheck) {
     ModelInstance mi;
     mi.part = partIndex;
     std::memcpy(&mi.matrix, gi.matrix.data(), 16 * sizeof(float));
+    // Sprint 24: transform the primitive's local bounding sphere into model space.
+    const GltfPrimitive& gp = gm.primitives[static_cast<size_t>(gi.primitive)];
+    const XMMATRIX im = XMLoadFloat4x4(&mi.matrix);
+    const XMVECTOR bc = XMVector3Transform(
+        XMVectorSet(gp.boundCenter[0], gp.boundCenter[1], gp.boundCenter[2], 1.0f), im);
+    mi.boundCenter[0] = XMVectorGetX(bc);
+    mi.boundCenter[1] = XMVectorGetY(bc);
+    mi.boundCenter[2] = XMVectorGetZ(bc);
+    float frob2 = 0.0f;
+    for (int r = 0; r < 3; ++r)
+      for (int c = 0; c < 3; ++c) frob2 += mi.matrix.m[r][c] * mi.matrix.m[r][c];
+    mi.boundRadius = gp.boundRadius * std::sqrt(frob2);
     entry->instances.push_back(mi);
   }
   const int idx = static_cast<int>(models_.size());
@@ -1046,6 +1211,18 @@ void SceneGpu::swapWith(SceneGpu& other) noexcept {
   swap(frameCB_, other.frameCB_);
   swap(frameCbMapped_, other.frameCbMapped_);
   swap(frameSlot_, other.frameSlot_);
+  swap(instanceBuffer_, other.instanceBuffer_);
+  swap(instanceMapped_, other.instanceMapped_);
+  swap(mainInstanceScratch_, other.mainInstanceScratch_);
+  swap(shadowInstanceScratch_, other.shadowInstanceScratch_);
+  swap(spriteInstanceScratch_, other.spriteInstanceScratch_);
+  swap(instanceCompactScratch_, other.instanceCompactScratch_);
+  swap(instanceOwnerScratch_, other.instanceOwnerScratch_);
+  swap(cullingEnabled_, other.cullingEnabled_);
+  for (int i = 0; i < 4; ++i) {
+    swap(slotCulledView_[i], other.slotCulledView_[i]);
+    swap(slotCulledShadow_[i], other.slotCulledShadow_[i]);
+  }
   swap(timestampHeap_, other.timestampHeap_);
   swap(timestampReadback_, other.timestampReadback_);
   swap(timestampMapped_, other.timestampMapped_);
@@ -1091,9 +1268,12 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
                     const D3D12_CPU_DESCRIPTOR_HANDLE* srvCpu) {
   // Transactional reload: build everything into a fresh instance and only swap it in on success.
   // On failure the candidate is destroyed and the current shaders/resources keep rendering.
+  // cullingEnabled_ is runtime state (set by Renderer::setCullingEnabled for --no-cull), so keep it across re-init.
+  const bool keepCulling = cullingEnabled_;
   SceneGpu candidate;
   candidate.initFresh(device, queue, width, height, shaderPath, srvCpu);
   swapWith(candidate);
+  cullingEnabled_ = keepCulling;
   candidate.shutdown();
 }
 
@@ -1270,6 +1450,27 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     frameSlot_ = 0;
   }
 
+  // ----- Sprint 24: per-frame-slot structured buffer for instanced draws (shadow + main regions).
+  {
+    cullingEnabled_ = true;
+    mainInstanceScratch_.clear();
+    shadowInstanceScratch_.clear();
+    spriteInstanceScratch_.clear();
+    instanceCompactScratch_.clear();
+    instanceOwnerScratch_.clear();
+    const UINT64 perSlotInstances = static_cast<UINT64>(kInstanceCapacity) * 2;
+    const UINT64 slotBytes = perSlotInstances * sizeof(InstanceData);
+    const UINT64 bytes = static_cast<UINT64>(kFrameSlots) * slotBytes;
+    D3D12_RESOURCE_DESC ibd = bufferDesc(bytes);
+    check(device_->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &ibd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                                           IID_PPV_ARGS(instanceBuffer_.GetAddressOf())),
+          "SceneGpu create instance buffer");
+    void* ptr = nullptr;
+    D3D12_RANGE rr{0, 0};
+    check(instanceBuffer_->Map(0, &rr, &ptr), "SceneGpu map instance buffer");
+    instanceMapped_ = static_cast<uint8_t*>(ptr);
+  }
+
   // ----- GPU timestamp query ring (Sprint 21b): 12 timestamps x 4 slots, 256-byte aligned readback slots.
   timingEnabled_ = false;
   timestampFreq_ = 0;
@@ -1311,11 +1512,14 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     if (created) textures_.back().key = "<neutral_orm>";
   }
 
-  // ----- Root signature (v3):
+  // ----- Root signature (v4, Sprint 24 adds instancing):
   //   param0: root CBV b0 (Frame constants)
   //   param1..3: root constants b1 (16) / b2 (12: color + material + opacity) / b3 (4: emissive + flags)
   //   param4..7: descriptor tables t0 (base texture), t1 (shadow map), t3 (normal map), t4 (ORM map)
+  //   param8: root SRV t6 (instance data structured buffer; 96-byte stride)
+  //   param9: root constants b6 (4 dwords: instance start index, instance mode 0/1, padding)
   //   static samplers s0 (linear wrap) / s1 (comparison, border white)
+  //   Root DWORD cost: 2 (CBV) + 16+12+4+4 (constants) + 4 (tables) + 2 (SRV) = 44 <= 64.
   {
     D3D12_DESCRIPTOR_RANGE ranges[4]{};
     const UINT tableRegs[4] = {0, 1, 3, 4};
@@ -1327,7 +1531,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
       ranges[i].OffsetInDescriptorsFromTableStart = 0;
     }
 
-    D3D12_ROOT_PARAMETER params[8]{};
+    D3D12_ROOT_PARAMETER params[10]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     params[0].Descriptor.ShaderRegister = 0;
     params[0].Descriptor.RegisterSpace = 0;
@@ -1346,6 +1550,15 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
       params[4 + i].DescriptorTable.pDescriptorRanges = &ranges[i];
       params[4 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     }
+    params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    params[8].Descriptor.ShaderRegister = 6;
+    params[8].Descriptor.RegisterSpace = 0;
+    params[8].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    params[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[9].Constants.ShaderRegister = 6;
+    params[9].Constants.RegisterSpace = 0;
+    params[9].Constants.Num32BitValues = 4;
+    params[9].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     D3D12_STATIC_SAMPLER_DESC samplers[2]{};
     samplers[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -1367,7 +1580,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     samplers[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     D3D12_ROOT_SIGNATURE_DESC rsd{};
-    rsd.NumParameters = 8;
+    rsd.NumParameters = 10;
     rsd.pParameters = params;
     rsd.NumStaticSamplers = 2;
     rsd.pStaticSamplers = samplers;
@@ -1617,6 +1830,20 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   };
   markTimestamp(0);
 
+  // Sprint 24 fix: check and reload every texture/model used by this frame once, before gathering or drawing.
+  // The gathering and drawing code below only reads cached handles, so a reload reached from this frame can
+  // never retire a model/texture entry that is still referenced by groups or SRVs later in record().
+  for (const DrawItem& it : items) {
+    if (it.sprite) continue;
+    if (it.modelId >= 0) {
+      const int mi = ensureModelId(it.modelId);
+      if (mi >= 0) continue;
+    }
+    ensureTextureId(it.textureId);
+    ensureTextureId(it.normalTextureId, flatNormalSrv_);
+    ensureTextureId(it.ormTextureId, defaultOrmSrv_);
+  }
+
   // ------------------------------------------------------------ Camera + sun matrices
   const XMMATRIX view = XMMatrixLookAtRH(XMVectorSet(cam.eye.x, cam.eye.y, cam.eye.z, 1.0f),
                                           XMVectorSet(cam.target.x, cam.target.y, cam.target.z, 1.0f),
@@ -1714,6 +1941,267 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     return XMMatrixScaling(it.scale.x, it.scale.y, it.scale.z) * XMMatrixRotationY(it.yaw) *
            XMMatrixTranslation(it.pos.x, it.pos.y, it.pos.z);
   };
+  auto entityMaxScale = [](const DrawItem& it) {
+    return std::max(std::fabs(it.scale.x), std::max(std::fabs(it.scale.y), std::fabs(it.scale.z)));
+  };
+  auto setInstanceArgs = [&](const UINT start, const UINT mode) {
+    const UINT args[4] = {start, mode, 0u, 0u};
+    cmd->SetGraphicsRoot32BitConstants(9, 4, args, 0);
+  };
+
+  // ------------------------------------------------------------ Sprint 24: culling + instancing setup
+  XMFLOAT4X4 vpMf{}, lightVPf{};
+  XMStoreFloat4x4(&vpMf, vpM);
+  XMStoreFloat4x4(&lightVPf, lightVP);
+  FrustumPlane viewPlanes[6]{};
+  FrustumPlane lightPlanes[6]{};
+  extractFrustumPlanes(vpMf, viewPlanes);
+  extractFrustumPlanes(lightVPf, lightPlanes);
+  auto sphereVisible = [&](const FrustumPlane planes[6], const float cx, const float cy, const float cz,
+                           const float radius, const float margin) {
+    if (!cullingEnabled_) return true;
+    return !sphereCulled(planes, cx, cy, cz, radius + margin);
+  };
+
+  const UINT perSlotInstances = kInstanceCapacity * 2;
+  const UINT64 slotInstanceBytes = static_cast<UINT64>(perSlotInstances) * sizeof(InstanceData);
+  InstanceData* slotInstances =
+      reinterpret_cast<InstanceData*>(instanceMapped_ + static_cast<size_t>(slot) * slotInstanceBytes);
+  const D3D12_GPU_VIRTUAL_ADDRESS instanceAddr =
+      instanceBuffer_->GetGPUVirtualAddress() + static_cast<UINT64>(slot) * slotInstanceBytes;
+
+  UINT frameCulledView = 0;
+  UINT frameCulledShadow = 0;
+
+  // Compact gathered instances into contiguous per-group ranges inside instanceCompactScratch_.
+  auto compactGroups = [&](const std::vector<InstanceData>& staging, const std::vector<UINT>& owners, auto& groups) {
+    UINT cursor = 0;
+    for (auto& g : groups) {
+      g.first = cursor;
+      cursor += g.count;
+    }
+    std::vector<UINT> writePos(groups.size(), 0);
+    for (size_t i = 0; i < groups.size(); ++i) writePos[i] = groups[i].first;
+    instanceCompactScratch_.resize(staging.size());
+    for (size_t i = 0; i < staging.size(); ++i) {
+      const UINT g = owners[i];
+      instanceCompactScratch_[writePos[g]++] = staging[i];
+    }
+  };
+
+  // ------------------------------------------------------------ Gather shadow casters against the light frustum
+  shadowInstanceScratch_.clear();
+  instanceOwnerScratch_.clear();
+  std::vector<ShadowGroup> shadowGroups;
+  shadowGroups.reserve(64);
+  std::unordered_map<ModelPartKey, int, ModelPartKeyHash> shadowModelMap;
+  shadowModelMap.reserve(256);
+  int shadowProcSlot[4] = {-1, -1, -1, -1};
+  for (const DrawItem& it : items) {
+    if (it.grid || it.sprite || it.opacity < 0.999f) continue;  // floor/particles/transparent objects do not cast shadows
+    if (it.modelId >= 0) {
+      const int mi = cachedModelId(it.modelId);
+      if (mi < 0) continue;  // failed models do not cast shadows (same as Sprint 23 / the overflow path)
+      const ModelEntry& me = *models_[mi];
+      const XMMATRIX entM = entityMatrix(it);
+      const float ms = entityMaxScale(it);
+      for (const ModelInstance& inst : me.instances) {
+        if (inst.part < 0 || inst.part >= static_cast<int>(me.parts.size())) continue;
+        const XMVECTOR c = XMVector3Transform(
+            XMVectorSet(inst.boundCenter[0], inst.boundCenter[1], inst.boundCenter[2], 1.0f), entM);
+        if (!sphereVisible(lightPlanes, XMVectorGetX(c), XMVectorGetY(c), XMVectorGetZ(c), inst.boundRadius * ms,
+                           kShadowCullMargin)) {
+          ++frameCulledShadow;
+          continue;
+        }
+        const ModelPartKey key{mi, inst.part};
+        int gi = -1;
+        const auto fit = shadowModelMap.find(key);
+        if (fit == shadowModelMap.end()) {
+          gi = static_cast<int>(shadowGroups.size());
+          ShadowGroup g;
+          g.isModel = true;
+          g.modelIndex = mi;
+          g.partIndex = inst.part;
+          shadowGroups.push_back(g);
+          shadowModelMap.emplace(key, gi);
+        } else {
+          gi = fit->second;
+        }
+        shadowGroups[gi].count++;
+        InstanceData data{};
+        XMStoreFloat4x4(&data.model, XMLoadFloat4x4(&inst.matrix) * entM);
+        shadowInstanceScratch_.push_back(data);
+        instanceOwnerScratch_.push_back(static_cast<UINT>(gi));
+      }
+      continue;
+    }
+    const MeshKind kind = it.mesh;
+    const float r = kMeshBoundRadius[static_cast<int>(kind)] * entityMaxScale(it);
+    if (!sphereVisible(lightPlanes, it.pos.x, it.pos.y, it.pos.z, r, kShadowCullMargin)) {
+      ++frameCulledShadow;
+      continue;
+    }
+    const int meshIdx = static_cast<int>(kind);
+    int gi = shadowProcSlot[meshIdx];
+    if (gi < 0) {
+      gi = static_cast<int>(shadowGroups.size());
+      ShadowGroup g;
+      g.isModel = false;
+      g.mesh = kind;
+      shadowGroups.push_back(g);
+      shadowProcSlot[meshIdx] = gi;
+    }
+    shadowGroups[gi].count++;
+    InstanceData data{};
+    XMStoreFloat4x4(&data.model, entityMatrix(it));
+    shadowInstanceScratch_.push_back(data);
+    instanceOwnerScratch_.push_back(static_cast<UINT>(gi));
+  }
+  const bool shadowInstanced = shadowInstanceScratch_.size() <= kInstanceCapacity;
+  if (shadowInstanced && !shadowInstanceScratch_.empty()) {
+    compactGroups(shadowInstanceScratch_, instanceOwnerScratch_, shadowGroups);
+    std::memcpy(slotInstances, instanceCompactScratch_.data(), shadowInstanceScratch_.size() * sizeof(InstanceData));
+  }
+
+  // ------------------------------------------------------------ Gather opaque main-pass instances (camera frustum)
+  mainInstanceScratch_.clear();
+  instanceOwnerScratch_.clear();
+  std::vector<OpaqueGroup> mainGroups;
+  mainGroups.reserve(128);
+  std::unordered_map<ProcMatKey, int, ProcMatKeyHash> procGroupMap;
+  procGroupMap.reserve(256);
+  std::unordered_map<ModelPartKey, int, ModelPartKeyHash> modelGroupMap;
+  modelGroupMap.reserve(256);
+  for (const DrawItem& it : items) {
+    if (it.sprite) continue;  // additive billboards are drawn in the particle pass below
+    if (it.modelId < 0 && it.opacity < 0.999f) continue;  // alpha-blended transparent meshes use the transparent pass
+    if (it.modelId >= 0) {
+      const int mi = cachedModelId(it.modelId);
+      if (mi >= 0) {
+        const ModelEntry& me = *models_[mi];
+        const XMMATRIX entM = entityMatrix(it);
+        const float ms = entityMaxScale(it);
+        for (const ModelInstance& inst : me.instances) {
+          if (inst.part < 0 || inst.part >= static_cast<int>(me.parts.size())) continue;
+          const XMVECTOR c = XMVector3Transform(
+              XMVectorSet(inst.boundCenter[0], inst.boundCenter[1], inst.boundCenter[2], 1.0f), entM);
+          if (!sphereVisible(viewPlanes, XMVectorGetX(c), XMVectorGetY(c), XMVectorGetZ(c), inst.boundRadius * ms,
+                             kViewCullMargin)) {
+            ++frameCulledView;
+            continue;
+          }
+          const ModelPart& part = me.parts[inst.part];
+          const ModelPartKey key{mi, inst.part};
+          int gi = -1;
+          const auto fit = modelGroupMap.find(key);
+          if (fit == modelGroupMap.end()) {
+            gi = static_cast<int>(mainGroups.size());
+            OpaqueGroup g;
+            g.isModel = true;
+            g.modelIndex = mi;
+            g.partIndex = inst.part;
+            g.b2[0] = 0.0f; g.b2[1] = 0.0f; g.b2[2] = 0.0f; g.b2[3] = part.hasNormal ? 1.0f : 0.0f;
+            g.b2[4] = part.metallic; g.b2[5] = part.roughness;
+            g.b2[6] = part.hasNormal ? 1.0f : 0.0f;
+            g.b2[7] = part.hasOrm ? (part.ormHasAo ? kOrmWithAo : kOrmNoAo) : 0.0f;
+            g.b2[8] = 1.0f;
+            mainGroups.push_back(g);
+            modelGroupMap.emplace(key, gi);
+          } else {
+            gi = fit->second;
+          }
+          mainGroups[gi].count++;
+          InstanceData data{};
+          XMStoreFloat4x4(&data.model, XMLoadFloat4x4(&inst.matrix) * entM);
+          data.color = XMFLOAT4(part.baseColor[0] * it.color.x, part.baseColor[1] * it.color.y,
+                                part.baseColor[2] * it.color.z, part.hasNormal ? 1.0f : 0.0f);
+          data.emissive = XMFLOAT4(it.emissive.x, it.emissive.y, it.emissive.z, 0.0f);
+          mainInstanceScratch_.push_back(data);
+          instanceOwnerScratch_.push_back(static_cast<UINT>(gi));
+        }
+        continue;
+      }
+      // Failed model -> magenta cube fallback (same as before).
+    }
+    const MeshKind kind = it.modelId < 0 ? it.mesh : MeshKind::Cube;
+    const float r = kMeshBoundRadius[static_cast<int>(kind)] * entityMaxScale(it);
+    if (!sphereVisible(viewPlanes, it.pos.x, it.pos.y, it.pos.z, r, kViewCullMargin)) {
+      ++frameCulledView;
+      continue;
+    }
+    Vec3 color = it.color;
+    if (it.modelId >= 0) color = Vec3(1.0f, 0.1f, 0.8f);
+    bool normalOk = false;
+    bool ormOk = false;
+    const UINT texSrv = cachedTextureId(it.textureId);
+    const UINT normalSrv = cachedTextureId(it.normalTextureId, flatNormalSrv_, &normalOk);
+    const UINT ormSrv = cachedTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk);
+    ProcMatKey key;
+    key.mesh = static_cast<uint32_t>(kind);
+    key.tex = texSrv;
+    key.normal = normalSrv;
+    key.orm = ormSrv;
+    key.flags = (normalOk ? 1u : 0u) | (ormOk ? 2u : 0u);
+    key.metallicBits = floatBits(it.metallic);
+    key.roughnessBits = floatBits(it.roughness);
+    int gi = -1;
+    const auto fit = procGroupMap.find(key);
+    if (fit == procGroupMap.end()) {
+      gi = static_cast<int>(mainGroups.size());
+      OpaqueGroup g;
+      g.isModel = false;
+      g.mesh = kind;
+      g.texSrv = texSrv;
+      g.normalSrv = normalSrv;
+      g.ormSrv = ormSrv;
+      g.b2[4] = it.metallic;
+      g.b2[5] = it.roughness;
+      g.b2[6] = normalOk ? 1.0f : 0.0f;
+      g.b2[7] = ormOk ? kOrmWithAo : 0.0f;
+      g.b2[8] = 1.0f;
+      mainGroups.push_back(g);
+      procGroupMap.emplace(key, gi);
+    } else {
+      gi = fit->second;
+    }
+    mainGroups[gi].count++;
+    InstanceData data{};
+    XMStoreFloat4x4(&data.model, entityMatrix(it));
+    data.color = XMFLOAT4(color.x, color.y, color.z, 0.0f);
+    data.emissive = XMFLOAT4(it.emissive.x, it.emissive.y, it.emissive.z, it.grid ? 1.0f : 0.0f);
+    mainInstanceScratch_.push_back(data);
+    instanceOwnerScratch_.push_back(static_cast<UINT>(gi));
+  }
+
+  // Additive billboard particles share the same per-slot instance buffer.
+  spriteInstanceScratch_.clear();
+  for (const DrawItem& it : items) {
+    if (!it.sprite) continue;
+    const float r = kMeshBoundRadius[static_cast<int>(MeshKind::Plane)] * entityMaxScale(it);
+    if (!sphereVisible(viewPlanes, it.pos.x, it.pos.y, it.pos.z, r, kViewCullMargin)) {
+      ++frameCulledView;
+      continue;
+    }
+    InstanceData data{};
+    XMStoreFloat4x4(&data.model, entityMatrix(it));
+    data.color = XMFLOAT4(it.color.x, it.color.y, it.color.z, 0.0f);
+    data.emissive = XMFLOAT4(it.emissive.x, it.emissive.y, it.emissive.z, 0.0f);
+    spriteInstanceScratch_.push_back(data);
+  }
+
+  const bool mainInstanced = (mainInstanceScratch_.size() + spriteInstanceScratch_.size()) <= kInstanceCapacity;
+  if (mainInstanced) {
+    if (!mainInstanceScratch_.empty()) {
+      compactGroups(mainInstanceScratch_, instanceOwnerScratch_, mainGroups);
+      std::memcpy(slotInstances + kInstanceCapacity, instanceCompactScratch_.data(),
+                  mainInstanceScratch_.size() * sizeof(InstanceData));
+    }
+    if (!spriteInstanceScratch_.empty()) {
+      std::memcpy(slotInstances + kInstanceCapacity + mainInstanceScratch_.size(), spriteInstanceScratch_.data(),
+                  spriteInstanceScratch_.size() * sizeof(InstanceData));
+    }
+  }
 
   // ------------------------------------------------------------ Shadow pass (depth only, 2048x2048)
   {
@@ -1732,36 +2220,57 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     cmd->RSSetScissorRects(1, &ssc);
     cmd->SetGraphicsRootSignature(rootSig_.Get());
     cmd->SetGraphicsRootConstantBufferView(0, cbAddr);
+    cmd->SetGraphicsRootShaderResourceView(8, instanceAddr);
     cmd->SetPipelineState(shadowPso_.Get());
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
-    for (const DrawItem& it : items) {
-      if (it.grid || it.sprite || it.opacity < 0.999f) continue;  // floor/particles/transparent objects do not cast shadows
-      if (it.modelId >= 0) {
-        const int mi = ensureModelId(it.modelId);
-        if (mi < 0) continue;
-        const ModelEntry& me = *models_[mi];
-        const XMMATRIX entM = entityMatrix(it);
-        for (const ModelInstance& inst : me.instances) {
-          if (inst.part < 0 || inst.part >= static_cast<int>(me.parts.size())) continue;
-          const ModelPart& part = me.parts[inst.part];
-          const XMMATRIX m = XMLoadFloat4x4(&inst.matrix) * entM;
-          XMFLOAT4X4 mf;
-          XMStoreFloat4x4(&mf, m);
-          cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
+    if (shadowInstanced) {
+      for (const ShadowGroup& g : shadowGroups) {
+        if (g.count == 0) continue;
+        setInstanceArgs(g.first, 1);
+        if (g.isModel) {
+          const ModelPart& part = models_[static_cast<size_t>(g.modelIndex)]->parts[static_cast<size_t>(g.partIndex)];
           cmd->IASetVertexBuffers(0, 1, &part.vbv);
           cmd->IASetIndexBuffer(&part.ibv);
-          cmd->DrawIndexedInstanced(part.indexCount, 1, 0, 0, 0);
-          countDraw(part.indexCount / 3);
+          cmd->DrawIndexedInstanced(part.indexCount, g.count, 0, 0, 0);
+          countDraw((part.indexCount / 3) * g.count);
+        } else {
+          const MeshGPU& mesh = meshes_[static_cast<int>(g.mesh)];
+          cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
+          cmd->DrawInstanced(mesh.count, g.count, 0, 0);
+          countDraw((mesh.count / 3) * g.count);
         }
-      } else {
-        XMFLOAT4X4 mf;
-        XMStoreFloat4x4(&mf, entityMatrix(it));
-        cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
-        const MeshGPU& mesh = meshes_[static_cast<int>(it.mesh)];
-        cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
-        cmd->DrawInstanced(mesh.count, 1, 0, 0);
-        countDraw(mesh.count / 3);
+      }
+    } else {
+      // Instance pool overflow: legacy per-item path.
+      for (const DrawItem& it : items) {
+        if (it.grid || it.sprite || it.opacity < 0.999f) continue;
+        setInstanceArgs(0, 0);
+        if (it.modelId >= 0) {
+          const int mi = cachedModelId(it.modelId);
+          if (mi < 0) continue;
+          const ModelEntry& me = *models_[mi];
+          const XMMATRIX entM = entityMatrix(it);
+          for (const ModelInstance& inst : me.instances) {
+            if (inst.part < 0 || inst.part >= static_cast<int>(me.parts.size())) continue;
+            const ModelPart& part = me.parts[inst.part];
+            XMFLOAT4X4 mf;
+            XMStoreFloat4x4(&mf, XMLoadFloat4x4(&inst.matrix) * entM);
+            cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
+            cmd->IASetVertexBuffers(0, 1, &part.vbv);
+            cmd->IASetIndexBuffer(&part.ibv);
+            cmd->DrawIndexedInstanced(part.indexCount, 1, 0, 0, 0);
+            countDraw(part.indexCount / 3);
+          }
+        } else {
+          XMFLOAT4X4 mf;
+          XMStoreFloat4x4(&mf, entityMatrix(it));
+          cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
+          const MeshGPU& mesh = meshes_[static_cast<int>(it.mesh)];
+          cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
+          cmd->DrawInstanced(mesh.count, 1, 0, 0);
+          countDraw(mesh.count / 3);
+        }
       }
     }
     D3D12_RESOURCE_BARRIER b = makeTransition(shadowMap_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE,
@@ -1799,6 +2308,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   ID3D12DescriptorHeap* heaps[] = {srvHeap_.Get()};
   cmd->SetDescriptorHeaps(1, heaps);
   cmd->SetGraphicsRootConstantBufferView(0, cbAddr);
+  cmd->SetGraphicsRootShaderResourceView(8, instanceAddr);  // Sprint 24: per-slot instance buffer (t6)
   cmd->SetGraphicsRootDescriptorTable(5, srvGpu(0));  // shadow map SRV (heap index 0)
   cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
@@ -1814,68 +2324,93 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   }
 
   cmd->SetPipelineState(pso_.Get());
-  for (const DrawItem& it : items) {
-    if (it.sprite) continue;  // additive billboards are drawn in the particle pass below
-    if (it.modelId < 0 && it.opacity < 0.999f) continue;  // alpha-blended transparent meshes use the transparent pass
-    if (it.modelId >= 0) {
-      const int mi = ensureModelId(it.modelId);
-      if (mi >= 0) {
-        const ModelEntry& me = *models_[mi];
-        const XMMATRIX entM = entityMatrix(it);
-        for (const ModelInstance& inst : me.instances) {
-          if (inst.part < 0 || inst.part >= static_cast<int>(me.parts.size())) continue;
-          const ModelPart& part = me.parts[inst.part];
-          const XMMATRIX m = XMLoadFloat4x4(&inst.matrix) * entM;
-          XMFLOAT4X4 mf;
-          XMStoreFloat4x4(&mf, m);
-          cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
-          // gColor.a carries the normal-map green-channel flip flag for glTF (OpenGL +Y normal maps).
-          const float col[12] = {part.baseColor[0] * it.color.x, part.baseColor[1] * it.color.y,
-                                 part.baseColor[2] * it.color.z, part.hasNormal ? 1.0f : 0.0f,
-                                 part.metallic, part.roughness, part.hasNormal ? 1.0f : 0.0f,
-                                 part.hasOrm ? (part.ormHasAo ? kOrmWithAo : kOrmNoAo) : 0.0f,
-                                 1.0f, 0.0f, 0.0f, 0.0f};  // gExtra.x = opacity (opaque)
-          cmd->SetGraphicsRoot32BitConstants(2, 12, col, 0);
-          const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, 0.0f};
-          cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);
-          cmd->SetGraphicsRootDescriptorTable(4, srvGpu(part.texSrvIndex));
-          cmd->SetGraphicsRootDescriptorTable(6, srvGpu(part.hasNormal ? part.normalSrvIndex : flatNormalSrv_));
-          cmd->SetGraphicsRootDescriptorTable(7, srvGpu(part.hasOrm ? part.ormSrvIndex : defaultOrmSrv_));
-          cmd->IASetVertexBuffers(0, 1, &part.vbv);
-          cmd->IASetIndexBuffer(&part.ibv);
-          cmd->DrawIndexedInstanced(part.indexCount, 1, 0, 0, 0);
-          countDraw(part.indexCount / 3);
-        }
-        continue;
+  if (mainInstanced) {
+    for (const OpaqueGroup& g : mainGroups) {
+      if (g.count == 0) continue;
+      setInstanceArgs(kInstanceCapacity + g.first, 1);
+      cmd->SetGraphicsRoot32BitConstants(2, 12, g.b2, 0);
+      if (g.isModel) {
+        const ModelPart& part =
+            models_[static_cast<size_t>(g.modelIndex)]->parts[static_cast<size_t>(g.partIndex)];
+        cmd->SetGraphicsRootDescriptorTable(4, srvGpu(part.texSrvIndex));
+        cmd->SetGraphicsRootDescriptorTable(6, srvGpu(part.hasNormal ? part.normalSrvIndex : flatNormalSrv_));
+        cmd->SetGraphicsRootDescriptorTable(7, srvGpu(part.hasOrm ? part.ormSrvIndex : defaultOrmSrv_));
+        cmd->IASetVertexBuffers(0, 1, &part.vbv);
+        cmd->IASetIndexBuffer(&part.ibv);
+        cmd->DrawIndexedInstanced(part.indexCount, g.count, 0, 0, 0);
+        countDraw((part.indexCount / 3) * g.count);
+      } else {
+        cmd->SetGraphicsRootDescriptorTable(4, srvGpu(g.texSrv));
+        cmd->SetGraphicsRootDescriptorTable(6, srvGpu(g.normalSrv));
+        cmd->SetGraphicsRootDescriptorTable(7, srvGpu(g.ormSrv));
+        const MeshGPU& mesh = meshes_[static_cast<int>(g.mesh)];
+        cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
+        cmd->DrawInstanced(mesh.count, g.count, 0, 0);
+        countDraw((mesh.count / 3) * g.count);
       }
-      // Failed model -> fall through and draw a magenta cube so the error is visible in the viewport.
     }
-
-    Vec3 color = it.color;
-    if (it.modelId >= 0) color = Vec3(1.0f, 0.1f, 0.8f);
-    XMFLOAT4X4 mf;
-    XMStoreFloat4x4(&mf, entityMatrix(it));
-    cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
-    bool normalOk = false;
-    bool ormOk = false;
-    const UINT texSrv = ensureTextureId(it.textureId);
-    const UINT normalSrv = ensureTextureId(it.normalTextureId, flatNormalSrv_, &normalOk);
-    const UINT ormSrv = ensureTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk);
-    const float col[12] = {color.x, color.y, color.z, 0.0f, it.metallic, it.roughness,
-                           normalOk ? 1.0f : 0.0f, ormOk ? kOrmWithAo : 0.0f,
-                           1.0f, 0.0f, 0.0f, 0.0f};
-    cmd->SetGraphicsRoot32BitConstants(2, 12, col, 0);
-    const float flags = it.grid ? 1.0f : 0.0f;
-    const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, flags};
-    cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);
-    cmd->SetGraphicsRootDescriptorTable(4, srvGpu(texSrv));
-    cmd->SetGraphicsRootDescriptorTable(6, srvGpu(normalSrv));
-    cmd->SetGraphicsRootDescriptorTable(7, srvGpu(ormSrv));
-    const MeshKind kind = it.modelId < 0 ? it.mesh : MeshKind::Cube;
-    const MeshGPU& mesh = meshes_[static_cast<int>(kind)];
-    cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
-    cmd->DrawInstanced(mesh.count, 1, 0, 0);
-    countDraw(mesh.count / 3);
+  } else {
+    // Instance pool overflow: legacy per-item path.
+    for (const DrawItem& it : items) {
+      if (it.sprite) continue;
+      if (it.modelId < 0 && it.opacity < 0.999f) continue;
+      setInstanceArgs(0, 0);
+      if (it.modelId >= 0) {
+        const int mi = cachedModelId(it.modelId);
+        if (mi >= 0) {
+          const ModelEntry& me = *models_[mi];
+          const XMMATRIX entM = entityMatrix(it);
+          for (const ModelInstance& inst : me.instances) {
+            if (inst.part < 0 || inst.part >= static_cast<int>(me.parts.size())) continue;
+            const ModelPart& part = me.parts[inst.part];
+            XMFLOAT4X4 mf;
+            XMStoreFloat4x4(&mf, XMLoadFloat4x4(&inst.matrix) * entM);
+            cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
+            const float col[12] = {part.baseColor[0] * it.color.x, part.baseColor[1] * it.color.y,
+                                   part.baseColor[2] * it.color.z, part.hasNormal ? 1.0f : 0.0f,
+                                   part.metallic, part.roughness, part.hasNormal ? 1.0f : 0.0f,
+                                   part.hasOrm ? (part.ormHasAo ? kOrmWithAo : kOrmNoAo) : 0.0f,
+                                   1.0f, 0.0f, 0.0f, 0.0f};
+            cmd->SetGraphicsRoot32BitConstants(2, 12, col, 0);
+            const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, 0.0f};
+            cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);
+            cmd->SetGraphicsRootDescriptorTable(4, srvGpu(part.texSrvIndex));
+            cmd->SetGraphicsRootDescriptorTable(6, srvGpu(part.hasNormal ? part.normalSrvIndex : flatNormalSrv_));
+            cmd->SetGraphicsRootDescriptorTable(7, srvGpu(part.hasOrm ? part.ormSrvIndex : defaultOrmSrv_));
+            cmd->IASetVertexBuffers(0, 1, &part.vbv);
+            cmd->IASetIndexBuffer(&part.ibv);
+            cmd->DrawIndexedInstanced(part.indexCount, 1, 0, 0, 0);
+            countDraw(part.indexCount / 3);
+          }
+          continue;
+        }
+      }
+      Vec3 color = it.color;
+      if (it.modelId >= 0) color = Vec3(1.0f, 0.1f, 0.8f);
+      XMFLOAT4X4 mf;
+      XMStoreFloat4x4(&mf, entityMatrix(it));
+      cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
+      bool normalOk = false;
+      bool ormOk = false;
+      const UINT texSrv = cachedTextureId(it.textureId);
+      const UINT normalSrv = cachedTextureId(it.normalTextureId, flatNormalSrv_, &normalOk);
+      const UINT ormSrv = cachedTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk);
+      const float col[12] = {color.x, color.y, color.z, 0.0f, it.metallic, it.roughness,
+                             normalOk ? 1.0f : 0.0f, ormOk ? kOrmWithAo : 0.0f,
+                             1.0f, 0.0f, 0.0f, 0.0f};
+      cmd->SetGraphicsRoot32BitConstants(2, 12, col, 0);
+      const float flags = it.grid ? 1.0f : 0.0f;
+      const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, flags};
+      cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);
+      cmd->SetGraphicsRootDescriptorTable(4, srvGpu(texSrv));
+      cmd->SetGraphicsRootDescriptorTable(6, srvGpu(normalSrv));
+      cmd->SetGraphicsRootDescriptorTable(7, srvGpu(ormSrv));
+      const MeshKind kind = it.modelId < 0 ? it.mesh : MeshKind::Cube;
+      const MeshGPU& mesh = meshes_[static_cast<int>(kind)];
+      cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
+      cmd->DrawInstanced(mesh.count, 1, 0, 0);
+      countDraw(mesh.count / 3);
+    }
   }
   markTimestamp(3);
 
@@ -1891,6 +2426,11 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     for (size_t i = 0; i < items.size(); ++i) {
       const DrawItem& it = items[i];
       if (it.sprite || it.modelId >= 0 || it.opacity >= 0.999f) continue;
+      const float r = kMeshBoundRadius[static_cast<int>(it.mesh)] * entityMaxScale(it);
+      if (!sphereVisible(viewPlanes, it.pos.x, it.pos.y, it.pos.z, r, kViewCullMargin)) {
+        ++frameCulledView;
+        continue;
+      }
       const float dx = it.pos.x - cam.eye.x;
       const float dy = it.pos.y - cam.eye.y;
       const float dz = it.pos.z - cam.eye.z;
@@ -1901,14 +2441,15 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
       cmd->SetPipelineState(transparentPso_.Get());
       for (const TransItem& ti : trans) {
         const DrawItem& it = items[ti.index];
+        setInstanceArgs(0, 0);
         XMFLOAT4X4 mf;
         XMStoreFloat4x4(&mf, entityMatrix(it));
         cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
         bool normalOk = false;
         bool ormOk = false;
-        const UINT texSrv = ensureTextureId(it.textureId);
-        const UINT normalSrv = ensureTextureId(it.normalTextureId, flatNormalSrv_, &normalOk);
-        const UINT ormSrv = ensureTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk);
+        const UINT texSrv = cachedTextureId(it.textureId);
+        const UINT normalSrv = cachedTextureId(it.normalTextureId, flatNormalSrv_, &normalOk);
+        const UINT ormSrv = cachedTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk);
         const float col[12] = {it.color.x, it.color.y, it.color.z, 0.0f, it.metallic, it.roughness,
                                normalOk ? 1.0f : 0.0f, ormOk ? kOrmWithAo : 0.0f,
                                std::clamp(it.opacity, 0.0f, 1.0f), 0.0f, 0.0f, 0.0f};
@@ -1928,34 +2469,37 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     markTimestamp(5);
   }
 
-  // ------------------------------------------------------------ Additive billboard particles (Sprint 16)
+  // ------------------------------------------------------------ Additive billboard particles (Sprint 16, instanced Sprint 24)
   {
     markTimestamp(6);
-    bool anySprite = false;
-    for (const DrawItem& it : items) {
-      if (it.sprite) {
-        anySprite = true;
-        break;
-      }
-    }
-    if (anySprite) {
+    if (!spriteInstanceScratch_.empty()) {
       cmd->SetPipelineState(particlePso_.Get());  // same main root signature / srvHeap as the opaque pass
-      for (const DrawItem& it : items) {
-        if (!it.sprite) continue;
-        XMFLOAT4X4 mf;
-        XMStoreFloat4x4(&mf, entityMatrix(it));
-        cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
-        const float col[12] = {it.color.x, it.color.y, it.color.z, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f};
-        cmd->SetGraphicsRoot32BitConstants(2, 12, col, 0);
-        const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, 0.0f};
-        cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);
-        cmd->SetGraphicsRootDescriptorTable(4, srvGpu(kDefaultWhiteSrv));
-        cmd->SetGraphicsRootDescriptorTable(6, srvGpu(flatNormalSrv_));
-        cmd->SetGraphicsRootDescriptorTable(7, srvGpu(defaultOrmSrv_));
-        const MeshGPU& mesh = meshes_[static_cast<int>(MeshKind::Plane)];
-        cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
-        cmd->DrawInstanced(mesh.count, 1, 0, 0);
-        countDraw(mesh.count / 3);
+      cmd->SetGraphicsRootDescriptorTable(4, srvGpu(kDefaultWhiteSrv));
+      cmd->SetGraphicsRootDescriptorTable(6, srvGpu(flatNormalSrv_));
+      cmd->SetGraphicsRootDescriptorTable(7, srvGpu(defaultOrmSrv_));
+      const MeshGPU& mesh = meshes_[static_cast<int>(MeshKind::Plane)];
+      cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
+      if (mainInstanced) {
+        const UINT start = kInstanceCapacity + static_cast<UINT>(mainInstanceScratch_.size());
+        setInstanceArgs(start, 1);
+        const UINT count = static_cast<UINT>(spriteInstanceScratch_.size());
+        cmd->DrawInstanced(mesh.count, count, 0, 0);
+        countDraw((mesh.count / 3) * count);
+      } else {
+        // Instance pool overflow: legacy per-sprite path.
+        for (const DrawItem& it : items) {
+          if (!it.sprite) continue;
+          setInstanceArgs(0, 0);
+          XMFLOAT4X4 mf;
+          XMStoreFloat4x4(&mf, entityMatrix(it));
+          cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
+          const float col[12] = {it.color.x, it.color.y, it.color.z, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f};
+          cmd->SetGraphicsRoot32BitConstants(2, 12, col, 0);
+          const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, 0.0f};
+          cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);
+          cmd->DrawInstanced(mesh.count, 1, 0, 0);
+          countDraw(mesh.count / 3);
+        }
       }
     }
     markTimestamp(7);
@@ -2016,6 +2560,8 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   markTimestamp(11);
   slotDrawCalls_[slot] = frameDrawCalls;
   slotTriangles_[slot] = frameTriangles;
+  slotCulledView_[slot] = frameCulledView;
+  slotCulledShadow_[slot] = frameCulledShadow;
   if (timingEnabled_ && timestampHeap_ && timestampReadback_) {
     cmd->ResolveQueryData(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * kTimestampCount, kTimestampCount,
                           timestampReadback_.Get(), static_cast<UINT64>(slot) * kTimestampSlotBytes);
@@ -2048,5 +2594,7 @@ bool SceneGpu::readSlotStats(UINT slot, FrameStats& out) const {
   out.gpu.valid = true;
   out.drawCalls = slotDrawCalls_[slot];
   out.triangles = slotTriangles_[slot];
+  out.culledView = slotCulledView_[slot];
+  out.culledShadow = slotCulledShadow_[slot];
   return true;
 }

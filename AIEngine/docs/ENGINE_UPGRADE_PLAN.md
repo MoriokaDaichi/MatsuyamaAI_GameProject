@@ -290,7 +290,7 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 | 21b 計測/bench | #26 | frame 3.912 / gpu 0.813 | 7.913 | 50.286 | 4252 | PR作成済み・レビュー待ち |
 | 22 高FPS | #28 | collector 1080p 交互5回中央値: 変更前 0.588 → 変更後 0.535ms (p50) / 1.034 → 1.217ms (p95) | | | | PR作成済み・レビュー待ち |
 | 23 無駄取り | #29 | collector 1.181→1.324（不安定） | 43.057→4.599 | 203.426→6.695（不安定） | 4252 | PR作成済み・レビュー待ち |
-| 24 カリング | | | | | | 未着手 |
+| 24 カリング | #30 | 1.060→1.049（p50 0.506→0.505） | 1.138→1.081 | 4.280→1.962（5回とも6.9ms未満・達成） | 92 | PR作成済み・レビュー待ち |
 | 25 テクスチャ | | | | | | 未着手 |
 | 26 HDR | | | | | | 未着手 |
 | 27 解像度 | | | | | | 未着手 |
@@ -300,3 +300,5 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 | 31 アニメーション | | | | | | 未着手 |
 
 ※ 23 は Sprint 22 先端（f0936a9）の exe と変更後の exe を、同じ作業フォルダに置いた同一の `scenes/`・`shaders/`・`assets/`・`locales/` を使って cwd 統一で、1920×1080・Release・600 frames（warmup 120）・交互5回（奇数回は変更前→変更後、偶数回は変更後→変更前）で再測定した p95 の中央値。p50 中央値は collector 0.612→0.542、bench_1k 31.636→0.982、bench_5k 156.804→4.184ms。変更前 p50 の最大/最小は collector 1.18、bench_1k 1.01、bench_5k 1.39（>1.3 のため不安定）。変更後の bench_5k は frameMs p50 の最大/最小 1.25 だが、内訳は gpuWaitMs p50 2.32、gpuMs total p50 1.71、opaque p50 1.87、presentMs p50 1.31 と >1.3 で不安定。測定中の GPU クロック（nvidia-smi）は SM 2.64〜2.76GHz・VRAM 9001MHz でほぼ一定だったが、他プロセス（PathOfExileSteam.exe が GPU 66〜90%・VRAM 5.6GB を常時使用）が動作していた。**安定していないため、bench_5k の frameMs p95 6.695ms を Sprint 24 目標 6.9ms 以下「達成」とは書かない。** 各回の cpuWorkMs / gpuWaitMs / presentMs / gpuMs（合計とパス別）の p50・p95 と、Sprint 23 修正（シェーダー再読み込みのトランザクション化、Studio の preloadScene 失敗を1回だけ表示）の検証は PR #29 を参照。
+
+※ 24 は Sprint 23 先端（04383c0）の exe と本ブランチの exe を共通作業フォルダ・同一 `scenes/`・`assets/`・`locales/` で、1920×1080・Release・デバッグなし・600 frames（warmup 120）・交互5回測定したフレーム時間（collector は greedy、bench_1k/5k は idle。奇数回は変更前→変更後、偶数回は変更後→変更前）。測る直前と直後に nvidia-smi で他プロセスを確認し、ゲーム等の GPU 使用プロセスは無し（常駐デスクトップの Chrome 最大 7.37%、dwm/System/Overwolf 各 4.11% 以下、GPU 使用率 0〜20%・GPU クロック 210〜705MHz・VRAM 約 1.9GB）。前回の測定は他プロセス（PathOfExileSteam.exe が GPU 92%・VRAM 5968MiB）が動作しており無効のため測り直した。変更前→変更後の frameMs p50 中央値 / p95 中央値: collector 0.506→0.505 / 1.060→1.049ms、bench_1k 0.694→0.671 / 1.138→1.081ms、bench_5k 2.151→1.294 / 4.280→1.962ms。変更前 p50 の最大/最小は collector 1.02・bench_1k 1.16・bench_5k 1.12、変更後は 1.01・1.02・1.04 ですべて ≤1.3 で安定。bench_5k 変更後の frameMs p95 5回は 2.227 / 1.962 / 1.838 / 1.904 / 2.184ms で5回とも 6.9ms 未満のため目標「達成」。cpuWorkMs p50 中央値は collector 0.130→0.127、bench_1k 0.468→0.222、bench_5k 2.030→0.711ms。30回すべて exit 0・gpuErrors 0・stderr 空。描画命令数は bench_1k 4,252→92、bench_5k 21,252→209。あわせてモデルの再読み込み安全性を修正（record() 先頭で画像・モデルの確認と再読み込みを1回だけ行い、集める処理と描く処理の間は再読み込みしない）し、robot.glb を 160 回書き換えながら bench_1k を --gpu-debug で実行して exit 0・gpuErrors 0・modelReloads 5・リソース数増加なしを確認。詳細は PR #30 本文。

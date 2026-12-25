@@ -6,6 +6,8 @@
 #include "cgltf.h"
 #pragma warning(pop)
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -164,6 +166,25 @@ GltfModel loadGltfModel(const std::string& path) {
         v.nz = nrm.empty() ? 0.0f : nrm[static_cast<size_t>(i) * 3 + 2];
         v.u = uv.empty() ? 0.0f : uv[static_cast<size_t>(i) * 2 + 0];
         v.v = uv.empty() ? 0.0f : uv[static_cast<size_t>(i) * 2 + 1];
+      }
+      // Bounding sphere from the vertex AABB center (Sprint 24 culling).
+      if (vcount > 0) {
+        float mn[3] = {gp.vertices[0].px, gp.vertices[0].py, gp.vertices[0].pz};
+        float mx[3] = {mn[0], mn[1], mn[2]};
+        for (const GltfVertex& v : gp.vertices) {
+          mn[0] = std::min(mn[0], v.px); mx[0] = std::max(mx[0], v.px);
+          mn[1] = std::min(mn[1], v.py); mx[1] = std::max(mx[1], v.py);
+          mn[2] = std::min(mn[2], v.pz); mx[2] = std::max(mx[2], v.pz);
+        }
+        for (int k = 0; k < 3; ++k) gp.boundCenter[k] = (mn[k] + mx[k]) * 0.5f;
+        float r2 = 0.0f;
+        for (const GltfVertex& v : gp.vertices) {
+          const float dx = v.px - gp.boundCenter[0];
+          const float dy = v.py - gp.boundCenter[1];
+          const float dz = v.pz - gp.boundCenter[2];
+          r2 = std::max(r2, dx * dx + dy * dy + dz * dz);
+        }
+        gp.boundRadius = std::sqrt(r2);
       }
       if (prim.indices != nullptr) {
         gp.indices.resize(static_cast<size_t>(prim.indices->count));

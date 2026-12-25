@@ -63,6 +63,7 @@ struct Options {
   // GPU options (play, watch, bench)
   bool gpuDebug = false;         // enable the D3D12 debug layer and fail on ERROR/CORRUPTION messages
   bool warp = false;             // use the WARP software adapter
+  bool noCull = false;           // Sprint 24: disable camera/shadow frustum culling (ON/OFF image checks)
   // bench options (Sprint 21b)
   int warmup = 120;              // warmup frames excluded from bench stats
   int width = 0;                 // bench render width (0 = default 1280, or --height must be set too)
@@ -83,6 +84,7 @@ static const char* usageText() {
       "      --gif <file> [--gif-fps <n>] record the session as an animated GIF (320x180, default 20 fps)\n"
       "      --gpu-debug                  enable the D3D12 debug layer (needs Windows Graphics Tools)\n"
       "      --warp                       use the WARP software GPU\n"
+      "      --no-cull                    disable frustum culling (camera + shadow) for image comparisons\n"
       "      Gamepad: left stick move, right stick camera, A jump, Start reset\n"
       "      Key bindings and volumes are read from settings.json (cwd / exe folder), editable in Studio.\n"
       "\n"
@@ -104,6 +106,7 @@ static const char* usageText() {
       "      --gif <file> [--gif-fps <n>] record an animated GIF (320x180, default 20 fps)\n"
       "      --gpu-debug                  enable the D3D12 debug layer and exit 1 on GPU ERROR/CORRUPTION messages\n"
       "      --warp                       use the WARP software GPU\n"
+      "      --no-cull                    disable frustum culling (camera + shadow) for image comparisons\n"
       "\n"
       "  AIEngine.exe sim [options]\n"
       "      Headless deterministic playtest (no window, no GPU). Same options as watch,\n"
@@ -130,7 +133,7 @@ static const char* usageText() {
       "      --warmup <n>     warmup frames excluded from stats (default: 120)\n"
       "      --width <w> --height <h>  render resolution (default: 1280x720; window stays 1280x720)\n"
       "      --report <file>  write JSON bench report\n"
-      "      --gpu-debug / --warp  same as play/watch\n"
+      "      --gpu-debug / --warp / --no-cull  same as play/watch\n"
       "      Exit code: 0 = measured normally, 1 = GPU debug error or exception (clear result does not affect it).\n"
       "\n"
       "  AIEngine.exe --help\n"
@@ -245,6 +248,8 @@ static Options parseArgs(int argc, char** argv, std::string& err, bool& hasErr) 
         o.gpuDebug = true;
       } else if (a == "--warp") {
         o.warp = true;
+      } else if (a == "--no-cull") {
+        o.noCull = true;
       } else if (a == "--warmup") {
         if (o.cmd != "bench") throw std::runtime_error("--warmup is only valid for bench");
         if (!parseIntArg(need("--warmup"), o.warmup) || o.warmup < 0)
@@ -274,6 +279,10 @@ static Options parseArgs(int argc, char** argv, std::string& err, bool& hasErr) 
   }
   if ((o.gpuDebug || o.warp) && o.cmd != "play" && o.cmd != "watch" && o.cmd != "bench") {
     err = "--gpu-debug and --warp require a GPU command (play, watch or bench)";
+    hasErr = true;
+  }
+  if (o.noCull && o.cmd != "play" && o.cmd != "watch" && o.cmd != "bench") {
+    err = "--no-cull requires a GPU command (play, watch or bench)";
     hasErr = true;
   }
   if (o.cmd == "bench") {
@@ -453,6 +462,7 @@ static int runPlay(const Options& opt, const SceneDef& def) {
   gpuOpts.warp = opt.warp;
   rend.init(win.hwnd(), win.width(), win.height(), resolveAsset("shaders/basic.hlsl"), gpuOpts, true);
   rend.setVsyncEnabled(settings.vsync);
+  rend.setCullingEnabled(!opt.noCull);
   std::cout << "[gpu] " << rend.adapterName() << (opt.warp ? " (WARP)" : "")
             << "  debugLayer=" << (rend.debugLayerActive() ? "on" : "off") << "  vsync=" << (settings.vsync ? "on" : "off")
             << "  fpsLimit=" << settings.fpsLimit << "\n";
@@ -830,6 +840,7 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
   rend.init(win.hwnd(), win.width(), win.height(), resolveAsset("shaders/basic.hlsl"), gpuOpts);
   std::cout << "[gpu] " << rend.adapterName() << (opt.warp ? " (WARP)" : "")
             << "  debugLayer=" << (rend.debugLayerActive() ? "on" : "off") << "\n";
+  rend.setCullingEnabled(!opt.noCull);
   rend.pollGpuErrors();
   rend.preloadScene(game.scene);
   std::cout << "[watch] scene=\"" << game.scene.name << "\" bot=" << bot.name() << " maxFrames=" << maxFrames;
@@ -1110,6 +1121,7 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   gpuOpts.warp = opt.warp;
   rend.init(win.hwnd(), renderW, renderH, resolveAsset("shaders/basic.hlsl"), gpuOpts, true);
   rend.setVsyncEnabled(false);
+  rend.setCullingEnabled(!opt.noCull);
   const std::string gpuName = rend.adapterName();
   const bool debugActive = rend.debugLayerActive();
   const bool tearingSupported = rend.tearingSupported();
@@ -1150,6 +1162,8 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   std::vector<double> hudMs;
   std::vector<unsigned int> drawCalls;
   std::vector<unsigned int> triangles;
+  std::vector<unsigned int> culledView;
+  std::vector<unsigned int> culledShadow;
   std::map<unsigned long long, FrameStats> statsByIndex;
 
   bool aborted = false;
@@ -1216,6 +1230,8 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
     hudMs.push_back(st.gpu.hudMs);
     drawCalls.push_back(st.drawCalls);
     triangles.push_back(st.triangles);
+    culledView.push_back(st.culledView);
+    culledShadow.push_back(st.culledShadow);
   }
 
   const UINT srvInUse = rend.srvSlotsInUse();
@@ -1282,6 +1298,13 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   rep.set("gpuMs", gpuObj);
   rep.set("drawCalls", countSummaryJson(drawCalls));
   rep.set("triangles", countSummaryJson(triangles));
+  {
+    Json culled = Json::makeObject();
+    culled.set("view", countSummaryJson(culledView));
+    culled.set("shadow", countSummaryJson(culledShadow));
+    rep.set("culled", culled);
+  }
+  rep.set("culling", Json::makeBool(!opt.noCull));
   rep.set("gpuErrors", Json::makeNumber(static_cast<double>(gpuErrors)));
   {
     Json res = Json::makeObject();
