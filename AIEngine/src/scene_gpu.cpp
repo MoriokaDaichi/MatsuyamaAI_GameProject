@@ -888,8 +888,9 @@ UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, 
   const auto mipStart = std::chrono::steady_clock::now();
   std::vector<MipLevelImage> mips = buildMipChain(pixels, w, h, kind);
   totalMipGenMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - mipStart).count();
-  ++mipTextureCount_;
   if (mips.empty()) return fail();
+  // Count only textures that actually got extra mip levels (the 1x1 fallbacks have just a base level).
+  if (mips.size() > 1) ++mipTextureCount_;
   const UINT mipCount = static_cast<UINT>(mips.size());
 
   D3D12_RESOURCE_DESC texDesc = tex2dDesc(static_cast<UINT64>(w), static_cast<UINT64>(h), DXGI_FORMAT_B8G8R8A8_UNORM,
