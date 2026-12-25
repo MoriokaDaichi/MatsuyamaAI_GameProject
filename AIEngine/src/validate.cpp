@@ -185,6 +185,8 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
       if (e.emitSpeed < 0.0f) addError(out, where + ": emitter.speed must be >= 0");
       if (!(e.emitSize > 0.0f)) addError(out, where + ": emitter.size must be > 0");
       if (e.emitRadius < 0.0f) addError(out, where + ": emitter.radius must be >= 0");
+      if (e.emitGravity < -30.0f || e.emitGravity > 30.0f) addError(out, where + ": emitter.gravity must be in -30..30");
+      if (e.emitDrag < 0.0f || e.emitDrag > 10.0f) addError(out, where + ": emitter.drag must be in 0..10");
       if (e.emitRate * e.emitLife > 512.0f)
         addWarning(out, where + ": emitter rate*life is very high (" + std::to_string(e.emitRate * e.emitLife) +
                             "); particles are capped at 512");

@@ -321,6 +321,13 @@ void Game::updateParticles(float dt) {
   // Age and integrate existing particles first (dead ones are dropped).
   for (Particle& p : particles_) {
     p.age += dt;
+    if (p.drag > 0.0f) {
+      const float damp = std::max(0.0f, 1.0f - p.drag * dt);
+      p.vel.x *= damp;
+      p.vel.y *= damp;
+      p.vel.z *= damp;
+    }
+    p.vel.y += p.gravity * dt;
     p.pos.x += p.vel.x * dt;
     p.pos.y += p.vel.y * dt;
     p.pos.z += p.vel.z * dt;
@@ -353,6 +360,8 @@ void Game::updateParticles(float dt) {
       p.color = e.def.color;
       p.emissive = e.def.emissive;
       p.emissiveIntensity = e.def.emissiveIntensity;
+      p.gravity = e.def.emitGravity;
+      p.drag = e.def.emitDrag;
       particles_.push_back(p);
     }
     if (acc > 4.0f) acc = 4.0f;  // avoid burst after inactive periods / very low frame rates
@@ -824,10 +833,11 @@ void Game::buildDrawList(std::vector<DrawItem>& out, float alpha) const {
     d.sprite = true;
     d.pos = lerpVec(p.prevPos, p.pos, t);
     const float lifeT = clampf(p.life > 0.0f ? p.age / p.life : 1.0f, 0.0f, 1.0f);
+    const float fade = (1.0f - lifeT) * (1.0f - lifeT);  // smooth fade-out in the additive pass
     const float s = p.size * (0.55f + 0.45f * (1.0f - lifeT)) * 2.6f;
     d.scale = Vec3(s, s, s);
-    d.color = p.color;
-    d.emissive = p.emissive;
+    d.color = Vec3{p.color.x * fade, p.color.y * fade, p.color.z * fade};
+    d.emissive = Vec3{p.emissive.x * fade, p.emissive.y * fade, p.emissive.z * fade};
     d.emissiveIntensity = p.emissiveIntensity;
     out.push_back(d);
   }
