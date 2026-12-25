@@ -352,6 +352,7 @@ void Game::updateParticles(float dt) {
       p.phase = nextRand01() * 6.2831853f;
       p.color = e.def.color;
       p.emissive = e.def.emissive;
+      p.emissiveIntensity = e.def.emissiveIntensity;
       particles_.push_back(p);
     }
     if (acc > 4.0f) acc = 4.0f;  // avoid burst after inactive periods / very low frame rates
@@ -804,6 +805,7 @@ void Game::buildDrawList(std::vector<DrawItem>& out, float alpha) const {
     d.scale = e.def.scale;
     d.color = e.def.color;
     d.emissive = e.def.emissive;
+    d.emissiveIntensity = e.def.emissiveIntensity;
     d.metallic = e.def.metallic;
     d.roughness = e.def.roughness;
     d.opacity = e.def.modelId < 0 ? e.def.opacity : 1.0f;  // glTF/GLB models stay opaque for now
@@ -826,6 +828,7 @@ void Game::buildDrawList(std::vector<DrawItem>& out, float alpha) const {
     d.scale = Vec3(s, s, s);
     d.color = p.color;
     d.emissive = p.emissive;
+    d.emissiveIntensity = p.emissiveIntensity;
     out.push_back(d);
   }
 }

@@ -1167,7 +1167,10 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   std::vector<double> opaqueMs;
   std::vector<double> transparentMs;
   std::vector<double> particleMs;
-  std::vector<double> postMs;
+  std::vector<double> resolveMs;
+  std::vector<double> bloomMs;
+  std::vector<double> tonemapMs;
+  std::vector<double> fxaaMs;
   std::vector<double> hudMs;
   std::vector<unsigned int> drawCalls;
   std::vector<unsigned int> triangles;
@@ -1235,7 +1238,10 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
     opaqueMs.push_back(st.gpu.opaqueMs);
     transparentMs.push_back(st.gpu.transparentMs);
     particleMs.push_back(st.gpu.particleMs);
-    postMs.push_back(st.gpu.postMs);
+    resolveMs.push_back(st.gpu.resolveMs);
+    bloomMs.push_back(st.gpu.bloomMs);
+    tonemapMs.push_back(st.gpu.tonemapMs);
+    fxaaMs.push_back(st.gpu.fxaaMs);
     hudMs.push_back(st.gpu.hudMs);
     drawCalls.push_back(st.drawCalls);
     triangles.push_back(st.triangles);
@@ -1274,6 +1280,7 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   rep.set("warp", Json::makeBool(opt.warp));
   rep.set("debugLayer", Json::makeBool(debugActive));
   rep.set("buildConfig", Json::makeString(buildConfigName()));
+  rep.set("msaaSamples", Json::makeNumber(static_cast<double>(rend.msaaSamples())));
   rep.set("renderWidth", Json::makeNumber(renderW));
   rep.set("renderHeight", Json::makeNumber(renderH));
   rep.set("windowWidth", Json::makeNumber(windowW));
@@ -1305,7 +1312,10 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   gpuObj.set("opaque", timingSummaryJson(summarizeTimings(opaqueMs)));
   gpuObj.set("transparent", timingSummaryJson(summarizeTimings(transparentMs)));
   gpuObj.set("particle", timingSummaryJson(summarizeTimings(particleMs)));
-  gpuObj.set("post", timingSummaryJson(summarizeTimings(postMs)));
+  gpuObj.set("resolve", timingSummaryJson(summarizeTimings(resolveMs)));
+  gpuObj.set("bloom", timingSummaryJson(summarizeTimings(bloomMs)));
+  gpuObj.set("tonemap", timingSummaryJson(summarizeTimings(tonemapMs)));
+  gpuObj.set("fxaa", timingSummaryJson(summarizeTimings(fxaaMs)));
   gpuObj.set("hud", timingSummaryJson(summarizeTimings(hudMs)));
   rep.set("gpuMs", gpuObj);
   rep.set("drawCalls", countSummaryJson(drawCalls));

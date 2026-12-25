@@ -1382,6 +1382,8 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
     if (ImGui::CollapsingHeader("マテリアル", ImGuiTreeNodeFlags_DefaultOpen)) {
       changed |= colorEdit3("ベースカラー", e.color);
       changed |= colorEdit3("発光色", e.emissive, kHdr);
+      changed |= ImGui::SliderFloat("発光強度 (emissiveIntensity)", &e.emissiveIntensity, 0.0f, 20.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+      if (e.emissiveIntensity > 1.0f) ImGui::TextDisabled("1 より大きいと発光が HDR になりブルームに乗ります (0..20)");
       changed |= ImGui::SliderFloat("金属度 (metallic)", &e.metallic, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
       changed |= ImGui::SliderFloat("粗さ (roughness)", &e.roughness, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
       changed |= ImGui::SliderFloat("不透明度 (opacity)", &e.opacity, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
@@ -1515,10 +1517,12 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
     changed |= ImGui::SliderFloat("露出 (exposure)", &st.sceneDef.render.exposure, 0.1f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     changed |= ImGui::SliderFloat("彩度 (saturation)", &st.sceneDef.render.saturation, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     changed |= ImGui::SliderFloat("コントラスト (contrast)", &st.sceneDef.render.contrast, 0.5f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-    ImGui::SeparatorText("ポストプロセス (Sprint 9)");
+    ImGui::SeparatorText("ポストプロセス (Sprint 26 HDR)");
     changed |= ImGui::Checkbox("FXAA", &st.sceneDef.render.fxaa);
     changed |= ImGui::SliderFloat("ブルーム強度 (bloom)", &st.sceneDef.render.bloom, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     changed |= ImGui::SliderFloat("ブルームしきい値 (bloomThreshold)", &st.sceneDef.render.bloomThreshold, 0.0f, 1.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::TextDisabled("HDR (R16G16B16A16_FLOAT) → ブルーム → 露出/トーンマップ/彩度/コントラスト → FXAA → HUD");
+    ImGui::TextDisabled("bloomThreshold は露出前のリニア輝度に対するしきい値（soft knee）。");
     ImGui::SeparatorText("テクスチャ (Sprint 25)");
     changed |= ImGui::SliderInt("異方性フィルタ (anisotropy)", &st.sceneDef.render.anisotropy, 1, 16, "%dx", ImGuiSliderFlags_AlwaysClamp);
     ImGui::TextDisabled("ミップは常に生成（ベース=リニア空間で縮小、法線=正規化、ORM=平均）。1 はトリリニア。");

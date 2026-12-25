@@ -52,6 +52,7 @@ public:
   double lastCpuRecordMs() const { return lastCpuRecordMs_; }
   double lastFileCheckMs() const { return lastFileCheckMs_; }
   UINT srvSlotsInUse() const { return scene_.srvSlotsInUse(); }
+  UINT msaaSamples() const { return scene_.msaaSamples(); }  // Sprint 26: active MSAA sample count of the HDR scene target
   void preloadScene(const SceneDef& scene) { scene_.preloadScene(scene); }
   double lastPreloadMs() const { return scene_.lastPreloadMs(); }
   double lastPreloadMipMs() const { return scene_.lastPreloadMipMs(); }
