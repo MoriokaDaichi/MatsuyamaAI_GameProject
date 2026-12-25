@@ -2405,7 +2405,7 @@ static void drawSettingsTab(StudioState& st) {
     settingsChanged = true;
   }
   if (ImGui::Checkbox("フルスクリーンで起動 (play)", &st.settings.fullscreen)) settingsChanged = true;
-  ImGui::TextDisabled("プリセットごとの変更点は README の表を参照（play / watch に反映）");
+  ImGui::TextDisabled("プリセットごとの変更点は README の表を参照（play に反映。watch は既定 high / 100%）");
   ImGui::Separator();
   ImGui::TextColored(kColMuted, "キー設定（手動プレイ / Studio 手動操作に反映）");
   int nAct = 0;

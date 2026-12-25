@@ -13,7 +13,7 @@ struct Settings {
   // Sprint 27: graphics quality preset and 3D internal resolution scale (HUD always draws at output resolution).
   std::string quality = "high";  // low | medium | high | ultra (default high = Sprint 26 look)
   int internalResolution = 100;  // 50..100 percent; default = preset's value when the key is omitted
-  bool fullscreen = false;       // borderless fullscreen on startup (play/watch)
+  bool fullscreen = false;       // borderless fullscreen on startup (play; watch uses --fullscreen)
 
   std::string keyForward = "W";
   std::string keyBack = "S";
