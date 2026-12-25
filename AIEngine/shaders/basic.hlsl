@@ -7,12 +7,12 @@
 cbuffer Frame : register(b0)
 {
     float4x4 gViewProj;
-    float4x4 gLightViewProj;
+    float4x4 gLightViewProj[4]; // Sprint 28: per-cascade light view-projection (row-major, 16 floats each)
     float4 gCamPos;        // xyz: camera world position
     float4 gSunDir;        // xyz: normalized direction TO the sun, w: fog density
     float4 gAmbient;       // rgb: ambient light color (sRGB-authored)
     float4 gFogColor;      // rgb: fog / horizon color (sRGB-authored)
-    float4 gShadowParams;  // x: texel size, y: depth bias, z: normal offset, w: enabled
+    float4 gShadowParams;  // x: texel size, y: reserved, z: normal offset, w: enabled
     float4 gLightPos[8];   // xyz: world position, w: range (0 = unused)
     float4 gLightColor[8]; // rgb: authored color, w: intensity
     float4 gLightDir[8];   // xyz: normalized spot direction, w: type (0 point, 1 spot)
@@ -21,6 +21,17 @@ cbuffer Frame : register(b0)
     float4 gCamRight;      // xyz: camera right vector (billboard particles, Sprint 16)
     float4 gCamUp;         // xyz: camera up vector
     float4 gSunColor;      // rgb: sun color multiplier, w: sun intensity (Sprint 18)
+    float4 gCascadeSplits; // Sprint 28: far view-depth of cascade 0..3
+    float4 gCascadeParams; // x: active cascade count, y: blend fraction, zw: reserved
+    float4 gCascadeBias;   // per-cascade normalized depth bias
+};
+
+cbuffer ShadowCascade : register(b7)
+{
+    uint gShadowCascade;   // Sprint 28: active shadow map array slice (root constants param11)
+    uint gShadowPad0;
+    uint gShadowPad1;
+    uint gShadowPad2;
 };
 
 cbuffer Object : register(b1)
@@ -60,7 +71,7 @@ cbuffer DrawParams : register(b6)
 };
 
 Texture2D gTexture : register(t0);
-Texture2D gShadowMap : register(t1);
+Texture2DArray gShadowMap : register(t1);  // Sprint 28: cascaded shadow map array (R32_FLOAT, one slice per cascade)
 Texture2D gNormalMap : register(t3);   // tangent-space normal map (RGB, linear 0..1)
 Texture2D gOrmMap : register(t4);      // R = AO, G = roughness, B = metallic
 SamplerState gSampler : register(s0);
@@ -126,14 +137,13 @@ float3 tonemapGrade(float3 linearColor, float4 gradeParams)
     return saturate((c - 0.5) * gradeParams.z + 0.5);
 }
 
-// 3x3 PCF shadow lookup: returns 0 (in shadow) .. 1 (lit).
-float sampleShadow(float3 worldPos)
+// Sprint 28: 3x3 comparison-sampler PCF in one cascade slice; returns 0 (in shadow) .. 1 (lit).
+float sampleShadowCascade(float3 worldPos, int cascade)
 {
-    if (gShadowParams.w < 0.5) return 1.0;
-    float4 sp = mul(float4(worldPos, 1.0), gLightViewProj);
+    float4 sp = mul(float4(worldPos, 1.0), gLightViewProj[cascade]);
     float3 ndc = sp.xyz / sp.w;
     float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    float depth = ndc.z - gShadowParams.y;
+    float depth = ndc.z - gCascadeBias[cascade];
     if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) return 1.0;
     if (depth <= 0.0 || depth >= 1.0) return 1.0;
     float sum = 0.0;
@@ -142,12 +152,38 @@ float sampleShadow(float3 worldPos)
     {
         [unroll] for (int dx = -1; dx <= 1; ++dx)
         {
-            // Manual depth comparison (avoids comparison-sampler state; depth bias is already applied above).
-            float stored = gShadowMap.SampleLevel(gSampler, uv + float2(dx, dy) * texel, 0);
-            sum += (depth <= stored + 0.00002) ? 1.0 : 0.0;
+            // Hardware comparison sampler (s1, LESS_EQUAL, linear border): bilinear tap per grid point.
+            sum += gShadowMap.SampleCmpLevelZero(gShadowSampler, float3(uv + float2(dx, dy) * texel, cascade), depth);
         }
     }
     return sum / 9.0;
+}
+
+// Cascaded shadow lookup: select the cascade by camera view-depth, then smoothly blend into the next
+// cascade inside a narrow band before the split (the next cascade's slice overlaps that band).
+float sampleShadow(float3 worldPos)
+{
+    if (gShadowParams.w < 0.5) return 1.0;
+    float3 camFwd = normalize(cross(gCamUp.xyz, gCamRight.xyz));
+    float viewDepth = dot(worldPos - gCamPos.xyz, camFwd);
+    int cascadeCount = clamp((int)(gCascadeParams.x + 0.5), 1, 4);
+    int cascade = 0;
+    if (cascadeCount > 1 && viewDepth > gCascadeSplits.x) cascade = 1;
+    if (cascadeCount > 2 && viewDepth > gCascadeSplits.y) cascade = 2;
+    if (cascadeCount > 3 && viewDepth > gCascadeSplits.z) cascade = 3;
+    float shadow = sampleShadowCascade(worldPos, cascade);
+    if (cascade + 1 < cascadeCount)
+    {
+        float splitFar = (cascade == 0) ? gCascadeSplits.x : ((cascade == 1) ? gCascadeSplits.y : gCascadeSplits.z);
+        float splitPrev = (cascade == 0) ? 0.0 : ((cascade == 1) ? gCascadeSplits.x : gCascadeSplits.y);
+        float band = (splitFar - splitPrev) * max(gCascadeParams.y, 0.0);
+        if (band > 1e-4 && viewDepth > splitFar - band)
+        {
+            float t = smoothstep(splitFar - band, splitFar, viewDepth);
+            shadow = lerp(shadow, sampleShadowCascade(worldPos, cascade + 1), t);
+        }
+    }
+    return shadow;
 }
 
 // ------------------------------------------------------------------ PBR helpers (Cook-Torrance GGX)
@@ -380,7 +416,7 @@ float4 ShadowVSMain(ShadowVSInput input, uint instId : SV_InstanceID) : SV_POSIT
     float4 world = mul(float4(input.pos, 1.0), model);
     // Offset slightly along the world-space normal (inverse-transpose) to reduce shadow acne.
     world.xyz += transformNormal(input.nrm, model) * (gShadowParams.z * 0.6);
-    return mul(float4(world.xyz, 1.0), gLightViewProj);
+    return mul(float4(world.xyz, 1.0), gLightViewProj[gShadowCascade]);
 }
 
 // ------------------------------------------------------------------ Sky pass
