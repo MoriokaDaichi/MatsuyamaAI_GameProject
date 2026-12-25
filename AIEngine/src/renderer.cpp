@@ -4,6 +4,8 @@
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <iostream>
 #include <stdexcept>
 
 #include "gif.h"
@@ -17,6 +19,13 @@ using SteadyClock = std::chrono::steady_clock;
 
 double msBetween(SteadyClock::time_point a, SteadyClock::time_point b) {
   return std::chrono::duration<double, std::milli>(b - a).count();
+}
+
+uint64_t shaderFileMtime(const std::string& path) {
+  std::error_code ec;
+  const auto t = std::filesystem::last_write_time(std::filesystem::u8path(path), ec);
+  if (ec) return 0;
+  return static_cast<uint64_t>(t.time_since_epoch().count());
 }
 
 std::string hrText(HRESULT hr) {
@@ -100,6 +109,7 @@ void Renderer::init(HWND hwnd, int width, int height, const std::string& shaderP
   lastGpuWaitMs_ = 0.0;
   lastPresentMs_ = 0.0;
   lastCpuRecordMs_ = 0.0;
+  lastFileCheckMs_ = 0.0;
   hasCompletedStats_ = false;
   lastCompletedStats_ = FrameStats{};
   lastCompletedFrameIndex_ = 0;
@@ -184,6 +194,10 @@ void Renderer::init(HWND hwnd, int width, int height, const std::string& shaderP
 
   // --- Scene pass (shaders, pipeline state, meshes, offscreen color/depth targets)
   scene_.init(device_.Get(), queue_.Get(), width_, height_, shaderPath, nullptr);
+  shaderPath_ = shaderPath;
+  shaderMtime_ = shaderFileMtime(shaderPath_);
+  shaderCheckNext_ = std::chrono::duration<double>(SteadyClock::now().time_since_epoch()).count() + 0.5;
+  shaderReloadCount_ = 0;
   initialized_ = true;
 }
 
@@ -253,9 +267,35 @@ void Renderer::render(const CameraState& cam, const RenderCfg& rc, const std::ve
                       int grabW, int grabH) {
   if (!initialized_) throw std::runtime_error("renderer not initialized");
 
+  // Sprint 23: runtime shader hot reload (poll at most every 0.5s, wait for both backbuffer fences before re-init).
+  {
+    const double nowSec = std::chrono::duration<double>(SteadyClock::now().time_since_epoch()).count();
+    if (nowSec >= shaderCheckNext_) {
+      shaderCheckNext_ = nowSec + 0.5;
+      const uint64_t m = shaderFileMtime(shaderPath_);
+      if (m != 0 && m != shaderMtime_) {
+        shaderMtime_ = m;  // one attempt per saved file version; retry only after the next save
+        for (int i = 0; i < kFrames; ++i) {
+          waitForFence(frameFence_[i]);
+          pendingValid_[i] = false;
+        }
+        try {
+          scene_.init(device_.Get(), queue_.Get(), width_, height_, shaderPath_, nullptr);
+          ++shaderReloadCount_;
+          std::cout << "[shader] シェーダを再読み込みしました: " << shaderPath_ << "\n";
+        } catch (const std::exception& e) {
+          // Keep rendering with the previous pipeline; report once for this file version.
+          std::fprintf(stderr, "[shader] シェーダ再読み込みに失敗しました（現在のシェーダで続行）: %s\n", e.what());
+          std::fflush(stderr);
+        }
+      }
+    }
+  }
+
   const int idx = (int)swap_->GetCurrentBackBufferIndex();
   const SteadyClock::time_point waitStart = SteadyClock::now();
   waitForFence(frameFence_[idx]);
+  scene_.collectGarbage(frameFence_[idx]);
   // The backbuffer fence guarantees the frame that previously used this slot has finished on the GPU.
   if (pendingValid_[idx]) {
     FrameStats st;
@@ -272,7 +312,9 @@ void Renderer::render(const CameraState& cam, const RenderCfg& rc, const std::ve
   check(cmd_->Reset(allocators_[idx].Get(), nullptr), "command list Reset");
 
   // Scene pass (+ optional HUD 2D pass) into offscreen target (ends in PIXEL_SHADER_RESOURCE state).
+  scene_.setRetireFence(fenceValue_ + 1);
   scene_.record(cmd_.Get(), cam, rc, items, hud);
+  lastFileCheckMs_ = scene_.lastFrameFileCheckMs();
   ID3D12Resource* color = scene_.colorResource();
 
   // Offscreen -> COPY_SOURCE, blit to backbuffer, optional readback.

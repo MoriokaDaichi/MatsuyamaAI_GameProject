@@ -70,6 +70,18 @@ public:
   UINT lastRecordedSlot() const { return lastSlot_; }
   bool readSlotStats(UINT slot, FrameStats& out) const;
   bool gpuTimingEnabled() const { return timingEnabled_; }
+  double lastFrameFileCheckMs() const { return frameFileCheckMs_; }
+
+  // Sprint 23 (J): deferred GPU resource reuse. Call setRetireFence(nextFenceValue) before record(),
+  // then collectGarbage(completedFenceValue) once that fence has completed (no waitIdle).
+  void setRetireFence(UINT64 fenceValue) { retireFenceHint_ = fenceValue; }
+  void collectGarbage(UINT64 completedFenceValue);
+  void preloadScene(const SceneDef& scene);  // Sprint 23 (I): preload all textures/models for a scene in one batch
+  UINT srvSlotsInUse() const;
+  UINT liveTextureResources() const;
+  UINT liveModelResources() const;
+  UINT textureReloadCount() const { return textureReloadCount_; }
+  UINT modelReloadCount() const { return modelReloadCount_; }
 
 private:
   struct MeshGPU {
@@ -81,6 +93,7 @@ private:
   struct TexEntry {
     std::string key;
     uint64_t mtime = 0;
+    double nextCheck = 0.0;  // Sprint 23: next time (steady seconds) to poll disk for changes
     UINT srvIndex = 1;
     int width = 0;
     int height = 0;
@@ -112,13 +125,28 @@ private:
   struct ModelEntry {
     std::string path;
     uint64_t mtime = 0;
+    double nextCheck = 0.0;  // Sprint 23: next time (steady seconds) to poll disk for changes
     std::vector<ModelPart> parts;
     std::vector<ModelInstance> instances;
     bool failed = false;
   };
 
+  // Builds all shaders/pipelines/resources into a fresh instance; init() only swaps them in after
+  // everything succeeded, so a failed reload leaves the current pipeline untouched.
+  void initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int width, int height, const std::string& shaderPath,
+                 const D3D12_CPU_DESCRIPTOR_HANDLE* srvCpu);
+  void swapWith(SceneGpu& other) noexcept;
+
   void createMesh(int slot, const std::vector<float>& verts);
   void createMeshes();
+  void uploadBufferToDefault(const void* data, UINT64 bytes, Microsoft::WRL::ComPtr<ID3D12Resource>& out,
+                             D3D12_RESOURCE_STATES finalState);
+  // Sprint 23 (I): batch uploads at scene load (one Execute + one wait for all textures/models/VB/IB).
+  void beginUploadBatch();
+  void endUploadBatch();
+  bool uploadBatch_ = false;
+  bool batchHasCommands_ = false;
+  std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> batchStaging_;
 
   // Descriptor / resource helpers
   D3D12_CPU_DESCRIPTOR_HANDLE srvCpu(UINT index) const;
@@ -129,8 +157,17 @@ private:
   UINT uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, int h, bool* outCreated = nullptr);
   UINT createWhiteTexture();
   // RelPath empty/not found/undecodable -> fallbackSrv. outOk (optional) reports whether a real texture was bound.
-  UINT ensureTexture(const std::string& relPath, UINT fallbackSrv = 1, bool* outOk = nullptr);
-  int ensureModel(const std::string& relPath);
+  UINT ensureTexture(const std::string& relPath, UINT fallbackSrv = 1, bool* outOk = nullptr,
+                     double* outNextCheck = nullptr);
+  int ensureModel(const std::string& relPath, double* outNextCheck = nullptr);
+  // Sprint 23 (E): integer-handle fast paths (avoid per-draw string comparisons on cache hits).
+  UINT ensureTextureId(int id, UINT fallbackSrv = 1, bool* outOk = nullptr);
+  int ensureModelId(int id);
+  struct TexIdCache { UINT srv = 1; bool ok = false; bool valid = false; double nextCheck = 0.0; };
+  struct ModelIdCache { int index = -1; bool valid = false; double nextCheck = 0.0; };
+  std::unordered_map<uint64_t, TexIdCache> texIdCache_;  // key = (id << 32) | fallbackSrv
+  std::unordered_map<int, ModelIdCache> modelIdCache_;
+  void retireModelTextures(const std::string& modelPath);
   void runUploadCommands();
   void addAssetMessage(const std::string& msg);
 
@@ -177,6 +214,9 @@ private:
   UINT lastSlot_ = 0;
   UINT slotDrawCalls_[4]{};
   UINT slotTriangles_[4]{};
+  double frameFileCheckMs_ = 0.0;  // Sprint 23: time spent in asset file existence/mtime checks during record()
+  UINT textureReloadCount_ = 0;
+  UINT modelReloadCount_ = 0;
 
   // Synchronous upload command objects (textures / models).
   Microsoft::WRL::ComPtr<ID3D12CommandAllocator> uploadAlloc_;
@@ -187,6 +227,22 @@ private:
 
   std::vector<TexEntry> textures_;
   UINT nextSrvIndex_ = 2;  // 0 = shadow map, 1 = default white
+  std::vector<UINT> freeSrvIndices_;
+  struct RetiredTexture {
+    Microsoft::WRL::ComPtr<ID3D12Resource> res;
+    UINT srvIndex = 0;
+    UINT64 retireFence = 0;
+  };
+  std::vector<RetiredTexture> retiredTextures_;
+  struct RetiredModel {
+    std::unique_ptr<ModelEntry> entry;
+    UINT64 retireFence = 0;
+  };
+  std::vector<RetiredModel> retiredModels_;
+  UINT64 retireFenceHint_ = 0;
+  UINT allocSrvIndex();
+  void retireTextureEntry(const TexEntry& entry);
+  void retireModelEntry(std::unique_ptr<ModelEntry>&& entry);
   UINT flatNormalSrv_ = 1;  // default flat normal map (128,128,255)
   UINT defaultOrmSrv_ = 1;  // default ORM (AO 1, roughness 1, metallic 0)
   std::vector<std::unique_ptr<ModelEntry>> models_;

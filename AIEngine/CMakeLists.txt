@@ -57,6 +57,7 @@ add_library(aie_core STATIC
   src/font_atlas.cpp
   src/hud_gpu.cpp
   src/gpu_device.cpp
+  src/asset_ids.cpp
   src/scene_gpu.cpp
   src/renderer.cpp
 )

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -15,6 +16,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "asset_ids.h"
 #include "gltf_loader.h"
 #include "hud_gpu.h"
 #include "font_atlas.h"
@@ -27,7 +29,7 @@ namespace {
 constexpr DXGI_FORMAT kColorFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
 constexpr DXGI_FORMAT kDepthFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
 constexpr UINT kShadowSize = 2048;
-constexpr UINT kSrvHeapSize = 256;
+constexpr UINT kSrvHeapSize = 2048;
 constexpr UINT kDsvCount = 2;
 constexpr float kShadowExtent = 26.0f;
 constexpr float kShadowDepthRange = 140.0f;
@@ -421,6 +423,17 @@ void SceneGpu::shutdown() {
   textures_.clear();
   models_.clear();
   modelIndex_.clear();
+  texIdCache_.clear();
+  modelIdCache_.clear();
+  freeSrvIndices_.clear();
+  retiredTextures_.clear();
+  retiredModels_.clear();
+  retireFenceHint_ = 0;
+  uploadBatch_ = false;
+  batchHasCommands_ = false;
+  batchStaging_.clear();
+  textureReloadCount_ = 0;
+  modelReloadCount_ = 0;
   pso_.Reset();
   skyPso_.Reset();
   postPso_.Reset();
@@ -442,20 +455,85 @@ void SceneGpu::shutdown() {
   device_.Reset();
 }
 
+// Sprint 23 (G): upload CPU data to a DEFAULT-heap buffer through a staging buffer and the shared upload list.
+void SceneGpu::uploadBufferToDefault(const void* data, UINT64 bytes, ComPtr<ID3D12Resource>& out,
+                                     D3D12_RESOURCE_STATES finalState) {
+  D3D12_RESOURCE_DESC bd = bufferDesc(bytes);
+  const D3D12_HEAP_PROPERTIES uploadHeap = heapProps(D3D12_HEAP_TYPE_UPLOAD);
+  const D3D12_HEAP_PROPERTIES defaultHeap = heapProps(D3D12_HEAP_TYPE_DEFAULT);
+  ComPtr<ID3D12Resource> staging;
+  check(device_->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                                         IID_PPV_ARGS(staging.GetAddressOf())),
+        "SceneGpu create staging buffer");
+  void* ptr = nullptr;
+  D3D12_RANGE readRange{0, 0};
+  check(staging->Map(0, &readRange, &ptr), "SceneGpu map staging buffer");
+  std::memcpy(ptr, data, static_cast<size_t>(bytes));
+  staging->Unmap(0, nullptr);
+  check(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                         IID_PPV_ARGS(out.GetAddressOf())),
+        "SceneGpu create default buffer");
+  if (!uploadBatch_) {
+    check(uploadAlloc_->Reset(), "SceneGpu upload allocator Reset");
+    check(uploadCmd_->Reset(uploadAlloc_.Get(), nullptr), "SceneGpu upload cmd Reset");
+  }
+  uploadCmd_->CopyBufferRegion(out.Get(), 0, staging.Get(), 0, bytes);
+  D3D12_RESOURCE_BARRIER barrier{};
+  barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+  barrier.Transition.pResource = out.Get();
+  barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+  barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+  barrier.Transition.StateAfter = finalState;
+  uploadCmd_->ResourceBarrier(1, &barrier);
+  if (uploadBatch_) {
+    batchStaging_.push_back(staging);
+    batchHasCommands_ = true;
+  } else {
+    check(uploadCmd_->Close(), "SceneGpu upload cmd Close");
+    runUploadCommands();
+  }
+}
+
+void SceneGpu::beginUploadBatch() {
+  if (uploadBatch_) return;
+  uploadBatch_ = true;
+  batchHasCommands_ = false;
+  batchStaging_.clear();
+  check(uploadAlloc_->Reset(), "SceneGpu batch upload allocator Reset");
+  check(uploadCmd_->Reset(uploadAlloc_.Get(), nullptr), "SceneGpu batch upload cmd Reset");
+}
+
+void SceneGpu::endUploadBatch() {
+  if (!uploadBatch_) return;
+  check(uploadCmd_->Close(), "SceneGpu batch upload cmd Close");
+  if (batchHasCommands_) runUploadCommands();
+  batchStaging_.clear();
+  uploadBatch_ = false;
+  batchHasCommands_ = false;
+}
+
+void SceneGpu::preloadScene(const SceneDef& scene) {
+  beginUploadBatch();
+  try {
+    for (const EntityDef& e : scene.entities) {
+      if (e.textureId >= 0) ensureTextureId(e.textureId);
+      if (e.normalTextureId >= 0) ensureTextureId(e.normalTextureId, flatNormalSrv_);
+      if (e.ormTextureId >= 0) ensureTextureId(e.ormTextureId, defaultOrmSrv_);
+      if (e.modelId >= 0) ensureModelId(e.modelId);
+    }
+  } catch (...) {
+    // Close the partially recorded batch before propagating.
+    try { endUploadBatch(); } catch (...) {}
+    throw;
+  }
+  endUploadBatch();
+}
+
 void SceneGpu::createMesh(int slot, const std::vector<float>& verts) {
   const UINT64 bytes = verts.size() * sizeof(float);
   if (bytes == 0) throw std::runtime_error("mesh has no vertices");
   MeshGPU& m = meshes_[slot];
-  D3D12_RESOURCE_DESC bd = bufferDesc(bytes);
-  const D3D12_HEAP_PROPERTIES uploadHeap = heapProps(D3D12_HEAP_TYPE_UPLOAD);
-  check(device_->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
-                                         IID_PPV_ARGS(m.buf.GetAddressOf())),
-        "SceneGpu create mesh vertex buffer");
-  void* ptr = nullptr;
-  D3D12_RANGE readRange{0, 0};
-  check(m.buf->Map(0, &readRange, &ptr), "SceneGpu map mesh vertex buffer");
-  std::memcpy(ptr, verts.data(), static_cast<size_t>(bytes));
-  m.buf->Unmap(0, nullptr);
+  uploadBufferToDefault(verts.data(), bytes, m.buf, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
   m.vbv.BufferLocation = m.buf->GetGPUVirtualAddress();
   m.vbv.SizeInBytes = static_cast<UINT>(bytes);
   m.vbv.StrideInBytes = 8 * sizeof(float);
@@ -482,10 +560,79 @@ void SceneGpu::runUploadCommands() {
   }
 }
 
+UINT SceneGpu::allocSrvIndex() {
+  if (!freeSrvIndices_.empty()) {
+    const UINT idx = freeSrvIndices_.back();
+    freeSrvIndices_.pop_back();
+    return idx;
+  }
+  if (nextSrvIndex_ >= kSrvHeapSize) return 0;
+  return nextSrvIndex_++;
+}
+
+void SceneGpu::retireTextureEntry(const TexEntry& entry) {
+  if (!entry.res) return;  // failed/fallback entries own no GPU resource or SRV slot
+  ++textureReloadCount_;
+  RetiredTexture rt;
+  rt.res = entry.res;
+  rt.srvIndex = entry.srvIndex;
+  rt.retireFence = retireFenceHint_;
+  retiredTextures_.push_back(std::move(rt));
+}
+
+void SceneGpu::retireModelEntry(std::unique_ptr<ModelEntry>&& entry) {
+  if (!entry) return;
+  ++modelReloadCount_;
+  RetiredModel rm;
+  rm.entry = std::move(entry);
+  rm.retireFence = retireFenceHint_;
+  retiredModels_.push_back(std::move(rm));
+}
+
+void SceneGpu::collectGarbage(UINT64 completedFenceValue) {
+  for (size_t i = 0; i < retiredTextures_.size();) {
+    if (retiredTextures_[i].retireFence <= completedFenceValue) {
+      freeSrvIndices_.push_back(retiredTextures_[i].srvIndex);
+      retiredTextures_.erase(retiredTextures_.begin() + static_cast<std::ptrdiff_t>(i));
+    } else {
+      ++i;
+    }
+  }
+  for (size_t i = 0; i < retiredModels_.size();) {
+    if (retiredModels_[i].retireFence <= completedFenceValue) {
+      retiredModels_.erase(retiredModels_.begin() + static_cast<std::ptrdiff_t>(i));
+    } else {
+      ++i;
+    }
+  }
+}
+
+UINT SceneGpu::srvSlotsInUse() const {
+  const UINT high = nextSrvIndex_ > kTextureSrvStart ? nextSrvIndex_ - kTextureSrvStart : 0;
+  return high - static_cast<UINT>(freeSrvIndices_.size());
+}
+
+UINT SceneGpu::liveTextureResources() const {
+  UINT n = 0;
+  for (const TexEntry& t : textures_) if (t.res) ++n;
+  return n;
+}
+
+UINT SceneGpu::liveModelResources() const {
+  UINT n = 0;
+  for (const auto& m : models_) if (m) ++n;
+  return n;
+}
+
 UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, int h, bool* outCreated) {
   if (outCreated) *outCreated = false;
-  if (w <= 0 || h <= 0 || nextSrvIndex_ >= kSrvHeapSize) return kDefaultWhiteSrv;
-  const UINT srvIndex = nextSrvIndex_++;
+  if (w <= 0 || h <= 0) return kDefaultWhiteSrv;
+  const UINT srvIndex = allocSrvIndex();
+  if (srvIndex == 0) return kDefaultWhiteSrv;
+  auto fail = [&]() -> UINT {
+    freeSrvIndices_.push_back(srvIndex);
+    return kDefaultWhiteSrv;
+  };
   const UINT rowPitch = (static_cast<UINT>(w) * 4u + 255u) & ~255u;
   const UINT64 uploadSize = static_cast<UINT64>(rowPitch) * static_cast<UINT64>(h);
 
@@ -494,11 +641,11 @@ UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, 
   ComPtr<ID3D12Resource> upload;
   if (FAILED(device_->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &bufDesc, D3D12_RESOURCE_STATE_GENERIC_READ,
                                               nullptr, IID_PPV_ARGS(upload.GetAddressOf())))) {
-    return kDefaultWhiteSrv;
+    return fail();
   }
   uint8_t* dst = nullptr;
   D3D12_RANGE noRead{0, 0};
-  if (FAILED(upload->Map(0, &noRead, reinterpret_cast<void**>(&dst)))) return kDefaultWhiteSrv;
+  if (FAILED(upload->Map(0, &noRead, reinterpret_cast<void**>(&dst)))) return fail();
   for (int y = 0; y < h; ++y) {
     std::memcpy(dst + static_cast<size_t>(y) * rowPitch, pixels.data() + static_cast<size_t>(y) * w * 4,
                 static_cast<size_t>(w) * 4);
@@ -511,9 +658,11 @@ UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, 
   ComPtr<ID3D12Resource> tex;
   if (FAILED(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &texDesc, D3D12_RESOURCE_STATE_COPY_DEST,
                                               nullptr, IID_PPV_ARGS(tex.GetAddressOf())))) {
-    return kDefaultWhiteSrv;
+    return fail();
   }
-  if (FAILED(uploadAlloc_->Reset()) || FAILED(uploadCmd_->Reset(uploadAlloc_.Get(), nullptr))) return kDefaultWhiteSrv;
+  if (!uploadBatch_) {
+    if (FAILED(uploadAlloc_->Reset()) || FAILED(uploadCmd_->Reset(uploadAlloc_.Get(), nullptr))) return fail();
+  }
   D3D12_TEXTURE_COPY_LOCATION srcLoc{};
   srcLoc.pResource = upload.Get();
   srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -534,8 +683,13 @@ UINT SceneGpu::uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, 
   barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
   barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
   uploadCmd_->ResourceBarrier(1, &barrier);
-  if (FAILED(uploadCmd_->Close())) return kDefaultWhiteSrv;
-  runUploadCommands();
+  if (uploadBatch_) {
+    batchStaging_.push_back(upload);
+    batchHasCommands_ = true;
+  } else {
+    if (FAILED(uploadCmd_->Close())) return fail();
+    runUploadCommands();
+  }
 
   D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
   srv.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -563,57 +717,104 @@ UINT SceneGpu::createWhiteTexture() {
   return srv;
 }
 
-UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool* outOk) {
+UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool* outOk, double* outNextCheck) {
   if (outOk) *outOk = false;
   if (relPath.empty()) return fallbackSrv;
+  const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  const std::string failKey = relPath + "|fallback=" + std::to_string(fallbackSrv);
+  // Sprint 23 (D): cached entries skip all disk checks until the 0.5s refresh deadline.
+  for (const TexEntry& t : textures_) {
+    if ((t.key == relPath || t.key == failKey) && t.nextCheck > nowSec) {
+      if (outNextCheck) *outNextCheck = t.nextCheck;
+      if (t.key == relPath) {
+        if (outOk) *outOk = true;
+        return t.srvIndex;
+      }
+      return fallbackSrv;
+    }
+  }
+  const double nextCheck = nowSec + 0.5;
+  struct NextCheckGuard {
+    double* out;
+    double value;
+    ~NextCheckGuard() { if (out) *out = value; }
+  } nextCheckGuard{outNextCheck, nextCheck};
+  auto removeOldTextureEntries = [&](const std::string& path) {
+    for (size_t i = 0; i < textures_.size();) {
+      const bool match = textures_[i].key == path || textures_[i].key.rfind(path + "|fallback=", 0) == 0;
+      if (match) {
+        retireTextureEntry(textures_[i]);
+        textures_.erase(textures_.begin() + static_cast<std::ptrdiff_t>(i));
+      } else {
+        ++i;
+      }
+    }
+  };
+  const auto fcStart = std::chrono::steady_clock::now();
   const std::string resolved = resolveAssetFile(relPath);
   if (resolved.empty()) {
-    // Cache the missing file (mtime 0) so the warning is emitted once; a newly created file gets a fresh mtime.
-    // Failure entries are keyed per fallback so the same broken path used as base/normal/ORM keeps the right default.
-    const std::string failKey = relPath + "|fallback=" + std::to_string(fallbackSrv);
-    for (const TexEntry& t : textures_) {
-      if (t.key == failKey && t.mtime == 0) return t.srvIndex;
+    frameFileCheckMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fcStart).count();
+    for (TexEntry& t : textures_) {
+      if (t.key == failKey && t.mtime == 0) {
+        t.nextCheck = nextCheck;
+        if (outNextCheck) *outNextCheck = nextCheck;
+        return fallbackSrv;
+      }
     }
+    // File disappeared: retire any previously loaded real texture for this path.
+    removeOldTextureEntries(relPath);
     addAssetMessage("texture not found: " + relPath);
     TexEntry failed;
     failed.key = failKey;
     failed.mtime = 0;
+    failed.nextCheck = nextCheck;
     failed.srvIndex = fallbackSrv;
     textures_.push_back(std::move(failed));
     return fallbackSrv;
   }
   const uint64_t m = fileMtimeOf(resolved);
-  const std::string failKey = relPath + "|fallback=" + std::to_string(fallbackSrv);
-  for (const TexEntry& t : textures_) {
+  frameFileCheckMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fcStart).count();
+  for (TexEntry& t : textures_) {
     if (t.key == relPath && t.mtime == m) {
+      t.nextCheck = nextCheck;
       if (outOk) *outOk = true;
+      if (outNextCheck) *outNextCheck = nextCheck;
       return t.srvIndex;
     }
-    if (t.key == failKey && t.mtime == m) return fallbackSrv;  // cached decode/upload failure
+    if (t.key == failKey && t.mtime == m) {
+      t.nextCheck = nextCheck;
+      if (outNextCheck) *outNextCheck = nextCheck;
+      return fallbackSrv;
+    }
   }
   std::vector<uint8_t> pixels;
   int w = 0, h = 0;
   std::string err;
   if (!decodeImageFile(resolved, pixels, w, h, err)) {
+    removeOldTextureEntries(relPath);
     addAssetMessage("texture decode failed (" + err + "): " + relPath);
     TexEntry failed;
     failed.key = failKey;
     failed.mtime = m;
+    failed.nextCheck = nextCheck;
     failed.srvIndex = fallbackSrv;
     textures_.push_back(std::move(failed));
     return fallbackSrv;
   }
+  // Reload: retire the previous entry (SRV slot + resource) and reuse it after the fence completes.
+  removeOldTextureEntries(relPath);
   bool created = false;
   const UINT srv = uploadTextureFromBgra(pixels, w, h, &created);
   if (created) {
-    // uploadTextureFromBgra appended a TexEntry; stamp it with the path/mtime for the cache lookup.
     textures_.back().key = relPath;
     textures_.back().mtime = m;
+    textures_.back().nextCheck = nextCheck;
     if (outOk) *outOk = true;
   } else {
     TexEntry failed;
     failed.key = failKey;
     failed.mtime = m;
+    failed.nextCheck = nextCheck;
     failed.srvIndex = fallbackSrv;
     textures_.push_back(std::move(failed));
     return fallbackSrv;
@@ -621,21 +822,94 @@ UINT SceneGpu::ensureTexture(const std::string& relPath, UINT fallbackSrv, bool*
   return srv;
 }
 
-int SceneGpu::ensureModel(const std::string& relPath) {
+void SceneGpu::retireModelTextures(const std::string& modelPath) {
+  const std::string prefix = "<model:" + modelPath + ":";
+  for (size_t i = 0; i < textures_.size();) {
+    if (textures_[i].key.rfind(prefix, 0) == 0) {
+      retireTextureEntry(textures_[i]);
+      textures_.erase(textures_.begin() + static_cast<std::ptrdiff_t>(i));
+    } else {
+      ++i;
+    }
+  }
+}
+
+UINT SceneGpu::ensureTextureId(int id, UINT fallbackSrv, bool* outOk) {
+  if (outOk) *outOk = false;
+  if (id < 0) return fallbackSrv;
+  const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(id)) << 32) | static_cast<uint32_t>(fallbackSrv);
+  const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  auto it = texIdCache_.find(key);
+  if (it != texIdCache_.end() && it->second.valid && it->second.nextCheck > nowSec) {
+    if (outOk) *outOk = it->second.ok;
+    return it->second.srv;
+  }
+  bool ok = false;
+  double nextCheck = nowSec + 0.5;
+  const UINT srv = ensureTexture(textureAssetPath(id), fallbackSrv, &ok, &nextCheck);
+  TexIdCache& c = texIdCache_[key];
+  c.srv = srv;
+  c.ok = ok;
+  c.valid = true;
+  c.nextCheck = nextCheck;
+  if (outOk) *outOk = ok;
+  return srv;
+}
+
+int SceneGpu::ensureModelId(int id) {
+  if (id < 0) return -1;
+  const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  auto it = modelIdCache_.find(id);
+  if (it != modelIdCache_.end() && it->second.valid && it->second.nextCheck > nowSec) return it->second.index;
+  double nextCheck = nowSec + 0.5;
+  const int index = ensureModel(modelAssetPath(id), &nextCheck);
+  ModelIdCache& c = modelIdCache_[id];
+  c.index = index;
+  c.valid = true;
+  c.nextCheck = nextCheck;
+  return index;
+}
+
+int SceneGpu::ensureModel(const std::string& relPath, double* outNextCheck) {
   if (relPath.empty()) return -1;
-  const std::string resolved = resolveAssetFile(relPath);
-  const uint64_t m = resolved.empty() ? 0 : fileMtimeOf(resolved);
+  const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   const auto found = modelIndex_.find(relPath);
   if (found != modelIndex_.end()) {
     const ModelEntry& existing = *models_[found->second];
+    if (existing.nextCheck > nowSec) {
+      if (outNextCheck) *outNextCheck = existing.nextCheck;
+      return existing.failed ? -1 : found->second;
+    }
+  }
+  const double nextCheck = nowSec + 0.5;
+  struct NextCheckGuard {
+    double* out;
+    double value;
+    ~NextCheckGuard() { if (out) *out = value; }
+  } nextCheckGuard{outNextCheck, nextCheck};
+  const auto fcStart = std::chrono::steady_clock::now();
+  const std::string resolved = resolveAssetFile(relPath);
+  const uint64_t m = resolved.empty() ? 0 : fileMtimeOf(resolved);
+  frameFileCheckMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fcStart).count();
+  if (found != modelIndex_.end()) {
+    ModelEntry& existing = *models_[found->second];
     // Same mtime: reuse success or suppress repeated failures; a changed/created file is retried.
-    if (existing.mtime == m) return existing.failed ? -1 : found->second;
+    if (existing.mtime == m) {
+      existing.nextCheck = nextCheck;
+      if (outNextCheck) *outNextCheck = nextCheck;
+      return existing.failed ? -1 : found->second;
+    }
+    // Reload: retire the old model together with its embedded/texture entries before uploading replacements.
+    retireModelEntry(std::move(models_[static_cast<size_t>(found->second)]));
+    retireModelTextures(relPath);
   }
   auto markFailed = [&](const std::string& why) -> int {
     addAssetMessage("model failed (" + why + "): " + relPath);
+    retireModelTextures(relPath);  // clean up textures uploaded by the failed attempt
     auto e = std::make_unique<ModelEntry>();
     e->path = relPath;
     e->mtime = m;
+    e->nextCheck = nextCheck;
     e->failed = true;
     const int idx = static_cast<int>(models_.size());
     models_.push_back(std::move(e));
@@ -654,6 +928,7 @@ int SceneGpu::ensureModel(const std::string& relPath) {
   auto entry = std::make_unique<ModelEntry>();
   entry->path = relPath;
   entry->mtime = m;
+  entry->nextCheck = nextCheck;
 
   // Textures referenced by the glTF materials (embedded in GLB or external image files).
   std::vector<UINT> texSrv(gm.textures.size(), kDefaultWhiteSrv);
@@ -681,7 +956,6 @@ int SceneGpu::ensureModel(const std::string& relPath) {
     }
   }
 
-  const D3D12_HEAP_PROPERTIES uploadHeap = heapProps(D3D12_HEAP_TYPE_UPLOAD);
   std::vector<int> primitiveToPart(gm.primitives.size(), -1);
   for (size_t pi = 0; pi < gm.primitives.size(); ++pi) {
     const GltfPrimitive& gp = gm.primitives[pi];
@@ -689,22 +963,12 @@ int SceneGpu::ensureModel(const std::string& relPath) {
     const UINT64 vbBytes = static_cast<UINT64>(gp.vertices.size()) * sizeof(GltfVertex);
     const UINT64 ibBytes = static_cast<UINT64>(gp.indices.size()) * sizeof(uint32_t);
     if (vbBytes == 0 || ibBytes == 0) continue;
-    D3D12_RESOURCE_DESC vbd = bufferDesc(vbBytes);
-    D3D12_RESOURCE_DESC ibd = bufferDesc(ibBytes);
-    if (FAILED(device_->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &vbd, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                                nullptr, IID_PPV_ARGS(part.vb.GetAddressOf()))) ||
-        FAILED(device_->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &ibd, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                                nullptr, IID_PPV_ARGS(part.ib.GetAddressOf())))) {
+    try {
+      uploadBufferToDefault(gp.vertices.data(), vbBytes, part.vb, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+      uploadBufferToDefault(gp.indices.data(), ibBytes, part.ib, D3D12_RESOURCE_STATE_INDEX_BUFFER);
+    } catch (const std::exception&) {
       return markFailed("vertex/index buffer creation failed");
     }
-    void* ptr = nullptr;
-    D3D12_RANGE rr{0, 0};
-    if (FAILED(part.vb->Map(0, &rr, &ptr))) return markFailed("vertex buffer map failed");
-    std::memcpy(ptr, gp.vertices.data(), static_cast<size_t>(vbBytes));
-    part.vb->Unmap(0, nullptr);
-    if (FAILED(part.ib->Map(0, &rr, &ptr))) return markFailed("index buffer map failed");
-    std::memcpy(ptr, gp.indices.data(), static_cast<size_t>(ibBytes));
-    part.ib->Unmap(0, nullptr);
     part.vbv.BufferLocation = part.vb->GetGPUVirtualAddress();
     part.vbv.SizeInBytes = static_cast<UINT>(vbBytes);
     part.vbv.StrideInBytes = sizeof(GltfVertex);
@@ -748,9 +1012,93 @@ int SceneGpu::ensureModel(const std::string& relPath) {
   return idx;
 }
 
+void SceneGpu::swapWith(SceneGpu& other) noexcept {
+  using std::swap;
+  swap(batchStaging_, other.batchStaging_);
+  swap(batchHasCommands_, other.batchHasCommands_);
+  swap(uploadBatch_, other.uploadBatch_);
+  swap(width_, other.width_);
+  swap(height_, other.height_);
+  swap(device_, other.device_);
+  swap(queue_, other.queue_);
+  swap(offscreen_, other.offscreen_);
+  swap(sceneColor_, other.sceneColor_);
+  swap(sceneColorMsaa_, other.sceneColorMsaa_);
+  swap(depth_, other.depth_);
+  swap(shadowMap_, other.shadowMap_);
+  swap(rtvHeap_, other.rtvHeap_);
+  swap(dsvHeap_, other.dsvHeap_);
+  swap(srvHeap_, other.srvHeap_);
+  swap(postSrvHeap_, other.postSrvHeap_);
+  swap(srvInc_, other.srvInc_);
+  swap(dsvInc_, other.dsvInc_);
+  swap(rtvInc_, other.rtvInc_);
+  swap(msaaSamples_, other.msaaSamples_);
+  swap(rootSig_, other.rootSig_);
+  swap(postRootSig_, other.postRootSig_);
+  swap(pso_, other.pso_);
+  swap(skyPso_, other.skyPso_);
+  swap(postPso_, other.postPso_);
+  swap(particlePso_, other.particlePso_);
+  swap(transparentPso_, other.transparentPso_);
+  swap(shadowPso_, other.shadowPso_);
+  for (int i = 0; i < 4; ++i) swap(meshes_[i], other.meshes_[i]);
+  swap(frameCB_, other.frameCB_);
+  swap(frameCbMapped_, other.frameCbMapped_);
+  swap(frameSlot_, other.frameSlot_);
+  swap(timestampHeap_, other.timestampHeap_);
+  swap(timestampReadback_, other.timestampReadback_);
+  swap(timestampMapped_, other.timestampMapped_);
+  swap(timestampFreq_, other.timestampFreq_);
+  swap(timingEnabled_, other.timingEnabled_);
+  swap(lastSlot_, other.lastSlot_);
+  for (int i = 0; i < 4; ++i) {
+    swap(slotDrawCalls_[i], other.slotDrawCalls_[i]);
+    swap(slotTriangles_[i], other.slotTriangles_[i]);
+  }
+  swap(frameFileCheckMs_, other.frameFileCheckMs_);
+  swap(textureReloadCount_, other.textureReloadCount_);
+  swap(modelReloadCount_, other.modelReloadCount_);
+  swap(uploadAlloc_, other.uploadAlloc_);
+  swap(uploadCmd_, other.uploadCmd_);
+  swap(uploadFence_, other.uploadFence_);
+  swap(uploadEvent_, other.uploadEvent_);
+  swap(uploadFenceValue_, other.uploadFenceValue_);
+  swap(textures_, other.textures_);
+  swap(texIdCache_, other.texIdCache_);
+  swap(modelIdCache_, other.modelIdCache_);
+  swap(nextSrvIndex_, other.nextSrvIndex_);
+  swap(freeSrvIndices_, other.freeSrvIndices_);
+  swap(retiredTextures_, other.retiredTextures_);
+  swap(retiredModels_, other.retiredModels_);
+  swap(retireFenceHint_, other.retireFenceHint_);
+  swap(flatNormalSrv_, other.flatNormalSrv_);
+  swap(defaultOrmSrv_, other.defaultOrmSrv_);
+  swap(models_, other.models_);
+  swap(modelIndex_, other.modelIndex_);
+  swap(hudGpu_, other.hudGpu_);
+  swap(fontAtlas_, other.fontAtlas_);
+  swap(shaderPath_, other.shaderPath_);
+  swap(state_, other.state_);
+  swap(sceneState_, other.sceneState_);
+  swap(msaaState_, other.msaaState_);
+  swap(shadowState_, other.shadowState_);
+  swap(initialized_, other.initialized_);
+  swap(assetMessages_, other.assetMessages_);
+}
+
 void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, int height, const std::string& shaderPath,
                     const D3D12_CPU_DESCRIPTOR_HANDLE* srvCpu) {
-  shutdown();
+  // Transactional reload: build everything into a fresh instance and only swap it in on success.
+  // On failure the candidate is destroyed and the current shaders/resources keep rendering.
+  SceneGpu candidate;
+  candidate.initFresh(device, queue, width, height, shaderPath, srvCpu);
+  swapWith(candidate);
+  candidate.shutdown();
+}
+
+void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int width, int height, const std::string& shaderPath,
+                         const D3D12_CPU_DESCRIPTOR_HANDLE* srvCpu) {
   device_ = device;
   queue_ = queue;
   width_ = width;
@@ -759,6 +1107,17 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
   textures_.clear();
   models_.clear();
   modelIndex_.clear();
+  texIdCache_.clear();
+  modelIdCache_.clear();
+  freeSrvIndices_.clear();
+  retiredTextures_.clear();
+  retiredModels_.clear();
+  retireFenceHint_ = 0;
+  uploadBatch_ = false;
+  batchHasCommands_ = false;
+  batchStaging_.clear();
+  textureReloadCount_ = 0;
+  modelReloadCount_ = 0;
 
   // ----- Descriptor heaps
   {
@@ -811,14 +1170,6 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
                                            IID_PPV_ARGS(offscreen_.GetAddressOf())),
           "SceneGpu create color target");
     device_->CreateRenderTargetView(offscreen_.Get(), nullptr, rtvHeap_->GetCPUDescriptorHandleForHeapStart());
-    if (srvCpu) {
-      D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
-      sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-      sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-      sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-      sd.Texture2D.MipLevels = 1;
-      device_->CreateShaderResourceView(offscreen_.Get(), &sd, *srvCpu);
-    }
   }
 
   // ----- 3D scene target (Sprint 9/10): render into 4x MSAA sceneColorMsaa_ when supported, resolve to sceneColor_,
@@ -1233,6 +1584,16 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
   fontAtlas_ = std::make_unique<FontAtlas>();
   fontAtlas_->init();
 
+  // Publish the viewport SRV only after every fallible step succeeded, so a failed reload leaves the old view intact.
+  if (srvCpu) {
+    D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+    sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    sd.Texture2D.MipLevels = 1;
+    device_->CreateShaderResourceView(offscreen_.Get(), &sd, *srvCpu);
+  }
+
   state_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   initialized_ = true;
 }
@@ -1243,6 +1604,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
 
   const UINT slot = frameSlot_ % kFrameSlots;
   lastSlot_ = slot;
+  frameFileCheckMs_ = 0.0;
   UINT frameDrawCalls = 0;
   UINT frameTriangles = 0;
   auto markTimestamp = [&](UINT index) {
@@ -1375,8 +1737,8 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
 
     for (const DrawItem& it : items) {
       if (it.grid || it.sprite || it.opacity < 0.999f) continue;  // floor/particles/transparent objects do not cast shadows
-      if (!it.model.empty()) {
-        const int mi = ensureModel(it.model);
+      if (it.modelId >= 0) {
+        const int mi = ensureModelId(it.modelId);
         if (mi < 0) continue;
         const ModelEntry& me = *models_[mi];
         const XMMATRIX entM = entityMatrix(it);
@@ -1454,9 +1816,9 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   cmd->SetPipelineState(pso_.Get());
   for (const DrawItem& it : items) {
     if (it.sprite) continue;  // additive billboards are drawn in the particle pass below
-    if (it.model.empty() && it.opacity < 0.999f) continue;  // alpha-blended transparent meshes use the transparent pass
-    if (!it.model.empty()) {
-      const int mi = ensureModel(it.model);
+    if (it.modelId < 0 && it.opacity < 0.999f) continue;  // alpha-blended transparent meshes use the transparent pass
+    if (it.modelId >= 0) {
+      const int mi = ensureModelId(it.modelId);
       if (mi >= 0) {
         const ModelEntry& me = *models_[mi];
         const XMMATRIX entM = entityMatrix(it);
@@ -1490,15 +1852,15 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     }
 
     Vec3 color = it.color;
-    if (!it.model.empty()) color = Vec3(1.0f, 0.1f, 0.8f);
+    if (it.modelId >= 0) color = Vec3(1.0f, 0.1f, 0.8f);
     XMFLOAT4X4 mf;
     XMStoreFloat4x4(&mf, entityMatrix(it));
     cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
     bool normalOk = false;
     bool ormOk = false;
-    const UINT texSrv = ensureTexture(it.texture);
-    const UINT normalSrv = ensureTexture(it.normalTexture, flatNormalSrv_, &normalOk);
-    const UINT ormSrv = ensureTexture(it.ormTexture, defaultOrmSrv_, &ormOk);
+    const UINT texSrv = ensureTextureId(it.textureId);
+    const UINT normalSrv = ensureTextureId(it.normalTextureId, flatNormalSrv_, &normalOk);
+    const UINT ormSrv = ensureTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk);
     const float col[12] = {color.x, color.y, color.z, 0.0f, it.metallic, it.roughness,
                            normalOk ? 1.0f : 0.0f, ormOk ? kOrmWithAo : 0.0f,
                            1.0f, 0.0f, 0.0f, 0.0f};
@@ -1509,7 +1871,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     cmd->SetGraphicsRootDescriptorTable(4, srvGpu(texSrv));
     cmd->SetGraphicsRootDescriptorTable(6, srvGpu(normalSrv));
     cmd->SetGraphicsRootDescriptorTable(7, srvGpu(ormSrv));
-    const MeshKind kind = it.model.empty() ? it.mesh : MeshKind::Cube;
+    const MeshKind kind = it.modelId < 0 ? it.mesh : MeshKind::Cube;
     const MeshGPU& mesh = meshes_[static_cast<int>(kind)];
     cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
     cmd->DrawInstanced(mesh.count, 1, 0, 0);
@@ -1528,7 +1890,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     std::vector<TransItem> trans;
     for (size_t i = 0; i < items.size(); ++i) {
       const DrawItem& it = items[i];
-      if (it.sprite || !it.model.empty() || it.opacity >= 0.999f) continue;
+      if (it.sprite || it.modelId >= 0 || it.opacity >= 0.999f) continue;
       const float dx = it.pos.x - cam.eye.x;
       const float dy = it.pos.y - cam.eye.y;
       const float dz = it.pos.z - cam.eye.z;
@@ -1544,9 +1906,9 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
         cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
         bool normalOk = false;
         bool ormOk = false;
-        const UINT texSrv = ensureTexture(it.texture);
-        const UINT normalSrv = ensureTexture(it.normalTexture, flatNormalSrv_, &normalOk);
-        const UINT ormSrv = ensureTexture(it.ormTexture, defaultOrmSrv_, &ormOk);
+        const UINT texSrv = ensureTextureId(it.textureId);
+        const UINT normalSrv = ensureTextureId(it.normalTextureId, flatNormalSrv_, &normalOk);
+        const UINT ormSrv = ensureTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk);
         const float col[12] = {it.color.x, it.color.y, it.color.z, 0.0f, it.metallic, it.roughness,
                                normalOk ? 1.0f : 0.0f, ormOk ? kOrmWithAo : 0.0f,
                                std::clamp(it.opacity, 0.0f, 1.0f), 0.0f, 0.0f, 0.0f};

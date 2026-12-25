@@ -2916,6 +2916,7 @@ int main(int argc, char** argv) {
   double simAccumulator = 0.0;
   const std::string shaderWatchPath = studioResolve("shaders/basic.hlsl");
   uint64_t shaderWatchMtime = fileMtime(shaderWatchPath);
+  std::string preloadedScenePath;
 
   while (!done) {
     MSG msg;
@@ -2937,6 +2938,15 @@ int main(int argc, char** argv) {
     // Make sure the previous frame has finished on the GPU before building the UI: UI code may upload
     // texture previews or release cached textures synchronously.
     dx.waitIdle();
+    if (dx.lastSignaled > 0) sceneGpu.collectGarbage(dx.lastSignaled);
+    if (st.scenePath != preloadedScenePath) {
+      preloadedScenePath = st.scenePath;  // report a failed preload once; do not retry until the scene changes
+      try {
+        sceneGpu.preloadScene(st.game.scene);
+      } catch (const std::exception& e) {
+        logf(LogLevel::Error, "シーンアセットの先読みに失敗しました: %s", e.what());
+      }
+    }
     if (st.uiFrame > 0) {
       FrameStats fs;
       if (sceneGpu.readSlotStats(sceneGpu.lastRecordedSlot(), fs)) {
@@ -2954,7 +2964,7 @@ int main(int argc, char** argv) {
           sceneGpu.init(dx.device.Get(), dx.queue.Get(), 1280, 720, shaderWatchPath, &vpSrvCpu);
           studioLog(LogLevel::Success, "シェーダを再読み込みしました: shaders/basic.hlsl");
         } catch (const std::exception& e) {
-          logf(LogLevel::Error, "シェーダ再読み込みに失敗しました: %s", e.what());
+          studioLog(LogLevel::Error, std::string("シェーダ再読み込みに失敗しました（現在のシェーダで継続）: ") + e.what());
         }
       }
     }
@@ -3047,6 +3057,7 @@ int main(int argc, char** argv) {
         hudInput.debugLines = &debugLines;
       }
     }
+    sceneGpu.setRetireFence(dx.fenceValue + 1);
     sceneGpu.record(dx.cmd.Get(), cam, st.game.scene.render, items,
                     (st.showHud || st.showDebugOverlay) ? &hudInput : nullptr);
 

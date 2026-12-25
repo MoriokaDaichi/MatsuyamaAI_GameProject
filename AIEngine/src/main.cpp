@@ -459,6 +459,7 @@ static int runPlay(const Options& opt, const SceneDef& def) {
   rend.pollGpuErrors();
   Game game;
   game.load(def);
+  rend.preloadScene(game.scene);
   Localization loc;
   loc.load(lang, "");
   AudioEngine audio;
@@ -830,6 +831,7 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
   std::cout << "[gpu] " << rend.adapterName() << (opt.warp ? " (WARP)" : "")
             << "  debugLayer=" << (rend.debugLayerActive() ? "on" : "off") << "\n";
   rend.pollGpuErrors();
+  rend.preloadScene(game.scene);
   std::cout << "[watch] scene=\"" << game.scene.name << "\" bot=" << bot.name() << " maxFrames=" << maxFrames;
   if (shotsEnabled) std::cout << " shots=" << opt.shots;
   std::cout << "\n";
@@ -1118,6 +1120,7 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
 
   Game game;
   game.load(def);
+  rend.preloadScene(game.scene);
   Bot bot;
   bot.init(opt.bot, game.scene.seed);
   const Settings settings = loadSettings("settings.json");
@@ -1132,6 +1135,10 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   items.reserve(def.entities.size() + 64);
   std::vector<double> frameMs;
   std::vector<double> cpuWorkMs;
+  std::vector<double> simMsVec;
+  std::vector<double> buildDrawListMsVec;
+  std::vector<double> fileCheckMsVec;
+  std::vector<double> otherRecordMsVec;
   std::vector<double> gpuWaitMs;
   std::vector<double> presentMs;
   std::vector<double> gpuTotalMs;
@@ -1162,9 +1169,11 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
     prevIndex = f;
     const InputState in = bot.decide(game);
     game.step(in, kFixedDt);
-    game.buildDrawList(items);
     const BenchClock::time_point simEnd = BenchClock::now();
     const double simMs = benchMs(frameStart, simEnd);
+    game.buildDrawList(items);
+    const BenchClock::time_point buildEnd = BenchClock::now();
+    const double buildMs = benchMs(simEnd, buildEnd);
 
     HudFrameInput hud;
     hud.cfg = &game.scene.hud;
@@ -1176,7 +1185,13 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
 
     if (f >= warmup) {
       ++measuredCount;
-      cpuWorkMs.push_back(simMs + rend.lastCpuRecordMs());
+      const double fileCheckMs = rend.lastFileCheckMs();
+      const double otherRecordMs = std::max(0.0, rend.lastCpuRecordMs() - fileCheckMs);
+      cpuWorkMs.push_back(simMs + buildMs + rend.lastCpuRecordMs());
+      simMsVec.push_back(simMs);
+      buildDrawListMsVec.push_back(buildMs);
+      fileCheckMsVec.push_back(fileCheckMs);
+      otherRecordMsVec.push_back(otherRecordMs);
       gpuWaitMs.push_back(rend.lastGpuWaitMs());
       presentMs.push_back(rend.lastPresentMs());
     }
@@ -1203,6 +1218,12 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
     triangles.push_back(st.triangles);
   }
 
+  const UINT srvInUse = rend.srvSlotsInUse();
+  const UINT texResources = rend.liveTextureResources();
+  const UINT modelResources = rend.liveModelResources();
+  const UINT texReloads = rend.textureReloadCount();
+  const UINT modelReloads = rend.modelReloadCount();
+  const UINT shaderReloads = rend.shaderReloadCount();
   rend.pollGpuErrors();
   rend.shutdown();
   win.destroy();
@@ -1239,6 +1260,14 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   rep.set("frames", Json::makeNumber(measuredCount));
   rep.set("frameMs", timingSummaryJson(frameSummary));
   rep.set("cpuWorkMs", timingSummaryJson(cpuSummary));
+  {
+    Json br = Json::makeObject();
+    br.set("simMs", timingSummaryJson(summarizeTimings(simMsVec)));
+    br.set("buildDrawListMs", timingSummaryJson(summarizeTimings(buildDrawListMsVec)));
+    br.set("fileCheckMs", timingSummaryJson(summarizeTimings(fileCheckMsVec)));
+    br.set("otherRecordMs", timingSummaryJson(summarizeTimings(otherRecordMsVec)));
+    rep.set("cpuWorkBreakdown", br);
+  }
   rep.set("gpuWaitMs", timingSummaryJson(waitSummary));
   rep.set("presentMs", timingSummaryJson(presentSummary));
   Json gpuObj = Json::makeObject();
@@ -1254,6 +1283,16 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   rep.set("drawCalls", countSummaryJson(drawCalls));
   rep.set("triangles", countSummaryJson(triangles));
   rep.set("gpuErrors", Json::makeNumber(static_cast<double>(gpuErrors)));
+  {
+    Json res = Json::makeObject();
+    res.set("srvSlotsInUse", Json::makeNumber(static_cast<double>(srvInUse)));
+    res.set("textureResources", Json::makeNumber(static_cast<double>(texResources)));
+    res.set("modelResources", Json::makeNumber(static_cast<double>(modelResources)));
+    res.set("textureReloads", Json::makeNumber(static_cast<double>(texReloads)));
+    res.set("modelReloads", Json::makeNumber(static_cast<double>(modelReloads)));
+    res.set("shaderReloads", Json::makeNumber(static_cast<double>(shaderReloads)));
+    rep.set("gpuResources", res);
+  }
 
   if (!opt.report.empty()) {
     ensureParentDir(opt.report);
