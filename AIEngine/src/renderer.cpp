@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <iostream>
 #include <stdexcept>
 
 #include "gif.h"
@@ -273,13 +274,20 @@ void Renderer::render(const CameraState& cam, const RenderCfg& rc, const std::ve
       shaderCheckNext_ = nowSec + 0.5;
       const uint64_t m = shaderFileMtime(shaderPath_);
       if (m != 0 && m != shaderMtime_) {
+        shaderMtime_ = m;  // one attempt per saved file version; retry only after the next save
         for (int i = 0; i < kFrames; ++i) {
           waitForFence(frameFence_[i]);
           pendingValid_[i] = false;
         }
-        scene_.init(device_.Get(), queue_.Get(), width_, height_, shaderPath_, nullptr);
-        shaderMtime_ = m;
-        ++shaderReloadCount_;
+        try {
+          scene_.init(device_.Get(), queue_.Get(), width_, height_, shaderPath_, nullptr);
+          ++shaderReloadCount_;
+          std::cout << "[shader] シェーダを再読み込みしました: " << shaderPath_ << "\n";
+        } catch (const std::exception& e) {
+          // Keep rendering with the previous pipeline; report once for this file version.
+          std::fprintf(stderr, "[shader] シェーダ再読み込みに失敗しました（現在のシェーダで続行）: %s\n", e.what());
+          std::fflush(stderr);
+        }
       }
     }
   }

@@ -2964,7 +2964,7 @@ int main(int argc, char** argv) {
           sceneGpu.init(dx.device.Get(), dx.queue.Get(), 1280, 720, shaderWatchPath, &vpSrvCpu);
           studioLog(LogLevel::Success, "シェーダを再読み込みしました: shaders/basic.hlsl");
         } catch (const std::exception& e) {
-          logf(LogLevel::Error, "シェーダ再読み込みに失敗しました: %s", e.what());
+          studioLog(LogLevel::Error, std::string("シェーダ再読み込みに失敗しました（現在のシェーダで継続）: ") + e.what());
         }
       }
     }

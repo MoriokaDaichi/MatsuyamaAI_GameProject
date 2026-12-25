@@ -131,6 +131,12 @@ private:
     bool failed = false;
   };
 
+  // Builds all shaders/pipelines/resources into a fresh instance; init() only swaps them in after
+  // everything succeeded, so a failed reload leaves the current pipeline untouched.
+  void initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int width, int height, const std::string& shaderPath,
+                 const D3D12_CPU_DESCRIPTOR_HANDLE* srvCpu);
+  void swapWith(SceneGpu& other) noexcept;
+
   void createMesh(int slot, const std::vector<float>& verts);
   void createMeshes();
   void uploadBufferToDefault(const void* data, UINT64 bytes, Microsoft::WRL::ComPtr<ID3D12Resource>& out,

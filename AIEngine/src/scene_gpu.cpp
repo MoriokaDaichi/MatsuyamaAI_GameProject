@@ -1012,9 +1012,93 @@ int SceneGpu::ensureModel(const std::string& relPath, double* outNextCheck) {
   return idx;
 }
 
+void SceneGpu::swapWith(SceneGpu& other) noexcept {
+  using std::swap;
+  swap(batchStaging_, other.batchStaging_);
+  swap(batchHasCommands_, other.batchHasCommands_);
+  swap(uploadBatch_, other.uploadBatch_);
+  swap(width_, other.width_);
+  swap(height_, other.height_);
+  swap(device_, other.device_);
+  swap(queue_, other.queue_);
+  swap(offscreen_, other.offscreen_);
+  swap(sceneColor_, other.sceneColor_);
+  swap(sceneColorMsaa_, other.sceneColorMsaa_);
+  swap(depth_, other.depth_);
+  swap(shadowMap_, other.shadowMap_);
+  swap(rtvHeap_, other.rtvHeap_);
+  swap(dsvHeap_, other.dsvHeap_);
+  swap(srvHeap_, other.srvHeap_);
+  swap(postSrvHeap_, other.postSrvHeap_);
+  swap(srvInc_, other.srvInc_);
+  swap(dsvInc_, other.dsvInc_);
+  swap(rtvInc_, other.rtvInc_);
+  swap(msaaSamples_, other.msaaSamples_);
+  swap(rootSig_, other.rootSig_);
+  swap(postRootSig_, other.postRootSig_);
+  swap(pso_, other.pso_);
+  swap(skyPso_, other.skyPso_);
+  swap(postPso_, other.postPso_);
+  swap(particlePso_, other.particlePso_);
+  swap(transparentPso_, other.transparentPso_);
+  swap(shadowPso_, other.shadowPso_);
+  for (int i = 0; i < 4; ++i) swap(meshes_[i], other.meshes_[i]);
+  swap(frameCB_, other.frameCB_);
+  swap(frameCbMapped_, other.frameCbMapped_);
+  swap(frameSlot_, other.frameSlot_);
+  swap(timestampHeap_, other.timestampHeap_);
+  swap(timestampReadback_, other.timestampReadback_);
+  swap(timestampMapped_, other.timestampMapped_);
+  swap(timestampFreq_, other.timestampFreq_);
+  swap(timingEnabled_, other.timingEnabled_);
+  swap(lastSlot_, other.lastSlot_);
+  for (int i = 0; i < 4; ++i) {
+    swap(slotDrawCalls_[i], other.slotDrawCalls_[i]);
+    swap(slotTriangles_[i], other.slotTriangles_[i]);
+  }
+  swap(frameFileCheckMs_, other.frameFileCheckMs_);
+  swap(textureReloadCount_, other.textureReloadCount_);
+  swap(modelReloadCount_, other.modelReloadCount_);
+  swap(uploadAlloc_, other.uploadAlloc_);
+  swap(uploadCmd_, other.uploadCmd_);
+  swap(uploadFence_, other.uploadFence_);
+  swap(uploadEvent_, other.uploadEvent_);
+  swap(uploadFenceValue_, other.uploadFenceValue_);
+  swap(textures_, other.textures_);
+  swap(texIdCache_, other.texIdCache_);
+  swap(modelIdCache_, other.modelIdCache_);
+  swap(nextSrvIndex_, other.nextSrvIndex_);
+  swap(freeSrvIndices_, other.freeSrvIndices_);
+  swap(retiredTextures_, other.retiredTextures_);
+  swap(retiredModels_, other.retiredModels_);
+  swap(retireFenceHint_, other.retireFenceHint_);
+  swap(flatNormalSrv_, other.flatNormalSrv_);
+  swap(defaultOrmSrv_, other.defaultOrmSrv_);
+  swap(models_, other.models_);
+  swap(modelIndex_, other.modelIndex_);
+  swap(hudGpu_, other.hudGpu_);
+  swap(fontAtlas_, other.fontAtlas_);
+  swap(shaderPath_, other.shaderPath_);
+  swap(state_, other.state_);
+  swap(sceneState_, other.sceneState_);
+  swap(msaaState_, other.msaaState_);
+  swap(shadowState_, other.shadowState_);
+  swap(initialized_, other.initialized_);
+  swap(assetMessages_, other.assetMessages_);
+}
+
 void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, int height, const std::string& shaderPath,
                     const D3D12_CPU_DESCRIPTOR_HANDLE* srvCpu) {
-  shutdown();
+  // Transactional reload: build everything into a fresh instance and only swap it in on success.
+  // On failure the candidate is destroyed and the current shaders/resources keep rendering.
+  SceneGpu candidate;
+  candidate.initFresh(device, queue, width, height, shaderPath, srvCpu);
+  swapWith(candidate);
+  candidate.shutdown();
+}
+
+void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int width, int height, const std::string& shaderPath,
+                         const D3D12_CPU_DESCRIPTOR_HANDLE* srvCpu) {
   device_ = device;
   queue_ = queue;
   width_ = width;
@@ -1086,14 +1170,6 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
                                            IID_PPV_ARGS(offscreen_.GetAddressOf())),
           "SceneGpu create color target");
     device_->CreateRenderTargetView(offscreen_.Get(), nullptr, rtvHeap_->GetCPUDescriptorHandleForHeapStart());
-    if (srvCpu) {
-      D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
-      sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-      sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-      sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-      sd.Texture2D.MipLevels = 1;
-      device_->CreateShaderResourceView(offscreen_.Get(), &sd, *srvCpu);
-    }
   }
 
   // ----- 3D scene target (Sprint 9/10): render into 4x MSAA sceneColorMsaa_ when supported, resolve to sceneColor_,
@@ -1507,6 +1583,16 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
   hudGpu_->init(device_.Get(), queue_.Get(), shaderPath);
   fontAtlas_ = std::make_unique<FontAtlas>();
   fontAtlas_->init();
+
+  // Publish the viewport SRV only after every fallible step succeeded, so a failed reload leaves the old view intact.
+  if (srvCpu) {
+    D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+    sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    sd.Texture2D.MipLevels = 1;
+    device_->CreateShaderResourceView(offscreen_.Get(), &sd, *srvCpu);
+  }
 
   state_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   initialized_ = true;
