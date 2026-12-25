@@ -290,7 +290,7 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 | 21b 計測/bench | #26 | frame 3.912 / gpu 0.813 | 7.913 | 50.286 | 4252 | PR作成済み・レビュー待ち |
 | 22 高FPS | #28 | collector 1080p 交互5回中央値: 変更前 0.588 → 変更後 0.535ms (p50) / 1.034 → 1.217ms (p95) | | | | PR作成済み・レビュー待ち |
 | 23 無駄取り | #29 | collector 1.181→1.324（不安定） | 43.057→4.599 | 203.426→6.695（不安定） | 4252 | PR作成済み・レビュー待ち |
-| 24 カリング | | | | | | 未着手 |
+| 24 カリング | #30 | 4.584→4.551（p50 1.374→1.285） | 4.906→4.852 | 7.372→7.122（5回未達） | 92 | PR作成済み・レビュー待ち |
 | 25 テクスチャ | | | | | | 未着手 |
 | 26 HDR | | | | | | 未着手 |
 | 27 解像度 | | | | | | 未着手 |
@@ -300,3 +300,5 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 | 31 アニメーション | | | | | | 未着手 |
 
 ※ 23 は Sprint 22 先端（f0936a9）の exe と変更後の exe を、同じ作業フォルダに置いた同一の `scenes/`・`shaders/`・`assets/`・`locales/` を使って cwd 統一で、1920×1080・Release・600 frames（warmup 120）・交互5回（奇数回は変更前→変更後、偶数回は変更後→変更前）で再測定した p95 の中央値。p50 中央値は collector 0.612→0.542、bench_1k 31.636→0.982、bench_5k 156.804→4.184ms。変更前 p50 の最大/最小は collector 1.18、bench_1k 1.01、bench_5k 1.39（>1.3 のため不安定）。変更後の bench_5k は frameMs p50 の最大/最小 1.25 だが、内訳は gpuWaitMs p50 2.32、gpuMs total p50 1.71、opaque p50 1.87、presentMs p50 1.31 と >1.3 で不安定。測定中の GPU クロック（nvidia-smi）は SM 2.64〜2.76GHz・VRAM 9001MHz でほぼ一定だったが、他プロセス（PathOfExileSteam.exe が GPU 66〜90%・VRAM 5.6GB を常時使用）が動作していた。**安定していないため、bench_5k の frameMs p95 6.695ms を Sprint 24 目標 6.9ms 以下「達成」とは書かない。** 各回の cpuWorkMs / gpuWaitMs / presentMs / gpuMs（合計とパス別）の p50・p95 と、Sprint 23 修正（シェーダー再読み込みのトランザクション化、Studio の preloadScene 失敗を1回だけ表示）の検証は PR #29 を参照。
+
+※ 24 は Sprint 23 先端（04383c0）の exe と変更後 exe を共通作業フォルダ・同一 `scenes/`・`assets/`・`locales/` で、1920×1080・Release・デバッグなし・600 frames（warmup 120）・交互5回測定した p95 中央値（collector は greedy、bench_1k/5k は idle）。collector/bench_1k は変更前後とも p50 最大/最小 >1.3（変更前 1.78/2.85、変更後 2.29/3.62）で不安定、bench_5k は変更前 1.12・変更後 1.12 で p50 安定条件を満たすが、変更後の frameMs p95 は 6.615 / 7.027 / 7.306 / 7.403 / 7.122ms で5回とも 6.9ms 以下ではないため目標「達成」とは書かない。測定中に他プロセス（PathOfExileSteam.exe）が GPU 92%・VRAM 5968MiB を使用していた。描画命令数は bench_1k 4,252→92、bench_5k 21,252→209、cpuWorkMs p50 中央値は bench_1k 0.571→0.267ms、bench_5k 2.427→0.866ms。詳細は PR #30 本文。
