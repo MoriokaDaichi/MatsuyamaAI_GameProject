@@ -66,8 +66,13 @@ struct Options {
   bool noCull = false;           // Sprint 24: disable camera/shadow frustum culling (ON/OFF image checks)
   // bench options (Sprint 21b)
   int warmup = 120;              // warmup frames excluded from bench stats
-  int width = 0;                 // bench render width (0 = default 1280, or --height must be set too)
-  int height = 0;                // bench render height (0 = default 720)
+  int width = 0;                 // output/render width (0 = default 1280; play/watch: client size, bench: render size)
+  int height = 0;                // output/render height (0 = default 720)
+  // Sprint 27: resolution / quality / fullscreen (play, watch, bench)
+  int internalRes = 0;           // 3D internal resolution percent 50..100 (0 = settings.json / preset default)
+  std::string quality;           // low | medium | high | ultra (empty = settings.json; bench defaults to high)
+  bool fullscreen = false;       // start in borderless fullscreen (play/watch)
+  int windowStress = 0;          // watch developer test: scripted window resizes/minimize/fullscreen cycles
 };
 
 static const char* usageText() {
@@ -78,9 +83,13 @@ static const char* usageText() {
       "  AIEngine.exe [play] [--scene <file>] [--lang <ja|en>]\n"
       "      Opens a window for manual play.\n"
       "      WASD / Arrow keys: move   Space: jump   Q / E: turn camera (thirdPerson / firstPerson)\n"
-      "      P: pause   R: reset   F5: save   F9: load   F3: debug overlay   Esc: quit\n"
+      "      P: pause   R: reset   F5: save   F9: load   F3: debug overlay   F11: fullscreen   Esc: quit\n"
       "      HUD buttons (type \"button\": start/resume/restart/quit/save/load) are clickable with the mouse.\n"
       "      --overlay                    start with the debug overlay visible\n"
+      "      --width <w> --height <h>     window client size (default: 1280x720; up to 4K)\n"
+      "      --fullscreen                 start in borderless fullscreen (F11 toggles at runtime)\n"
+      "      --quality <low|medium|high|ultra>  quality preset override (default: settings.json or high)\n"
+      "      --internal-res <50..100>     3D internal resolution percent (HUD always at output resolution)\n"
       "      --gif <file> [--gif-fps <n>] record the session as an animated GIF (320x180, default 20 fps)\n"
       "      --gpu-debug                  enable the D3D12 debug layer (needs Windows Graphics Tools)\n"
       "      --warp                       use the WARP software GPU\n"
@@ -103,6 +112,11 @@ static const char* usageText() {
       "      --load-save <file>           resume from a save file (saves/slot1.json) before running\n"
       "      --save-state <file>          write the final game state as a save file after the run\n"
       "      --overlay                    start with the debug overlay visible (F3 toggles)\n"
+      "      --width <w> --height <h>     window client size (default: 1280x720)\n"
+      "      --fullscreen                 start in borderless fullscreen (F11 toggles at runtime)\n"
+      "      --quality <low|medium|high|ultra>  quality preset override (watch default: high, independent of settings.json)\n"
+      "      --internal-res <50..100>     3D internal resolution percent (HUD always at output resolution)\n"
+      "      --window-stress <n>          developer test: scripted n window resizes + minimize/fullscreen cycles\n"
       "      --gif <file> [--gif-fps <n>] record an animated GIF (320x180, default 20 fps)\n"
       "      --gpu-debug                  enable the D3D12 debug layer and exit 1 on GPU ERROR/CORRUPTION messages\n"
       "      --warp                       use the WARP software GPU\n"
@@ -132,6 +146,8 @@ static const char* usageText() {
       "      --frames <n>     measured frames (default: 600)\n"
       "      --warmup <n>     warmup frames excluded from stats (default: 120)\n"
       "      --width <w> --height <h>  render resolution (default: 1280x720; window stays 1280x720)\n"
+      "      --quality <low|medium|high|ultra>  quality preset (default: high; independent of settings.json)\n"
+      "      --internal-res <50..100>  3D internal resolution percent (default: preset value, 100 for high)\n"
       "      --report <file>  write JSON bench report\n"
       "      --gpu-debug / --warp / --no-cull  same as play/watch\n"
       "      Exit code: 0 = measured normally, 1 = GPU debug error or exception (clear result does not affect it).\n"
@@ -255,13 +271,33 @@ static Options parseArgs(int argc, char** argv, std::string& err, bool& hasErr) 
         if (!parseIntArg(need("--warmup"), o.warmup) || o.warmup < 0)
           throw std::runtime_error("--warmup must be a non-negative integer");
       } else if (a == "--width") {
-        if (o.cmd != "bench") throw std::runtime_error("--width is only valid for bench");
+        if (o.cmd != "bench" && o.cmd != "play" && o.cmd != "watch")
+          throw std::runtime_error("--width is only valid for play, watch or bench");
         if (!parseIntArg(need("--width"), o.width) || o.width < 16 || o.width > 7680)
           throw std::runtime_error("--width must be an integer in 16..7680");
       } else if (a == "--height") {
-        if (o.cmd != "bench") throw std::runtime_error("--height is only valid for bench");
+        if (o.cmd != "bench" && o.cmd != "play" && o.cmd != "watch")
+          throw std::runtime_error("--height is only valid for play, watch or bench");
         if (!parseIntArg(need("--height"), o.height) || o.height < 16 || o.height > 4320)
           throw std::runtime_error("--height must be an integer in 16..4320");
+      } else if (a == "--internal-res") {
+        if (o.cmd != "bench" && o.cmd != "play" && o.cmd != "watch")
+          throw std::runtime_error("--internal-res is only valid for play, watch or bench");
+        if (!parseIntArg(need("--internal-res"), o.internalRes) || o.internalRes < 50 || o.internalRes > 100)
+          throw std::runtime_error("--internal-res must be an integer in 50..100");
+      } else if (a == "--quality") {
+        if (o.cmd != "bench" && o.cmd != "play" && o.cmd != "watch")
+          throw std::runtime_error("--quality is only valid for play, watch or bench");
+        o.quality = need("--quality");
+        if (!isValidQuality(o.quality))
+          throw std::runtime_error("--quality must be low, medium, high or ultra");
+      } else if (a == "--fullscreen") {
+        if (o.cmd != "play" && o.cmd != "watch") throw std::runtime_error("--fullscreen is only valid for play or watch");
+        o.fullscreen = true;
+      } else if (a == "--window-stress") {
+        if (o.cmd != "watch") throw std::runtime_error("--window-stress is only valid for watch");
+        if (!parseIntArg(need("--window-stress"), o.windowStress) || o.windowStress < 1 || o.windowStress > 1000)
+          throw std::runtime_error("--window-stress must be an integer in 1..1000");
       } else if (!a.empty() && a[0] != '-' && o.cmd == "image-diff" && o.positional.size() < 2) {
         o.positional.push_back(a);
       } else {
@@ -285,16 +321,45 @@ static Options parseArgs(int argc, char** argv, std::string& err, bool& hasErr) 
     err = "--no-cull requires a GPU command (play, watch or bench)";
     hasErr = true;
   }
-  if (o.cmd == "bench") {
+  if (o.cmd == "bench" || o.cmd == "play" || o.cmd == "watch") {
     if ((o.width == 0) != (o.height == 0)) {
       err = "--width and --height must be specified together";
       hasErr = true;
-    } else if (o.width == 0) {
+    } else if (o.cmd == "bench" && o.width == 0) {
       o.width = 1280;
       o.height = 720;
     }
   }
   return o;
+}
+
+// Sprint 27: effective render config after applying the active quality preset (3D internal resolution is handled
+// by SceneGpuOptions; FXAA/bloom/anisotropy are per-frame RenderCfg overrides). An explicit scene anisotropy
+// (Sprint 25 render.anisotropy other than the default 8) is kept so existing scene JSON keeps its effect.
+static RenderCfg applyQualityProfile(const RenderCfg& src, const QualityProfile& q) {
+  RenderCfg rc = src;
+  rc.fxaa = q.fxaa && src.fxaa;
+  if (!q.bloom) rc.bloom = 0.0f;
+  const RenderCfg defaults;
+  if (rc.anisotropy == defaults.anisotropy) rc.anisotropy = q.anisotropy;
+  return rc;
+}
+
+static SceneGpuOptions sceneGpuOptionsFor(const QualityProfile& q) {
+  SceneGpuOptions o;
+  o.internalResolution = q.internalResolution;
+  o.requestedMsaa = static_cast<UINT>(q.msaa);
+  o.shadowMapSize = static_cast<UINT>(q.shadowMapSize);
+  o.bloomLevels = q.bloomLevels;
+  return o;
+}
+
+static std::string qualitySummary(const QualityProfile& q, int effectiveAnisotropy) {
+  char buf[192];
+  std::snprintf(buf, sizeof(buf), "internalRes=%d%% msaa=%d shadow=%d bloomLevels=%d anisotropy=%d fxaa=%s bloom=%s",
+                q.internalResolution, q.msaa, q.shadowMapSize, q.bloomLevels, effectiveAnisotropy,
+                q.fxaa ? "scene" : "off", q.bloom ? "scene" : "off");
+  return std::string(buf);
 }
 
 static std::string resolveAsset(const std::string& rel) {
@@ -449,23 +514,38 @@ static std::string gpuStatsLine(const Renderer& rend) {
 }
 
 static int runPlay(const Options& opt, const SceneDef& def) {
-  const Settings settings = loadSettings("settings.json");
+  Settings settings = loadSettings("settings.json");
+  if (!opt.quality.empty()) {
+    settings.quality = opt.quality;
+    settings.internalResolution = defaultInternalResolutionFor(settings.quality);
+  }
+  if (opt.internalRes > 0) settings.internalResolution = opt.internalRes;
+  settings.fullscreen = settings.fullscreen || opt.fullscreen;
+  const QualityProfile qp = qualityProfileFor(settings.quality, settings.internalResolution);
+  const RenderCfg drawRc = applyQualityProfile(def.render, qp);
   const std::string lang = opt.lang.empty() ? settings.language : opt.lang;
+  const int winW = opt.width > 0 ? opt.width : 1280;
+  const int winH = opt.height > 0 ? opt.height : 720;
   std::string err;
   Window win;
-  if (!win.create(L"AIEngine - 手動プレイ  [WASD/矢印:移動  Space:ジャンプ  P:ポーズ  R:リセット  F5:セーブ  F9:ロード  Esc:終了]",
-                  1280, 720, err))
+  if (!win.create(L"AIEngine - 手動プレイ  [WASD/矢印:移動  Space:ジャンプ  P:ポーズ  R:リセット  F5:セーブ  F9:ロード  F11:フルスクリーン  Esc:終了]",
+                  winW, winH, err))
     throw std::runtime_error("window: " + err);
+  if (settings.fullscreen) win.setFullscreen(true);
   Renderer rend;
   GpuDeviceOptions gpuOpts;
   gpuOpts.debugLayer = opt.gpuDebug;
   gpuOpts.warp = opt.warp;
-  rend.init(win.hwnd(), win.width(), win.height(), resolveAsset("shaders/basic.hlsl"), gpuOpts, true);
+  const SceneGpuOptions sgOpts = sceneGpuOptionsFor(qp);
+  rend.init(win.hwnd(), win.width(), win.height(), resolveAsset("shaders/basic.hlsl"), gpuOpts, true, sgOpts);
   rend.setVsyncEnabled(settings.vsync);
   rend.setCullingEnabled(!opt.noCull);
   std::cout << "[gpu] " << rend.adapterName() << (opt.warp ? " (WARP)" : "")
             << "  debugLayer=" << (rend.debugLayerActive() ? "on" : "off") << "  vsync=" << (settings.vsync ? "on" : "off")
             << "  fpsLimit=" << settings.fpsLimit << "\n";
+  std::cout << "[quality] preset=" << settings.quality << " " << qualitySummary(qp, drawRc.anisotropy) << " msaa=" << rend.msaaSamples()
+            << "  output=" << rend.width() << "x" << rend.height() << "  internal=" << rend.internalWidth() << "x"
+            << rend.internalHeight() << "\n";
   rend.pollGpuErrors();
   Game game;
   game.load(def);
@@ -518,6 +598,7 @@ static int runPlay(const Options& opt, const SceneDef& def) {
   bool prevLoad = false;
   bool prevStartHeld = false;
   bool prevF3 = false;
+  bool prevF11 = false;
   bool overlayOn = opt.overlay;
   bool paused = false;
   bool title = def.titleScreen;
@@ -558,9 +639,16 @@ static int runPlay(const Options& opt, const SceneDef& def) {
       const bool f3 = win.keyDown(VK_F3);
       if (f3 && !prevF3) overlayOn = !overlayOn;
       prevF3 = f3;
+      const bool f11 = win.keyDown(VK_F11);
+      if (f11 && !prevF11) {
+        win.setFullscreen(!win.fullscreen());
+        std::cout << "[window] fullscreen " << (win.fullscreen() ? "on" : "off") << " (" << win.width() << "x"
+                  << win.height() << ")\n";
+      }
+      prevF11 = f11;
     }
 
-    // HUD buttons (type "button"): hit-test in target pixels (window client == render size 1280x720).
+    // HUD buttons (type "button"): hit-test in target pixels (window client == output resolution; HUD scale = height/720).
     if (win.mouseClicked()) {
       win.clearMouseClick();
       HudFrameInput clickHud;
@@ -750,9 +838,17 @@ static int runPlay(const Options& opt, const SceneDef& def) {
         grab = true;
       }
     }
-    rend.render(drawCam, def.render, items, nullptr, &hud, grab ? &grabBuf : nullptr, 320, 180);
+    const bool minimized = win.minimized();
+    if (!minimized && (win.width() != rend.width() || win.height() != rend.height())) {
+      rend.resize(win.width(), win.height());
+      std::cout << "[resize] window " << win.width() << "x" << win.height() << " -> 3D " << rend.internalWidth() << "x"
+                << rend.internalHeight() << " (" << rend.internalResolution() << "%)  resolutionResources="
+                << rend.liveResolutionResources() << " creates=" << rend.resolutionCreates()
+                << " releases=" << rend.resolutionReleases() << "\n";
+    }
+    if (!minimized) rend.render(drawCam, drawRc, items, nullptr, &hud, grab ? &grabBuf : nullptr, 320, 180);
     rend.pollGpuErrors();
-    if (grab) gifRec.addFrameBgra(grabBuf.data(), 320, 180);
+    if (grab && !minimized) gifRec.addFrameBgra(grabBuf.data(), 320, 180);
     int effectiveFps = settings.fpsLimit;
     if (IsIconic(win.hwnd())) effectiveFps = (effectiveFps <= 0) ? 60 : std::min(effectiveFps, 60);
     waitForFpsLimit(fpsTimer, nextFrame, effectiveFps);
@@ -783,10 +879,66 @@ static int runPlay(const Options& opt, const SceneDef& def) {
 
 // ------------------------------------------------------------------ watch
 
+// Sprint 27 developer verification: scripted window resize / minimize / borderless-fullscreen sequence.
+struct WindowStressStep {
+  enum class Op { Resize, Minimize, Restore, FullscreenOn, FullscreenOff, Wait };
+  Op op = Op::Wait;
+  int w = 0;
+  int h = 0;
+};
+
+static std::vector<WindowStressStep> buildWindowStressSteps(int resizes) {
+  static const int kClients[][2] = {{320, 180}, {640, 360}, {800, 600},  {1024, 576}, {1280, 720},
+                                    {1366, 768}, {1600, 900}, {1920, 1080}, {960, 540},  {720, 405}};
+  std::vector<WindowStressStep> steps;
+  auto add = [&](WindowStressStep::Op op, int w = 0, int h = 0) { steps.push_back(WindowStressStep{op, w, h}); };
+  auto addWaits = [&](int n) {
+    for (int i = 0; i < n; ++i) add(WindowStressStep::Op::Wait);
+  };
+  const int sizeCount = static_cast<int>(sizeof(kClients) / sizeof(kClients[0]));
+  for (int i = 0; i < resizes; ++i) {
+    if (resizes >= 5 && i == resizes / 5) {
+      add(WindowStressStep::Op::Minimize);
+      addWaits(3);
+      add(WindowStressStep::Op::Restore);
+      addWaits(1);
+    }
+    if (resizes >= 5 && i == (resizes * 2) / 5) {
+      add(WindowStressStep::Op::FullscreenOn);
+      addWaits(3);
+      add(WindowStressStep::Op::FullscreenOff);
+      addWaits(2);
+    }
+    if (resizes >= 5 && i == (resizes * 3) / 5) {
+      add(WindowStressStep::Op::Minimize);
+      addWaits(3);
+      add(WindowStressStep::Op::Restore);
+      addWaits(1);
+    }
+    if (resizes >= 5 && i == (resizes * 4) / 5) {
+      add(WindowStressStep::Op::FullscreenOn);
+      addWaits(3);
+      add(WindowStressStep::Op::FullscreenOff);
+      addWaits(2);
+    }
+    const int* sz = kClients[i % sizeCount];
+    add(WindowStressStep::Op::Resize, sz[0], sz[1]);
+  }
+  return steps;
+}
+
 static int runWatch(const Options& opt, const SceneDef& def, const std::string& scenePath) {
   Game game;
   game.load(def);
-  const Settings settings = loadSettings("settings.json");
+  Settings settings = loadSettings("settings.json");
+  // Sprint 27: watch fixes quality/internal resolution to high/100% like bench (ignoring settings.json)
+  // so AI screenshots are reproducible regardless of Studio edits; --quality/--internal-res override.
+  // play keeps reading settings.json.
+  const std::string watchQuality = opt.quality.empty() ? "high" : opt.quality;
+  const int watchInternalRes =
+      opt.internalRes > 0 ? opt.internalRes : (opt.quality.empty() ? 100 : defaultInternalResolutionFor(watchQuality));
+  const QualityProfile qp = qualityProfileFor(watchQuality, watchInternalRes);
+  const RenderCfg drawRc = applyQualityProfile(def.render, qp);
   const std::string lang = opt.lang.empty() ? settings.language : opt.lang;
   if (!opt.loadSave.empty()) {
     std::string loadErr;
@@ -833,15 +985,22 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
 
   std::string err;
   Window win;
-  if (!win.create(L"AIEngine - AI 自動テストプレイ  [Esc:終了]", 1280, 720, err))
+  const int winW = opt.width > 0 ? opt.width : 1280;
+  const int winH = opt.height > 0 ? opt.height : 720;
+  if (!win.create(L"AIEngine - AI 自動テストプレイ  [Esc:終了]", winW, winH, err))
     throw std::runtime_error("window: " + err);
+  if (opt.fullscreen) win.setFullscreen(true);
   Renderer rend;
   GpuDeviceOptions gpuOpts;
   gpuOpts.debugLayer = opt.gpuDebug;
   gpuOpts.warp = opt.warp;
-  rend.init(win.hwnd(), win.width(), win.height(), resolveAsset("shaders/basic.hlsl"), gpuOpts);
+  const SceneGpuOptions sgOpts = sceneGpuOptionsFor(qp);
+  rend.init(win.hwnd(), win.width(), win.height(), resolveAsset("shaders/basic.hlsl"), gpuOpts, false, sgOpts);
   std::cout << "[gpu] " << rend.adapterName() << (opt.warp ? " (WARP)" : "")
             << "  debugLayer=" << (rend.debugLayerActive() ? "on" : "off") << "\n";
+  std::cout << "[quality] preset=" << watchQuality << " " << qualitySummary(qp, drawRc.anisotropy) << " msaa=" << rend.msaaSamples()
+            << "  output=" << rend.width() << "x" << rend.height() << "  internal=" << rend.internalWidth() << "x"
+            << rend.internalHeight() << "\n";
   rend.setCullingEnabled(!opt.noCull);
   rend.pollGpuErrors();
   rend.preloadScene(game.scene);
@@ -859,14 +1018,55 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
   double fpsSmooth = 60.0;
   bool overlayOn = opt.overlay;
   bool prevF3 = false;
+  bool prevF11 = false;
   bool steamFirstOrb = false;
   bool steamCleared = false;
   std::vector<std::string> debugLines;
   std::vector<uint8_t> grabBuf;
+  const std::vector<WindowStressStep> stressSteps = buildWindowStressSteps(opt.windowStress);
+  std::size_t stressIdx = 0;
+  int stressResizes = 0;
+  int stressMinimizeCycles = 0;
+  int stressFullscreenToggles = 0;
   const int gifEvery = std::max(1, 60 / std::max(1, opt.gifFps));
   while (true) {
     if (!win.pump()) { aborted = true; break; }
     if (win.keyDown(VK_ESCAPE)) { aborted = true; break; }
+    // Sprint 27 developer test driver: one scripted window operation per frame.
+    if (opt.windowStress > 0 && stressIdx < stressSteps.size()) {
+      const WindowStressStep& stp = stressSteps[stressIdx++];
+      switch (stp.op) {
+        case WindowStressStep::Op::Resize:
+          if (!win.fullscreen() && win.setClientSize(stp.w, stp.h)) {
+            ++stressResizes;
+            std::cout << "[stress] resize " << stressResizes << ": " << stp.w << "x" << stp.h << "\n";
+          }
+          break;
+        case WindowStressStep::Op::Minimize:
+          ++stressMinimizeCycles;
+          std::cout << "[stress] minimize " << stressMinimizeCycles << "\n";
+          ShowWindow(win.hwnd(), SW_MINIMIZE);
+          win.syncClientSize();
+          break;
+        case WindowStressStep::Op::Restore:
+          std::cout << "[stress] restore (minimized=" << (win.minimized() ? "true" : "false") << ")\n";
+          ShowWindow(win.hwnd(), SW_RESTORE);
+          win.syncClientSize();
+          break;
+        case WindowStressStep::Op::FullscreenOn:
+          ++stressFullscreenToggles;
+          win.setFullscreen(true);
+          std::cout << "[stress] fullscreen on (" << win.width() << "x" << win.height() << ")\n";
+          break;
+        case WindowStressStep::Op::FullscreenOff:
+          ++stressFullscreenToggles;
+          win.setFullscreen(false);
+          std::cout << "[stress] fullscreen off (" << win.width() << "x" << win.height() << ")\n";
+          break;
+        case WindowStressStep::Op::Wait:
+          break;
+      }
+    }
     {
       const auto frameNow = std::chrono::steady_clock::now();
       const double frameDt = std::chrono::duration<double>(frameNow - lastFrameT).count();
@@ -875,6 +1075,13 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
       const bool f3 = win.keyDown(VK_F3);
       if (f3 && !prevF3) overlayOn = !overlayOn;
       prevF3 = f3;
+      const bool f11 = win.keyDown(VK_F11);
+      if (f11 && !prevF11) {
+        win.setFullscreen(!win.fullscreen());
+        std::cout << "[window] fullscreen " << (win.fullscreen() ? "on" : "off") << " (" << win.width() << "x"
+                  << win.height() << ")\n";
+      }
+      prevF11 = f11;
     }
 
     InputState in;
@@ -934,12 +1141,25 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
       hud.debugLines = &debugLines;
     }
     const bool grab = gifRec.active() && ((game.frame % gifEvery) == 0 || finishing);
-    rend.render(game.camera, game.scene.render, items, takeShot ? shotW.c_str() : nullptr, &hud,
-                grab ? &grabBuf : nullptr, 320, 180);
+    const bool minimized = win.minimized();
+    if (!minimized && (win.width() != rend.width() || win.height() != rend.height())) {
+      rend.resize(win.width(), win.height());
+      std::cout << "[resize] window " << win.width() << "x" << win.height() << " -> 3D " << rend.internalWidth() << "x"
+                << rend.internalHeight() << " (" << rend.internalResolution() << "%)  resolutionResources="
+                << rend.liveResolutionResources() << " creates=" << rend.resolutionCreates()
+                << " releases=" << rend.resolutionReleases() << "\n";
+    }
+    if (!minimized) rend.render(game.camera, drawRc, items, takeShot ? shotW.c_str() : nullptr, &hud,
+                                grab ? &grabBuf : nullptr, 320, 180);
     rend.pollGpuErrors();
-    if (grab) gifRec.addFrameBgra(grabBuf.data(), 320, 180);
+    if (grab && !minimized) gifRec.addFrameBgra(grabBuf.data(), 320, 180);
     if (finishing) break;
     paceFrame(nextFrame);
+  }
+  if (opt.windowStress > 0) {
+    std::cout << "[stress] complete resizes=" << stressResizes << "/" << opt.windowStress
+              << " minimizeCycles=" << stressMinimizeCycles << " fullscreenToggles=" << stressFullscreenToggles
+              << " steps=" << stressIdx << "/" << stressSteps.size() << "\n";
   }
   if (gifRec.active()) {
     if (gifRec.finish())
@@ -1112,6 +1332,13 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   const int warmup = opt.warmup;
   const int renderW = opt.width > 0 ? opt.width : 1280;
   const int renderH = opt.height > 0 ? opt.height : 720;
+  // Bench ignores settings.json quality so benchmarks are explicit/reproducible: default high + 100% internal.
+  const std::string quality = opt.quality.empty() ? "high" : opt.quality;
+  const int internalRes =
+      opt.internalRes > 0 ? opt.internalRes : (opt.quality.empty() ? 100 : defaultInternalResolutionFor(quality));
+  const QualityProfile qp = qualityProfileFor(quality, internalRes);
+  const RenderCfg benchRc = applyQualityProfile(def.render, qp);
+  const SceneGpuOptions sgOpts = sceneGpuOptionsFor(qp);
 
   std::string err;
   Window win;
@@ -1123,15 +1350,19 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   GpuDeviceOptions gpuOpts;
   gpuOpts.debugLayer = opt.gpuDebug;
   gpuOpts.warp = opt.warp;
-  rend.init(win.hwnd(), renderW, renderH, resolveAsset("shaders/basic.hlsl"), gpuOpts, true);
+  rend.init(win.hwnd(), renderW, renderH, resolveAsset("shaders/basic.hlsl"), gpuOpts, true, sgOpts);
   rend.setVsyncEnabled(false);
   rend.setCullingEnabled(!opt.noCull);
   const std::string gpuName = rend.adapterName();
   const bool debugActive = rend.debugLayerActive();
   const bool tearingSupported = rend.tearingSupported();
   const bool tearingUsed = rend.tearingEnabled();
+  const int internalW = rend.internalWidth();
+  const int internalH = rend.internalHeight();
   std::cout << "[gpu] " << gpuName << (opt.warp ? " (WARP)" : "") << "  debugLayer=" << (debugActive ? "on" : "off")
             << "\n";
+  std::cout << "[quality] preset=" << quality << " " << qualitySummary(qp, benchRc.anisotropy) << " msaa=" << rend.msaaSamples()
+            << "  output=" << renderW << "x" << renderH << "  internal=" << internalW << "x" << internalH << "\n";
   rend.pollGpuErrors();
 
   Game game;
@@ -1205,7 +1436,7 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
     hud.cfg = &game.scene.hud;
     hud.ctx = game.hudContext();
     hud.loc = &loc;
-    rend.render(game.camera, game.scene.render, items, nullptr, &hud, nullptr, 320, 180);
+    rend.render(game.camera, benchRc, items, nullptr, &hud, nullptr, 320, 180);
     rend.pollGpuErrors();
     if (rend.hasCompletedStats()) statsByIndex[rend.lastCompletedFrameIndex()] = rend.lastCompletedStats();
 
@@ -1255,6 +1486,10 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   const UINT texReloads = rend.textureReloadCount();
   const UINT modelReloads = rend.modelReloadCount();
   const UINT shaderReloads = rend.shaderReloadCount();
+  const UINT resolutionResources = rend.liveResolutionResources();
+  const unsigned long long resolutionCreates = rend.resolutionCreates();
+  const unsigned long long resolutionReleases = rend.resolutionReleases();
+  const unsigned long long resizeCount = rend.resizeCount();
   rend.pollGpuErrors();
   rend.shutdown();
   win.destroy();
@@ -1283,6 +1518,13 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   rep.set("msaaSamples", Json::makeNumber(static_cast<double>(rend.msaaSamples())));
   rep.set("renderWidth", Json::makeNumber(renderW));
   rep.set("renderHeight", Json::makeNumber(renderH));
+  rep.set("quality", Json::makeString(quality));
+  rep.set("internalResolution", Json::makeNumber(qp.internalResolution));
+  rep.set("internalWidth", Json::makeNumber(internalW));
+  rep.set("internalHeight", Json::makeNumber(internalH));
+  rep.set("shadowMapSize", Json::makeNumber(qp.shadowMapSize));
+  rep.set("anisotropy", Json::makeNumber(benchRc.anisotropy));
+  rep.set("bloomLevels", Json::makeNumber(qp.bloomLevels));
   rep.set("windowWidth", Json::makeNumber(windowW));
   rep.set("windowHeight", Json::makeNumber(windowH));
   rep.set("vsync", Json::makeBool(false));
@@ -1336,6 +1578,10 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
     res.set("textureReloads", Json::makeNumber(static_cast<double>(texReloads)));
     res.set("modelReloads", Json::makeNumber(static_cast<double>(modelReloads)));
     res.set("shaderReloads", Json::makeNumber(static_cast<double>(shaderReloads)));
+    res.set("resolutionResources", Json::makeNumber(static_cast<double>(resolutionResources)));
+    res.set("resolutionCreates", Json::makeNumber(static_cast<double>(resolutionCreates)));
+    res.set("resolutionReleases", Json::makeNumber(static_cast<double>(resolutionReleases)));
+    res.set("resizeCount", Json::makeNumber(static_cast<double>(resizeCount)));
     rep.set("gpuResources", res);
   }
 

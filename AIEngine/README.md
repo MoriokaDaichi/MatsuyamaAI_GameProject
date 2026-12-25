@@ -28,12 +28,13 @@
 | **フローイベント（Sprint 6）** | シーン JSON の `"flow": { "events": [...] }` で、**タイマー**（`time:<秒>` / `frame:<n>`）・**収集数**（`collected:<n>`）・**トリガー**（`trigger:<id>:enter|exit`）・**クリア**（`cleared`）を条件に、**`activate` / `deactivate` / `spawn`**（非アクティブエンティティの出現、`at:[x,y,z]` で位置指定可）を実行。エンティティは `"active": false` で初期非表示にできる。決定論的で `sim` / `watch` でも動作、`sim` レポートで検証可能 |
 | **PBR マテリアル＋複数ライト（Sprint 7/8）** | エンティティに `"metallic"`・`"roughness"`（0..1、既定 0 / 0.5）と、任意の **`"normalTexture"`**（接空間法線マップ PNG）・**`"ormTexture"`**（R=AO / G=roughness / B=metallic の PNG）を追加。新規 `"texture"` と同様に PNG 実体を `validate` が検査。シェーダは Cook-Torrance GGX＋Schlick Fresnel＋Smith 幾何項で太陽光とローカルライトを評価し、半球アンビエント＋簡易環境反射（IBL）を加算。法線マップはUV微分から接空間を生成して適用、ORM はメタリック/ラフネスを上書きし AO を間接光に乗算。`render.lights` に最大 8 灯の `point` / `spot` ライト（`pos`・`color`・`intensity`・`range`、spot は `dir`・`innerConeDeg`・`outerConeDeg`）。glTF の `metallicFactor` / `roughnessFactor` も読み込み |
 | **ポストプロセス（Sprint 26 HDR）** | 3D シーンを HDR ターゲット `sceneColor_`（`R16G16B16A16_FLOAT`、4x MSAA 対応・非対応は 1x）にリニア放射輝度で描画し、**HDR のまま段階的ブルーム**（ソフトニー付き輝度しきい値 → 半分〜1/64 解像度の 13 タップ縮小 → 3×3 テント加重の加算拡大）→ **露出・ACES 風トーンマップ・ガンマ・彩度・コントラスト**（`ldrTarget_`。8bit への変換はここだけ）→ **FXAA**（`offscreen_`）→ HUD の順で適用します。`render.fxaa`（既定 true）・`render.bloom`（0..3、既定 0.25、0 で無効）・`render.bloomThreshold`（0..1.5、既定 0.85、露出前のリニア HDR 輝度のしきい値）・`render.exposure`/`saturation`/`contrast` で調整可能。エンティティに任意の `emissiveIntensity`（0..20、既定 1）を追加し、1 より大きい発光を HDR ブルームへ還元します。`validate` が範囲を検査します |
+| **解像度・画質設定（Sprint 27）** | ウィンドウは 720p〜4K でリサイズ可能（`--width/--height`、既定 1280×720）、**F11 / `--fullscreen` で枠なしフルスクリーン切替**、`settings.json` の**画質プリセット**（`low` / `medium` / `high`(既定) / `ultra`）と**3D 内部解像度**（50〜100%、HUD は常に画面解像度）。リサイズ時は GPU 完了を待って解像度依存リソースだけを再作成し、影マップ・テクスチャ・モデル・シェーダは保持。最小化（0×0）中は描画をスキップし復帰後に再開。マウス HUD 当たり判定は解像度・内部解像度変更後も一致します。プリセット表とリソース一覧は「解像度と画質設定（Sprint 27）」を参照 |
 | **半透明メッシュ（Sprint 17）** | エンティティに `"opacity": 0..1`（既定 1）を追加。1 未満の手続きメッシュは不透明描画の後に **奥から手前へソート**して `transparentPso_`（α ブレンド `SRC_ALPHA / INV_SRC_ALPHA`、深度テストあり・深度書き込みなし、MSAA 対応）で描画。影は落としません。`validate` が範囲を検査し、glTF/GLB モデルでは opacity 無視を警告。Studio インスペクターに不透明度スライダーを追加 |
 | **決定論的パーティクル（Sprint 11）** | エンティティに `"emitter": { "rate": 10, "life": 2.2, "speed": 0.55, "size": 0.11, "rise": 0.35, "radius": 0.25 }` を付けると、アクティブな間だけ `color` / `emissive` を継承した加算合成ビルボードの光の粒（Sprint 16 で平面ビルボード＋ソフトグロー化）を周囲に放出します。`Game::updateParticles` が固定ステップ内で決定論的 xorshift（シードは `scene.seed`）により更新し、`buildDrawList` が既存の PBR パス用 `DrawItem` として追加（最大 512 粒）。`validate` が範囲を検査します。粒はセーブ対象外・`stateHash` 非影響、リセットで消去 |
 | **ローカライズ / ゲームフロー** | `locales/ja.json`・`locales/en.json` のキー→文字列テーブル（HUD の `textKey`）。手動プレイはタイトル（`flow.titleScreen`: Space/Enter でスタート）→ プレイ → クリア → R リトライ、P でポーズ。手動プレイ・`watch` は 60Hz 実時間ペーシング |
 | **コンポーネント** | `transform`, `color/emissive/emissiveIntensity`, `grid`, `solid`（静的箱コライダー）, `body`（動く球）, `collectible`, `trigger`（球トリガー）, `motion`（回転・上下） |
 | **ゲームルール（デモ）** | 9 個の結晶を集めるとクリア。`R` でリセット |
-| **手動プレイ** | `AIEngine.exe` 起動 → タイトル画面 → Space/Enter または **画面の「スタート」ボタンをマウスクリック**でスタート（「終了」ボタンあり）。WASD/矢印: 移動、Space: ジャンプ、Q/E: カメラ回転、P: ポーズ、R: リセット、F5: セーブ、F9: ロード、Esc: 終了。ポーズ画面の「再開」「リセット」、クリア画面の「もう一度」もクリック可能。ゲームパッド（XInput）: 左スティック移動 / 右スティックカメラ / A ジャンプ / Start リセット。キー割当・音量は `settings.json`（Studio「設定」タブで編集） |
+| **手動プレイ** | `AIEngine.exe` 起動 → タイトル画面 → Space/Enter または **画面の「スタート」ボタンをマウスクリック**でスタート（「終了」ボタンあり）。WASD/矢印: 移動、Space: ジャンプ、Q/E: カメラ回転、P: ポーズ、R: リセット、F5: セーブ、F9: ロード、F3: デバッグ、F11: フルスクリーン切替、Esc: 終了。ポーズ画面の「再開」「リセット」、クリア画面の「もう一度」もクリック可能。ゲームパッド（XInput）: 左スティック移動 / 右スティックカメラ / A ジャンプ / Start リセット。キー割当・音量・画質は `settings.json`（Studio「設定」タブで編集） |
 | **可視オートプレイ** | `AIEngine.exe watch` — AI ボットが実際にプレイする様子をウィンドウで表示 |
 | **ヘッドレス自動テスト** | `AIEngine.exe sim` — ウィンドウも GPU も使わず高速に自動プレイし、合否とレポートを出力（トリガー/接触イベントも JSON に記録） |
 | **入力スクリプト** | `--record-input <file>` で適用した全入力フレームを JSON 保存、`--input <file>` でボットの代わりに再生（同一 `stateHash` をビット一致で再現） |
@@ -50,7 +51,7 @@
 - インタラクティブ UI キット（ボタン/メニュー操作・UI イベント）と OGG 音源（音は WAV のみ）
 - 汎用の状態機械・タイマー・スポーン・シーン遷移（現状は結晶収集クリア＋トリガー/接触イベント・タイトル/ポーズ/クリアまで）、カプセル/メッシュ/複合コライダー
 - スキンメッシュアニメーション・モーフターゲット、SSAO・TAA・HDR 環境マップなどのポストプロセス、ライトごとの影、半透明テクスチャ・ソフトパーティクル（メッシュの α ブレンド透過は Sprint 17 で対応、glTF/GLB の透過は未対応）
-- ランタイムの可変解像度・フルスクリーン、インスタンシング/LOD（Studio のウィンドウはリサイズ対応）
+- LOD、カスケードシャドウ、SSAO/TAA、HDR 環境マップ（可変解像度・フルスクリーン・画質プリセット・内部解像度は Sprint 27 で対応）
 - Studio：ギズモ操作、マテリアル/アセットサムネイルの一覧表示、PR 承認待ちキューの直接連携（レビュータブは git status / diff / log の表示まで）
 - Steamworks 実 SDK の組み込み（現状は動的ロードの差し込み口のみ）、実ゲームとしてのコンテンツ制作
 
@@ -96,13 +97,13 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 
 | コマンド | 説明 |
 |---|---|
-| `AIEngine.exe [play] [--scene <file>] [--lang <ja\|en>] [--load-save <file>]` | 手動プレイ。タイトル画面 → Space/Enter でスタート。WASD/矢印: 移動、Space: ジャンプ、Q/E: カメラ回転、P: ポーズ、R: リセット、F5: セーブ、F9: ロード、F3: デバッグ表示、Esc: 終了。`--overlay` / `--gif <file> [--gif-fps <n>]` / `--gpu-debug` / `--warp` / `--no-cull` 対応。ゲームパッド対応（左スティック / 右スティック / A / Start） |
-| `AIEngine.exe watch [options]` | 可視オートプレイ（60Hz 実時間）。`--bot`, `--frames`, `--shots <dir>`, `--shot-every <n>`, `--report`, `--log`, `--log-every`, `--input`, `--record-input`, `--lang`, `--load-save`, `--save-state`, `--overlay`, `--gif <file>`, `--gif-fps <n>`, `--gpu-debug`, `--warp`, `--no-cull` |
+| `AIEngine.exe [play] [--scene <file>] [--lang <ja\|en>] [--load-save <file>]` | 手動プレイ。タイトル画面 → Space/Enter でスタート。WASD/矢印: 移動、Space: ジャンプ、Q/E: カメラ回転、P: ポーズ、R: リセット、F5: セーブ、F9: ロード、F3: デバッグ表示、F11: フルスクリーン切替、Esc: 終了。`--width/--height` / `--fullscreen` / `--quality` / `--internal-res` / `--overlay` / `--gif <file> [--gif-fps <n>]` / `--gpu-debug` / `--warp` / `--no-cull` 対応。ゲームパッド対応（左スティック / 右スティック / A / Start） |
+| `AIEngine.exe watch [options]` | 可視オートプレイ（60Hz 実時間）。`--bot`, `--frames`, `--shots <dir>`, `--shot-every <n>`, `--report`, `--log`, `--log-every`, `--input`, `--record-input`, `--lang`, `--load-save`, `--save-state`, `--width/--height`, `--fullscreen`, `--quality`, `--internal-res`, `--overlay`, `--gif <file>`, `--gif-fps <n>`, `--gpu-debug`, `--warp`, `--no-cull`。検証用 `--window-stress <n>`。`--shots` の PNG は出力解像度（既定 1280×720） |
 | `AIEngine.exe sim [options]` | ヘッドレス自動テスト（最速・決定論的）。`--shots` 以外は watch と同じ。合格で終了コード 0、不合格で 1 |
 | `AIEngine.exe validate [--scene <file>] [--strict] [--report <file>]` | シーン検証。エラー 0 で終了コード 0（`--strict` は警告も不合格）。`--scene` はカレント相対のソースを優先 |
 | `AIEngine.exe image-diff <a.png> <b.png> [--threshold <mean>] [--report <file>] [--diff <out.png>]` | 2 画像のピクセル差分（平均絶対差・RMSE・変更率・変更 bbox）。閾値は meanAbsDiff（既定 2.5 / 0..255） |
 | `AIEngine.exe mcp` | Model Context Protocol サーバー（stdin/stdout、改行区切り JSON-RPC 2.0）。ツール: `validate_scene`, `run_playtest`, `capture_screenshot`, `image_diff`, `read_scene` |
-| `AIEngine.exe bench [options]` | 固定フレームの性能計測（垂直同期OFF・対応時は `ALLOW_TEARING`、フレームペーシングなし）。`--scene`, `--bot`, `--frames`（既定 600）, `--warmup`（既定 120）, `--width`/`--height`（描画解像度、既定 1280×720。ウィンドウは 1280×720 のまま）, `--report`, `--gpu-debug`, `--warp`, `--no-cull`。終了コードは正常計測 0、GPUエラー・例外 1（クリア成否は影響しない） |
+| `AIEngine.exe bench [options]` | 固定フレームの性能計測（垂直同期OFF・対応時は `ALLOW_TEARING`、フレームペーシングなし）。`--scene`, `--bot`, `--frames`（既定 600）, `--warmup`（既定 120）, `--width`/`--height`（描画解像度、既定 1280×720。ウィンドウは 1280×720 のまま）, `--quality`（既定 high。settings.json には依存しない）, `--internal-res`（50..100、未指定はプリセット既定）, `--report`, `--gpu-debug`, `--warp`, `--no-cull`。終了コードは正常計測 0、GPUエラー・例外 1（クリア成否は影響しない） |
 | `AIEngine.exe --help` | 使い方 |
 
 - `--bot <greedy|idle|wander>`（既定: `greedy`）
@@ -117,12 +118,17 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - `--gpu-debug` … D3D12 デバッグレイヤーを有効化（`play` / `watch` / Studio）。`ID3D12InfoQueue` の ERROR/CORRUPTION を毎フレーム読み出して標準エラーへ出し、1 件でもあれば終了コード 1（`[gpu-error] GPUエラーが N 件検出されたため終了します…`）。起動時・終了時のエラーも読む。Windows の「グラフィックス ツール」が必要で、無い場合は案内を出して停止する
 - `--warp` … WARP（ソフトウェア GPU）を使う（`play` / `watch` / Studio）
 - `--no-cull` … 視錐台カリング（カメラ側と影のライト側の両方）を無効にして画像を比較する（`play` / `watch` / `bench`）。インスタンシングは有効のまま
+- `--width <w> --height <h>` … `play` / `watch` はウィンドウのクライアントサイズ（既定 1280×720、両方同時指定、16..7680 / 16..4320。1920×1080・2560×1440・3840×2160 を指定可能）。`bench` は従来どおり描画解像度（ウィンドウは 1280×720 のまま）
+- `--quality <low|medium|high|ultra>` … 画質プリセットを上書き（`play` / `watch` / `bench`。`play` の既定は `settings.json` の `quality`、無ければ `high`。`watch` / `bench` は `settings.json` の `quality`・`internalResolution` を読まず既定 `high` / 100%（`watch` のスクリーンショットを Studio の設定変更から独立させるため）、`--quality` / `--internal-res` で上書き可。`--quality` を指定して `--internal-res` を指定しない場合はプリセットの既定内部解像度になる）
+- `--internal-res <50..100>` … 3D の内部解像度を％で上書き（`play` / `watch` / `bench`）。HUD・トーンマップ後 LDR・FXAA・最終出力は常に画面解像度
+- `--fullscreen` … 枠なしフルスクリーンで起動（`play` / `watch`）。実行中は F11 で切替。`settings.json` の `fullscreen` は `play` 起動時に反映（`watch` は既定 1280×720 のまま）
+- `--window-stress <n>` … `watch` の検証用オプション。1 フレームごとに 320×180〜1920×1080 のクライアントサイズ変更を n 回行い、途中で 2 回の最小化→復帰と 2 往復のフルスクリーン切替を挟む（各リサイズで `[resize]` ログを出力）。`--gpu-debug` と併用してリサイズ耐久を確認する
 - GPU は `IDXGIFactory6::EnumAdapterByGpuPreference` で高性能 GPU を優先して選び、起動時に `[gpu] <GPU名>  debugLayer=on|off` を表示する（使えない環境では従来の列挙へフォールバック）
-- `play` は Sprint 22 で計算と描画を分離: 1/60 秒固定ステップを実時間アキュムレータで最大4回/描画進め、描画は直前と現在を補間（`buildDrawList(out, alpha)` / `interpolatedCamera(alpha)`）。`settings.json` の `vsync`（既定 true）と `fpsLimit`（既定 0=無制限）で垂直同期・FPS上限を設定でき、Studio の設定タブからも変更可能。`watch` は従来どおり1計算=1描画
+- `play` は Sprint 22 で計算と描画を分離: 1/60 秒固定ステップを実時間アキュムレータで最大4回/描画進め、描画は直前と現在を補間（`buildDrawList(out, alpha)` / `interpolatedCamera(alpha)`）。`settings.json` の `vsync`（既定 true）と `fpsLimit`（既定 0=無制限）で垂直同期・FPS上限を設定でき、Studio の設定タブからも変更可能。`watch` は従来どおり1計算=1描画。Sprint 27 の画質プリセット・内部解像度・フルスクリーンは「解像度と画質設定（Sprint 27）」を参照
 - `bench` は `frameMs`（全体）、`cpuWorkMs`（計算と命令記録）、`gpuWaitMs`（フェンス待ち）、`presentMs`、`gpuMs`（影・不透明・半透明・粒子・リゾルブ・ブルーム・トーンマップ・FXAA・HUD のパス別と合計）を計測し、平均・p50・p95・p99・最大、描画命令数、三角形数、GPU名、解像度、Release/Debug、デバッグ有無、WARP有無を JSON レポートに出力する（GPU時間は `D3D12_QUERY_TYPE_TIMESTAMP`、完了済みフレームのみ読み出し）
 - 負荷用シーンは `tools\make_bench_scenes.ps1` で生成する（`scenes\bench_1k.json` = 1,000エンティティ、`scenes\bench_5k.json` = 5,000エンティティ、固定シード、約半分がカメラ外）。`bench_1k` / `bench_5k` は `--bot idle` で測る
 - F3 デバッグ表示（Studio はデバッグ表示）に `cpu` / `gpu` 時間、`draws`（描画命令数）、`tris`（三角形数）を追加
-- bench レポートに `cpuWorkBreakdown`（`simMs` / `buildDrawListMs` / `fileCheckMs` / `otherRecordMs`）と `gpuResources`（`srvSlotsInUse` / `textureResources` / `modelResources` / `textureReloads` / `modelReloads` / `shaderReloads`）を追加（Sprint 23）。Sprint 24 で `culled`（`view` / `shadow` のカリング数 `{mean,max}`）と `culling`（bool）を追加。Sprint 25 で `sceneLoadMs`（`preloadScene` 全体）・`mipGenMs`（ミップ生成の CPU 時間）・`mipTextures`（2 レベル以上のミップを生成したテクスチャ数。1x1 フォールバックは含まない）を追加し、play / watch / bench の起動ログにも `[assets] preload ... ms (mip generation ... ms, ... textures)` を出力する。Sprint 26 で `msaaSamples`（HDR シーンターゲットの MSAA サンプル数。既定デバイスで 4、非対応は 1）を追加し、`gpuMs` のパス別内訳を `resolve` / `bloom` / `tonemap` / `fxaa` に分割した（旧 `post` は廃止）
+- bench レポートに `cpuWorkBreakdown`（`simMs` / `buildDrawListMs` / `fileCheckMs` / `otherRecordMs`）と `gpuResources`（`srvSlotsInUse` / `textureResources` / `modelResources` / `textureReloads` / `modelReloads` / `shaderReloads`）を追加（Sprint 23）。Sprint 24 で `culled`（`view` / `shadow` のカリング数 `{mean,max}`）と `culling`（bool）を追加。Sprint 25 で `sceneLoadMs`（`preloadScene` 全体）・`mipGenMs`（ミップ生成の CPU 時間）・`mipTextures`（2 レベル以上のミップを生成したテクスチャ数。1x1 フォールバックは含まない）を追加し、play / watch / bench の起動ログにも `[assets] preload ... ms (mip generation ... ms, ... textures)` を出力する。Sprint 26 で `msaaSamples`（HDR シーンターゲットの MSAA サンプル数。既定デバイスで 4、非対応は 1）を追加し、`gpuMs` のパス別内訳を `resolve` / `bloom` / `tonemap` / `fxaa` に分割した（旧 `post` は廃止）。Sprint 27 で `quality` / `internalResolution` / `internalWidth` / `internalHeight` / `shadowMapSize` / `anisotropy` / `bloomLevels` と、`gpuResources` の `resolutionResources` / `resolutionCreates` / `resolutionReleases` / `resizeCount` を追加し、`[quality]` ログを出力する
 - Sprint 23: テクスチャ・モデルのファイル確認を 0.5 秒キャッシュ、DrawItem を整数ハンドル化、SRV ヒープ 2048 化＋フェンス完了後の SRV 枠・リソース再利用、VB/IB の DEFAULT ヒープ化、シーン読み込み時の一括先読み（`preloadScene`）。ランタイムにもシェーダーホットリロードを追加（0.5 秒ごとに mtime 確認、両フェンス完了後に再初期化）。`SceneGpu::init` は全構築成功時のみ差し替えるトランザクション方式で、壊れたシェーダーでは旧パイプラインのまま継続しエラーを1回だけ表示（次回保存時に再試行）。Studio の `preloadScene` 失敗も1回だけ表示しシーン変更まで再試行しない
 - Sprint 24: 境界球による視錐台カリング（カメラ用と影用は別判定。glTF は読み込み時に境界球を計算し、非一様スケールは最大倍率で保守的に拡大）。同じメッシュ・同じ素材の不透明物（手続きメッシュと glTF パート）と加算パーティクルを 4 スロットのインスタンス用 StructuredBuffer にまとめて `DrawInstanced` / `DrawIndexedInstanced` で描画。半透明は奥から手前の順を維持。`--no-cull` で ON/OFF の画像比較が可能
 - Sprint 25: 全テクスチャのフルミップ生成（ベースカラーは 2.2 ガンマでリニア化してボックス縮小・法線は縮小後に正規化・ORM はチャンネル平均）、異方性フィルタ（`render.anisotropy`、既定 8、1..16 の整数、1 はトリリニア）、シェーダの法線を逆転置行列で変換（通常・インスタンス・glTF・半透明・影の法線押し出しに共通適用、倍率 0 はフォールバックして NaN なし）。詳細と計測は「テクスチャと法線（Sprint 25）」を参照
@@ -141,7 +147,7 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - **HUD JSON**: シーンに `"hud": { "widgets": [ ... ] }` を追加。ウィジェットは `type`（`text` / `rect` / `bar` / `button`）、`anchor`（`topLeft` `topCenter` `topRight` `center` `bottomLeft` `bottomCenter` `bottomRight`）、`pos` `[x,y]`（アンカー基準・1280×720 基準のピクセル。`size` は `rect`/`bar`/`button`）、`text`（テンプレート。`{collected}` `{remaining}` `{total}` `{time}` `{frame}` を展開）、`textKey`（`locales/<lang>.json` のキー。無ければ `text` を使用）、`fontSize`、`align`（`left`/`center`/`right`）、`color` / `background`（`[r,g,b,a]` 0..1）、`value` / `max`（`bar` のトークン名）、`visible`（`always` / `playing` / `cleared` / `notCleared` / `paused` / `title`）、`shadow`。**`button`** は `color`（通常の塗り）・`hoverColor`（ホバー時の塗り）・`textColor`（ラベル色）・`action`（`start` / `pause` / `resume` / `restart` / `quit` / `save` / `load`）を持ち、手動プレイ時にマウスでクリックできます（`hudHitTest()` が 1280×720 基準座標でホバー/押下/クリック対象を判定、`HudFrameInput::hoveredWidget` / `pressedWidget` で描画に反映）。描画は `HudGpu`（D3D12 2D パス）＋ `FontAtlas`（GDI で日本語グリフを 1024² アトラスへオンデマンド生成）で、`SceneGpu::record(..., const HudFrameInput* hud)` から 3D の後に重ねて描画します。Studio はチェックボックス「HUDを表示」でプレビューを切替できます。
 - **サウンド**: シーンに `"audio": { "master": 0.85, "bgm": {"clip":"assets/sounds/bgm.wav","volume":0.3,"fade":1.0}, "sfx": { "collect": {"clip":"...","volume":0.75}, ... } }` を追加。クリップは 16bit PCM の WAV（`assets/sounds/` にサンプル同梱：`collect` / `jump` / `clear` / `trigger` / `bgm`）。`Game::step` は `SoundEvent{name,pos,volume}` を `Game::soundEvents` に追加し、`sim` / `watch` のレポート JSON の `soundEvents` に記録します（決定論・`stateHash` に影響なし）。ランタイム / Studio の再生時は XAudio2 で距離減衰付き再生、`AudioEngine::startBgm()/stopBgm()` でフェード/クロスフェードします。デバイスが無い環境では無音で続行します。
 - **ローカライズ**: `locales/ja.json` / `locales/en.json` はフラットな `{ "key": "text" }` JSON。`Localization::tr(key, fallback)` で解決。言語は `settings.json` の `language` か起動時 `--lang` で切替（Studio は「設定」タブ）。
-- **設定（`settings.json`・git 対象外）**: `masterVolume` / `bgmVolume` / `sfxVolume`（0..1）、`language`、`keys`（`forward` `back` `left` `right` `jump` `camLeft` `camRight` `reset` `pause` `save` `load` に対する `"W"` `"Space"` `"F5"` などの VK 名）。ランタイム起動時と Studio 起動時に読み込み、Studio「設定」タブで編集すると保存されます。
+- **設定（`settings.json`・git 対象外）**: `masterVolume` / `bgmVolume` / `sfxVolume`（0..1）、`language`、`vsync`、`fpsLimit`、`quality`（`low` / `medium` / `high`(既定) / `ultra`）、`internalResolution`（50..100、キー省略時はプリセット既定）、`fullscreen`（既定 false、`play` 起動時に反映）、`keys`（`forward` `back` `left` `right` `jump` `camLeft` `camRight` `reset` `pause` `save` `load` に対する `"W"` `"Space"` `"F5"` などの VK 名）。ランタイム起動時と Studio 起動時に読み込み、Studio「設定」タブで編集すると保存されます。
 - **セーブ（`saves/slot1.json`・git 対象外）**: `{ "version":1, "scene":"<scene name>", "savedAt":"...", "state": {...} }`。`Game::saveStateJson()` がプレイヤー位置/速度/向き/接地/カメラ yaw・pitch、取得済み結晶 ID、進入中トリガー ID、動く球の位置/速度、フレーム/時刻/クリア状態を保存し、`Game::loadStateJson()` が物理世界を作り直して復元します。再開後も同じ入力列なら同じ結果になることを確認済み（frame 250 から再開して未中断実行と同じ frame 628・同最終位置）。
 - **ゲームフロー**: `"flow": { "titleScreen": true }` で手動プレイ開始時にタイトル画面（`visible:"title"` の HUD）を表示。Space/Enter/ゲームパッド A/Start で開始、P でポーズ（`visible:"paused"`）、R でリセット、クリア後は `visible:"cleared"` の HUD。`watch` / `sim` / Studio 再生はタイトル無しでそのまま開始します。
 - **実時間ペーシング**: `play` / `watch` と Studio 再生は 1/60 秒刻みの実時間 60Hz にペーシングするようにしました（Present がブロックしない環境で 9 倍速になっていたのを修正）。`sim` は従来どおり最速です。
@@ -216,6 +222,54 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - **比較画像**: `reports/compare/sprint26/`（git 対象外）に `before_*.png` / `after_*.png` を保存しました（`collector`、明るい結晶＝`emissiveIntensity` 3〜4.5、影の中、空、半透明、粒子）。Sprint 25 の法線正規化修正を取り込んだ後に、before は修正後の Sprint 25 exe、after はマージ後の exe で両方を撮り直しています。既定の collector は画面全体の平均輝度 27.73 → 29.92、彩度 0.451 → 0.452 で、白飛び・暗転・色抜けはありません。明るい結晶と粒子は HDR ブルームで明部だけが広がり、影・空・半透明は控えめな変化に収まっています（image-diff meanAbsDiff: crystal 11.40、particles 4.49、collector 2.36、transparent 1.22、sky 0.273、shadow 0.144）。
 - **ベンチ（1920×1080・Release・600 frames・warmup 120・before/after 交互 5 回、中央値）**: frameMs p50 / p95 は collector 0.544→0.547 / 1.196→1.197 ms、bench_1k 0.703→0.723 / 1.197→1.191 ms、bench_5k 1.312→1.386 / 1.488→1.554 ms。p50 の最大/最小は変更前 1.05 / 1.02 / 1.00、変更後 1.05 / 1.01 / 1.01 で安定。増えた GPU 時間（p50）は `resolve` 約 0.045〜0.059 ms、`bloom` 約 0.050〜0.052 ms、`tonemap` 約 0.020 ms、`fxaa` 約 0.033〜0.037 ms（旧 `post` 0.146〜0.163 ms と比べ合計ほぼ同等）。HDR ターゲット化で `opaque` が +0.008〜+0.080 ms。描画命令数は 12 本増（collector 54.4→66.4、bench_1k 92→104、bench_5k 209→221、いずれも mean）。30 回すべて exit 0、`gpuErrors` 0、測直前/直後の nvidia-smi は GPU 使用率 0%（1 回のみ 1%）・VRAM 1876 MiB・他に GPU を使うゲーム等なし。
 - **制限**: SSAO・TAA・HDR 環境マップ・自動露出・カスケードシャドウは未対応。ブルームは固定 6 段、MSAA 解決は標準のリニア平均、FXAA はトーンマップ後の LDR のみ。Studio のスライダー操作・保存の GUI 動作と RTX 4060 Ti 以外の実機は未確認です。
+
+### 解像度と画質設定（Sprint 27）
+
+- **ウィンドウ / フルスクリーン**: ランタイムのウィンドウはリサイズ可能（`WS_OVERLAPPEDWINDOW`、クライアントサイズは `WM_SIZE` に追従）。`--width/--height` で 720p〜4K（最大 7680×4320）のクライアントサイズを指定できます。`WM_GETMINMAXINFO` で最大トラッキングサイズを 8192² に緩めているので、1080p モニタでも 1440p/4K のウィンドウを作って画面外にはみ出したままレンダリングできます（モニタに収まるサイズの枠なしフルスクリーンは `F11` または `--fullscreen`、`F11` で元のウィンドウ位置・サイズ・スタイルへ戻ります）。最小化でクライアントサイズ 0×0 になっている間は描画をスキップし、復帰時にリサイズして描画を再開します。
+- **画質プリセット**（`settings.json` の `quality`。既定 `high` = Sprint 26 と同じ見た目。`--quality` で上書き可）:
+
+| プリセット | 内部解像度の既定 | MSAA（要求。非対応は 1x） | FXAA | ブルーム | 異方性フィルタ | 影マップ |
+|---|---|---|---|---|---|---|
+| `low` | 50% | 1x | OFF | OFF | 1x（トリリニア） | 1024² |
+| `medium` | 75% | 1x | シーン設定に従う（既定 ON） | ON・4 段（1/2〜1/16） | 4x | 2048² |
+| `high`（既定） | 100% | 4x | シーン設定に従う（既定 ON） | ON・6 段（1/2〜1/64）・シーンの強度/しきい値 | 8x | 2048² |
+| `ultra` | 100% | 4x | シーン設定に従う（既定 ON） | ON・6 段・シーンの強度/しきい値 | 16x | 4096² |
+
+  - `internalResolution`（50..100、キー省略時はプリセット既定）を指定すると 3D 内部解像度だけをプリセットから上書きできます。Studio の「設定」タブで画質プリセット・内部解像度・「フルスクリーンで起動」を編集して保存できます（Studio のビューポートプレビューは高画質相当のまま、ランタイム `play` に反映）。`watch` は `bench` と同じく `--quality` / `--internal-res` の指定が無ければ常に `high` / 100% に固定し、`settings.json` の画質設定には従いません（比較用スクリーンショットが Studio 側の画質変更で変わらないようにするため）。`play` は従来どおり `settings.json` の画質設定を読みます。
+  - 異方性フィルタは、シーンが `render.anisotropy` を既定値 8 以外に指定している場合はシーン値を優先します（プリセットの異方性はシーン値が既定の 8 のときだけ適用）。
+  - **3D 内部解像度**: HDR の 3D 描画・MSAA・深度・ブルームは `round(出力サイズ × 内部解像度%)` でレンダリングし、トーンマップで出力解像度の `ldrTarget_` へアップスケール、FXAA は出力解像度で実行、HUD は常に出力解像度（`width × height`、UI スケールは高さ/720）で描画します。`watch --shots` の PNG は既定で 1280×720 のまま、内部解像度を下げてもファイルサイズ・解像度は出力解像度です。
+  - **既定値の互換**: `quality=high`・`internalResolution=100`・影 2048²・ブルーム 6 段・異方性 8・MSAA 4x・FXAA/ブルームはシーン値という Sprint 26 と同じ条件なので、Sprint 26 の collector watch 90 フレームの `final.png` と image-diff で meanAbsDiff 0.0000（0 px）の完全一致を確認しています（merge `67e7e24` より前）。`origin/feature/integrate-sprint21-26`（#25〜#33・#32 パーティクル強化を含む）の取り込み後は、#32 のパーティクル重力・抗力・フェード `(1-age/life)^2` により collector watch 90 の差分が meanAbsDiff 0.1375 / changed 0.204%（1882 px、bbox [824,238,1029,323] のパーティクル領域）となりました（#32 による意図した変化。パーティクル以外の描画条件は同一）。`watch` は `settings.json` の画質設定を読まず既定 `high` / 100%（`bench` と同じ）で、`play` は `settings.json` の `quality` / `internalResolution` を使用します。
+- **リサイズで作り直す解像度依存リソース（一覧）**:
+
+| リソース | サイズ | 所有者 | リサイズ時 |
+|---|---|---|---|
+| `sceneColor_`（HDR 1x/RESOLVE 先） | 内部解像度 | SceneGpu | 解放→再作成（postSrv SRV 更新） |
+| `sceneColorMsaa_`（HDR 4x MSAA、msaa>1 のとき） | 内部解像度 | SceneGpu | 解放→再作成 |
+| `depth_`（D24_UNORM_S8_UINT、MSAA サンプル数一致） | 内部解像度 | SceneGpu | 解放→再作成（DSV 更新） |
+| `ldrTarget_`（トーンマップ後 8bit） | 出力解像度 | SceneGpu | 解放→再作成（RTV / postSrv SRV 更新） |
+| `bloomMips_[0..5]`（HDR ブルーム各段 1/2〜1/64） | 内部解像度基準 | SceneGpu | 6 枚すべて解放→再作成（RTV / postSrv SRV 更新） |
+| `offscreen_`（FXAA+HUD 最終出力） | 出力解像度 | SceneGpu | 解放→再作成（RTV0 / Studio ビューポート SRV 更新） |
+| `backbuffers_[0..1]`（スワップチェーン） | 出力解像度 | Renderer | 両バッファのフェンス完了を待って `ResizeBuffers`→再取得 |
+| `readback_`（スクリーンショット読み戻し） | 出力解像度（rowPitch 256B 境界） | Renderer | 解放→再作成 |
+
+  作り直さないもの: 影マップ `shadowMap_`（2048²/4096² などは初期化時にプリセットで決まり、リサイズでは保持）、テクスチャ（`textures_` / SRV ヒープ）、glTF モデル（`models_` / VB・IB）、手続きメッシュ VB、HUD のグリフアトラスと頂点リング、シェーダ・PSO・ルートシグネチャ、サンプラヒープ、Frame/Instance/Timestamp バッファ、ディスクリプタヒープ本体（RTV/DSV/postSrv の記述子だけを新しいリソースへ付け替え）。リサイズは `Renderer::resize()` が両バックバッファのフェンス完了を待ってから `ResizeBuffers` と `SceneGpu::resize()` を呼び、`SceneGpu::resize()` は上表の SceneGpu 分だけを解放・再作成します。GPU リソース数は `SceneGpu::liveResolutionResources()`（msaa4 時 11、msaa1 時 10）で常に一定、`[resize]` ログに `resolutionResources=` / `creates=` / `releases=` を出力します。
+- **マウス当たり判定**: `hudHitTest()` は現在のウィンドウクライアントサイズ（= 出力解像度）と高さ/720 スケールで判定するため、ウィンドウリサイズ・フルスクリーン・内部解像度変更後も HUD の見た目とクリック位置が一致します。
+- **検証（Sprint 27）**: `watch --bot greedy --frames 700 --window-stress 120 --gpu-debug` で 120 回のリサイズ（+フルスクリーン由来 2 回）・最小化→復帰 2 回・フルスクリーン on/off 4 回を実行し、exit 0・PASS 9/9・`stateHash=f3dd4c07d56f5920`・stderr 空（GPU エラー 0）・全 `[resize]` 行で `resolutionResources=11` 一定（creates-releases=11）を確認。1080p ウィンドウで内部 50% にした `play` を外部から 1920×1080 へリサイズし、タイトルの「スタート」ボタンとポーズ中の「再開」ボタンのクリックがそれぞれ `[play] start (click)` / `[play] resumed (click)` になることを確認しました。1920×1080・2560×1440・3840×2160 の PNG 出力と、内部 50/75/100% の `[quality] internal=` ログ（960×540 / 1440×810 / 1920×1080 at 1080p）も確認済みです。
+- **GPU 時間（1080p / 1440p / 4K × 内部解像度 50 / 75 / 100%）**: 以下の表は **保留（参考値）** です。初回計測直前の nvidia-smi 確認では他の GPU 使用プロセス（`League of Legends` / `LeagueClientUxRenderer`）が動作しており、指示どおり終了させずに 5 分おきに最大 30 分待ちましたが空きませんでした（待機中に `TFTClient-Win64-Shipping` が終了し `League of Legends` が開始）。merge 後にも再計測を試み、2026-12-25 19:01〜19:32 の 5 分おき最大 30 分の確認で `TFTClient-Win64-Shipping.exe` が GPU 使用中（GPU 使用率 32〜40%・VRAM 約 3.4GiB）のままだったため、終了させずに保留としました。そのため**性能の合否は未確認**です。下記は `bench --scene scenes\bench_1k.json --bot idle --frames 600 --warmup 120 --width W --height H --internal-res P`（Release・既定 high・debug layer なし、各 1 回、9 回すべて exit 0・gpuErrors 0）の参考値として記録します。nvidia-smi は各計測の直前・直後に取得し、GPU 使用率 15〜96%・VRAM 3313 MiB・他プロセスの GPU 使用中でした。
+
+| 出力解像度 | 内部解像度 | 内部 3D 解像度 | gpuMs total p50 / p95 (ms) | frameMs p50 / p95 (ms) | opaque p50 | resolve p50 | bloom p50 | tonemap p50 | fxaa p50 |
+|---|---|---|---|---|---|---|---|---|---|
+| 1920×1080 | 50% | 960×540 | 0.276 / 0.296 | 0.444 / 0.939 | 0.117 | 0.013 | 0.024 | 0.019 | 0.035 |
+| 1920×1080 | 75% | 1440×810 | 0.397 / 0.402 | 0.633 / 1.220 | 0.212 | 0.026 | 0.035 | 0.020 | 0.035 |
+| 1920×1080 | 100% | 1920×1080 | 0.583 / 1.189 | 0.784 / 1.431 | 0.349 | 0.054 | 0.051 | 0.019 | 0.035 |
+| 2560×1440 | 50% | 1280×720 | 0.387 / 0.391 | 0.607 / 1.165 | 0.175 | 0.020 | 0.030 | 0.033 | 0.059 |
+| 2560×1440 | 75% | 1920×1080 | 0.626 / 1.212 | 0.846 / 1.473 | 0.353 | 0.054 | 0.051 | 0.034 | 0.060 |
+| 2560×1440 | 100% | 2560×1440 | 1.006 / 1.775 | 1.293 / 2.073 | 0.612 | 0.123 | 0.086 | 0.035 | 0.060 |
+| 3840×2160 | 50% | 1920×1080 | 0.757 / 1.342 | 1.199 / 1.968 | 0.352 | 0.055 | 0.051 | 0.073 | 0.150 |
+| 3840×2160 | 75% | 2880×1620 | 1.592 / 2.314 | 2.186 / 2.683 | 0.806 | 0.163 | 0.118 | 0.096 | 0.153 |
+| 3840×2160 | 100% | 3840×2160 | 3.245 / 3.688 | 3.507 / 4.217 | 1.809 | 0.279 | 0.200 | 0.144 | 0.150 |
+
+  - 参考値の傾向: 内部解像度 50% で opaque が 100% の約 1/3〜1/2、bloom が約 1/2、resolve が約 1/4〜1/5 に減り、内部解像度の効果がパス別に出ています。shadow は全行 0.066 ms で不変（影マップは内部解像度に依存しない）。hud は計測上ほぼ 0.00 ms。draws は全行 104 で不変、`resolutionResources` は 11 でした。GPU が空いている状態での正式な再計測と性能合否は未確認です（再試行時も `TFTClient-Win64-Shipping.exe` が使用中で保留）。
 
 ### ポストプロセス：FXAA・軽量ブルーム（Sprint 9）／MSAA 4x（Sprint 10）
 
@@ -295,7 +349,7 @@ build\bin\AIEngineStudio.exe [--scene <file>] [--gpu-debug] [--warp]
 │  コンテンツ : scenes / shaders / shots / reports の一覧・プレビュー       │
 │  プレイテスト : ボット選択 → ヘッドレス実行 → 合否チェック・イベント表      │
 │  リプレイ : 入力の録画・リプレイ再生・コマ送りスクラブ・HUD/コライダー/デバッグ │
-│  設定   : 音量・言語・キー割当（settings.json）・セーブ/ロード・フロー説明   │
+│  設定   : 音量・言語・キー割当・画質/内部解像度/フルスクリーン・セーブ/ロード │
 │  レビュー : git status / diff --stat / 直近コミット（読み取り専用）         │
 │  コンソール : 操作ログ・エラー（色分け）                                 │
 │  AIメモ   : 気づいた点を書いて保存 → ai_notes.json に追記（AI が読む）     │
@@ -319,7 +373,7 @@ build\bin\AIEngineStudio.exe [--scene <file>] [--gpu-debug] [--warp]
 | コンテンツ | カテゴリ選択 → ファイル選択 | テキスト系はプレビュー表示、シーンは「このシーンを開く」で切替 |
 | プレイテスト | ボット・最大フレーム → 自動プレイを実行 | 現在のシーン内容でヘッドレス実行し、合否・チェック・収集イベント・トリガー/接触/サウンド件数を表示。`reports/studio_playtest.json` に保存 |
 | リプレイ | 録画開始/停止・読込・スライダー・前後ボタン・表示切替 | 入力の録画（`replays/studio_replay.json`）・リプレイ再生・任意フレームへの再計算スクラブ。「HUDを表示」「コライダーを表示」切替 |
-| 設定 | 音量スライダー・言語・キー割当・スロット1セーブ/ロード | `settings.json` を即時反映＆自動保存（git 対象外）。言語を変えると HUD の `textKey` が切替。`saves/slot1.json` へ保存/一時停止状態で復元 |
+| 設定 | 音量スライダー・言語・キー割当・画質プリセット・内部解像度(50..100%)・フルスクリーンで起動・スロット1セーブ/ロード | `settings.json` を即時反映＆自動保存（git 対象外）。言語を変えると HUD の `textKey` が切替。`saves/slot1.json` へ保存/一時停止状態で復元 |
 | レビュー | 更新ボタン / 自動更新（180 フレームごと） | 現在のブランチ・変更ファイル・差分統計・直近コミットを表示（読み取り専用。コミット/PR は CLI / GitHub で行う） |
 | ホットリロード | 外部変更の自動検知 | シーン JSON（20 フレームごと）、テクスチャ/モデル（mtime）、シェーダ `shaders/basic.hlsl`（20 フレームごとに `SceneGpu` を再初期化） |
 | コンソール | 色付きログ | 起動・保存・ライブリロード・テスト結果・エラー |

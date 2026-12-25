@@ -42,6 +42,14 @@ struct FrameStats {
   unsigned int culledShadow = 0;  // Sprint 24: instances rejected by the light frustum
 };
 
+// Sprint 27: quality/resolution options fixed for a SceneGpu instance (changed only by re-init, not by resize).
+struct SceneGpuOptions {
+  int internalResolution = 100;  // 50..100: 3D scene/HDR/bloom resolution relative to output; LDR/offscreen stay output-sized
+  UINT requestedMsaa = 4;        // 4 or 1; the device may fall back to 1x when HDR+depth 4x MSAA is unsupported
+  UINT shadowMapSize = 2048;     // shadow map is resolution-independent (not recreated on resize)
+  int bloomLevels = 6;           // active bloom mip levels (0..6; 0 = no bloom chain)
+};
+
 // Draws the scene's DrawItem list into an internal offscreen color target (Direct3D 12).
 // Shared by the native runtime (AIEngine.exe) and the Studio editor (AIEngineStudio.exe).
 //
@@ -58,8 +66,22 @@ public:
   // a view of the color target. Pass nullptr when sampling is not needed.
   // queue is used for synchronous texture / model uploads.
   void init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, int height, const std::string& shaderPath,
-            const D3D12_CPU_DESCRIPTOR_HANDLE* srvCpu);
+            const D3D12_CPU_DESCRIPTOR_HANDLE* srvCpu, const SceneGpuOptions& options = SceneGpuOptions{});
   void shutdown();
+  // Sprint 27: recreates only resolution-dependent GPU resources (HDR scene/MSAA, depth, LDR target, bloom mips,
+  // offscreen, viewport SRV). Call only after the GPU has finished all frames using the old targets.
+  // Shadow map, textures, models, meshes, HUD glyph atlas and pipelines/shaders are kept.
+  void resize(int outputWidth, int outputHeight);
+  int renderWidth() const { return renderWidth_; }
+  int renderHeight() const { return renderHeight_; }
+  int internalResolution() const { return internalResolutionPercent_; }
+  UINT shadowMapSize() const { return shadowSize_; }
+  int bloomLevels() const { return bloomLevels_; }
+  UINT liveResolutionResources() const;
+  unsigned long long resolutionCreates() const { return resolutionCreates_; }
+  unsigned long long resolutionReleases() const { return resolutionReleases_; }
+  unsigned long long resizeCount() const { return resizeCount_; }
+  double lastResizeMs() const { return lastResizeMs_; }
 
   // Records the scene pass into cmd. When hud is non-null its widgets are drawn on top with the dedicated 2D HUD
   // pass (Japanese text via the GDI glyph atlas). On return the color target is in PIXEL_SHADER_RESOURCE state.
@@ -163,8 +185,14 @@ private:
   // Builds all shaders/pipelines/resources into a fresh instance; init() only swaps them in after
   // everything succeeded, so a failed reload leaves the current pipeline untouched.
   void initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int width, int height, const std::string& shaderPath,
-                 const D3D12_CPU_DESCRIPTOR_HANDLE* srvCpu);
+                 const D3D12_CPU_DESCRIPTOR_HANDLE* srvCpu, const SceneGpuOptions& options);
   void swapWith(SceneGpu& other) noexcept;
+  // Sprint 27: resolution-dependent target management (shared by initFresh and resize).
+  void pickMsaaSamples();
+  void createResolutionTargets();
+  void releaseResolutionTargets();
+  void updateViewportSrv();
+  void updateRenderSize();
 
   void createMesh(int slot, const std::vector<float>& verts);
   void createMeshes();
@@ -205,8 +233,20 @@ private:
   void runUploadCommands();
   void addAssetMessage(const std::string& msg);
 
-  int width_ = 0;
-  int height_ = 0;
+  int width_ = 0;         // output (screen/offscreen) width; also HDR targets when internalResolution == 100
+  int height_ = 0;        // output height
+  int renderWidth_ = 0;   // Sprint 27: 3D internal resolution (sceneColor_/MSAA/depth/bloom), <= width_
+  int renderHeight_ = 0;
+  int internalResolutionPercent_ = 100;
+  UINT requestedMsaa_ = 4;
+  UINT shadowSize_ = 2048;
+  int bloomLevels_ = 6;
+  bool hasViewportSrv_ = false;
+  D3D12_CPU_DESCRIPTOR_HANDLE viewportSrvCpu_{};
+  unsigned long long resolutionCreates_ = 0;
+  unsigned long long resolutionReleases_ = 0;
+  unsigned long long resizeCount_ = 0;
+  double lastResizeMs_ = 0.0;
   Microsoft::WRL::ComPtr<ID3D12Device> device_;
   Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue_;
   Microsoft::WRL::ComPtr<ID3D12Resource> offscreen_;

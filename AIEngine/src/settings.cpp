@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 
 namespace {
 
@@ -18,6 +19,7 @@ const KeyActionDef kActions[] = {
 
 const char* const kKeyChoices[] = {"W", "A", "S", "D", "E", "Q", "R", "T", "F", "G", "Space", "Up", "Down",
                                    "Left", "Right", "Tab", "Enter", "F5", "F9", "P", "F1", "F2"};
+const char* const kQualityNames[] = {"low", "medium", "high", "ultra"};
 
 std::string findExistingSettings(const std::string& path) {
   namespace fs = std::filesystem;
@@ -46,6 +48,41 @@ std::string readKey(const Json& keys, const char* id, const std::string& def) {
 const KeyActionDef* keyActionDefs(int& count) {
   count = static_cast<int>(sizeof(kActions) / sizeof(kActions[0]));
   return kActions;
+}
+
+bool isValidQuality(const std::string& quality) {
+  for (const char* name : kQualityNames) {
+    if (quality == name) return true;
+  }
+  return false;
+}
+
+int defaultInternalResolutionFor(const std::string& quality) {
+  if (quality == "low") return 50;
+  if (quality == "medium") return 75;
+  return 100;
+}
+
+const char* const* qualityNames(int& count) {
+  count = static_cast<int>(std::size(kQualityNames));
+  return kQualityNames;
+}
+
+QualityProfile qualityProfileFor(const std::string& quality, int internalResolutionOverride) {
+  QualityProfile q;
+  if (quality == "low") {
+    q = {50, 1, false, false, 0, 1, 1024};
+  } else if (quality == "medium") {
+    q = {75, 1, true, true, 4, 4, 2048};
+  } else if (quality == "ultra") {
+    q = {100, 4, true, true, 6, 16, 4096};
+  } else {
+    q = {100, 4, true, true, 6, 8, 2048};  // "high" (default): identical to the Sprint 26 defaults
+  }
+  if (internalResolutionOverride > 0) {
+    q.internalResolution = internalResolutionOverride < 50 ? 50 : (internalResolutionOverride > 100 ? 100 : internalResolutionOverride);
+  }
+  return q;
 }
 
 std::string* findKeySlot(Settings& s, const std::string& id) {
@@ -133,6 +170,17 @@ Settings loadSettings(const std::string& path) {
       if (s.fpsLimit < 0) s.fpsLimit = 0;
       if (s.fpsLimit > 1000) s.fpsLimit = 1000;
     }
+    if (j.has("quality") && j.at("quality").isString()) {
+      const std::string q = j.at("quality").string("high");
+      if (isValidQuality(q)) s.quality = q;
+    }
+    s.internalResolution = defaultInternalResolutionFor(s.quality);
+    if (j.has("internalResolution") && j.at("internalResolution").isNumber()) {
+      s.internalResolution = static_cast<int>(j.at("internalResolution").number(100.0));
+      if (s.internalResolution < 50) s.internalResolution = 50;
+      if (s.internalResolution > 100) s.internalResolution = 100;
+    }
+    if (j.has("fullscreen") && j.at("fullscreen").isBool()) s.fullscreen = j.at("fullscreen").boolean(false);
     if (j.has("keys") && j.at("keys").isObject()) {
       const Json& k = j.at("keys");
       s.keyForward = readKey(k, "forward", s.keyForward);
@@ -162,6 +210,9 @@ bool saveSettings(const Settings& s, const std::string& path) {
     j.set("language", Json::makeString(s.language));
     j.set("vsync", Json::makeBool(s.vsync));
     j.set("fpsLimit", Json::makeNumber(s.fpsLimit));
+    j.set("quality", Json::makeString(s.quality));
+    j.set("internalResolution", Json::makeNumber(s.internalResolution));
+    j.set("fullscreen", Json::makeBool(s.fullscreen));
     Json k = Json::makeObject();
     k.set("forward", Json::makeString(s.keyForward));
     k.set("back", Json::makeString(s.keyBack));

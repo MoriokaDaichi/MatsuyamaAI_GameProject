@@ -3,6 +3,10 @@
 #include <filesystem>
 #include <cstdio>
 
+namespace {
+constexpr LONG kMaxWindowTrackSize = 8192;  // Sprint 27: allow oversized windows (up to 8K) on smaller monitors
+}  // namespace
+
 std::wstring exeDirWide() {
   wchar_t buf[MAX_PATH];
   DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
@@ -15,6 +19,9 @@ bool Window::create(const std::wstring& title, int width, int height, std::strin
   width_ = width;
   height_ = height;
   quit_ = false;
+  fullscreen_ = false;
+  windowedRect_ = {};
+  windowedStyle_ = 0;
   for (bool& k : keys_) k = false;
   mouseX_ = width / 2;
   mouseY_ = height / 2;
@@ -34,7 +41,7 @@ bool Window::create(const std::wstring& title, int width, int height, std::strin
   wc.lpszClassName = cls;
   RegisterClassW(&wc);  // fine if already registered
 
-  const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+  const DWORD style = WS_OVERLAPPEDWINDOW;  // Sprint 27: resizable window (thick frame + maximize box)
   RECT rc{0, 0, width, height};
   AdjustWindowRectEx(&rc, style, FALSE, 0);
   const int w = rc.right - rc.left;
@@ -51,6 +58,7 @@ bool Window::create(const std::wstring& title, int width, int height, std::strin
   }
   ShowWindow(hwnd_, SW_SHOW);
   UpdateWindow(hwnd_);
+  syncClientSize();
   return true;
 }
 
@@ -59,6 +67,61 @@ void Window::destroy() {
     DestroyWindow(hwnd_);
     hwnd_ = nullptr;
   }
+  fullscreen_ = false;
+}
+
+void Window::syncClientSize() {
+  if (!hwnd_) {
+    width_ = 0;
+    height_ = 0;
+    return;
+  }
+  RECT rc{};
+  if (GetClientRect(hwnd_, &rc)) {
+    width_ = rc.right - rc.left;
+    height_ = rc.bottom - rc.top;
+  } else {
+    width_ = 0;
+    height_ = 0;
+  }
+}
+
+bool Window::setFullscreen(bool on) {
+  if (!hwnd_) return false;
+  if (fullscreen_ == on) return true;
+  if (on) {
+    GetWindowRect(hwnd_, &windowedRect_);
+    windowedStyle_ = GetWindowLongPtrW(hwnd_, GWL_STYLE);
+    const HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) return false;
+    SetWindowLongPtrW(hwnd_, GWL_STYLE, static_cast<LONG_PTR>(WS_POPUP | WS_VISIBLE));
+    SetWindowPos(hwnd_, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+                 mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    fullscreen_ = true;
+  } else {
+    if (windowedStyle_ != 0) SetWindowLongPtrW(hwnd_, GWL_STYLE, windowedStyle_);
+    SetWindowPos(hwnd_, nullptr, windowedRect_.left, windowedRect_.top, windowedRect_.right - windowedRect_.left,
+                 windowedRect_.bottom - windowedRect_.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_SHOWWINDOW);
+    fullscreen_ = false;
+  }
+  syncClientSize();
+  return true;
+}
+
+bool Window::setClientSize(int width, int height) {
+  if (!hwnd_ || width <= 0 || height <= 0) return false;
+  if (fullscreen_) return false;
+  const LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_STYLE);
+  RECT rc{0, 0, width, height};
+  AdjustWindowRectEx(&rc, static_cast<DWORD>(style), FALSE, 0);
+  RECT wr{};
+  GetWindowRect(hwnd_, &wr);
+  SetWindowPos(hwnd_, nullptr, wr.left, wr.top, rc.right - rc.left, rc.bottom - rc.top,
+               SWP_NOZORDER | SWP_NOACTIVATE);
+  syncClientSize();
+  return true;
 }
 
 bool Window::pump() {
@@ -81,6 +144,14 @@ bool Window::keyDown(int vk) const {
 }
 
 LRESULT CALLBACK Window::wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_GETMINMAXINFO) {
+    // Sprint 27: allow windows larger than the desktop (up to 8K) so 1440p/4K rendering and stress resizes work
+    // on smaller monitors; maximize still uses the default work-area size. Handled before WM_NCCREATE too.
+    MINMAXINFO* mmi = reinterpret_cast<MINMAXINFO*>(lp);
+    mmi->ptMaxTrackSize.x = kMaxWindowTrackSize;
+    mmi->ptMaxTrackSize.y = kMaxWindowTrackSize;
+    return 0;
+  }
   Window* self = nullptr;
   if (msg == WM_NCCREATE) {
     CREATESTRUCTW* cs = (CREATESTRUCTW*)lp;
@@ -93,6 +164,10 @@ LRESULT CALLBACK Window::wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
 
   switch (msg) {
+    case WM_SIZE:
+      self->width_ = static_cast<int>(LOWORD(lp));
+      self->height_ = static_cast<int>(HIWORD(lp));
+      break;
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
       if (wp < 256) self->keys_[wp] = true;

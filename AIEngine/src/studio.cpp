@@ -2384,6 +2384,28 @@ static void drawSettingsTab(StudioState& st) {
     st.settings.fpsLimit = fpsLimit;
     settingsChanged = true;
   }
+  int qCount = 0;
+  const char* const* qNames = qualityNames(qCount);
+  int qIdx = 0;
+  for (int i = 0; i < qCount; ++i) {
+    if (st.settings.quality == qNames[i]) qIdx = i;
+  }
+  static const char* kQualityLabels[4] = {"低 (low)", "中 (medium)", "高 (high・既定)", "最高 (ultra)"};
+  ImGui::SetNextItemWidth(UI(230));
+  if (ImGui::Combo("画質プリセット", &qIdx, kQualityLabels, qCount)) {
+    st.settings.quality = qNames[qIdx];
+    st.settings.internalResolution = defaultInternalResolutionFor(st.settings.quality);
+    settingsChanged = true;
+    logf(LogLevel::Info, "画質プリセット: %s (内部解像度 %d%%)", st.settings.quality.c_str(), st.settings.internalResolution);
+  }
+  ImGui::SetNextItemWidth(UI(230));
+  int internalRes = st.settings.internalResolution;
+  if (ImGui::SliderInt("内部解像度 (%)", &internalRes, 50, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) {
+    st.settings.internalResolution = internalRes;
+    settingsChanged = true;
+  }
+  if (ImGui::Checkbox("フルスクリーンで起動 (play)", &st.settings.fullscreen)) settingsChanged = true;
+  ImGui::TextDisabled("プリセットごとの変更点は README の表を参照（play に反映。watch は既定 high / 100%）");
   ImGui::Separator();
   ImGui::TextColored(kColMuted, "キー設定（手動プレイ / Studio 手動操作に反映）");
   int nAct = 0;

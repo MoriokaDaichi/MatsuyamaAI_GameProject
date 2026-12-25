@@ -10,6 +10,10 @@ struct Settings {
   std::string language = "ja";
   bool vsync = true;    // play: Present sync interval 1 when true; ALLOW_TEARING when false (if supported)
   int fpsLimit = 0;     // play: FPS cap (0 = unlimited; minimized window is capped at 60)
+  // Sprint 27: graphics quality preset and 3D internal resolution scale (HUD always draws at output resolution).
+  std::string quality = "high";  // low | medium | high | ultra (default high = Sprint 26 look)
+  int internalResolution = 100;  // 50..100 percent; default = preset's value when the key is omitted
+  bool fullscreen = false;       // borderless fullscreen on startup (play; watch uses --fullscreen)
 
   std::string keyForward = "W";
   std::string keyBack = "S";
@@ -40,6 +44,24 @@ const char* const* keyNameChoices(int& count);
 // Virtual-key helpers (Win32 VK codes). keyNameToVk returns 0 for unknown names.
 int keyNameToVk(const std::string& name);
 std::string vkToKeyName(int vk);
+
+// Sprint 27: quality presets. Each preset controls the 3D internal resolution default, MSAA request (device may
+// fall back to 1x), FXAA (false = forced off, true = honor render.fxaa), bloom enable + active bloom mip count,
+// anisotropy override, and shadow map size (not recreated on window resize).
+struct QualityProfile {
+  int internalResolution = 100;
+  int msaa = 4;
+  bool fxaa = true;
+  bool bloom = true;
+  int bloomLevels = 6;
+  int anisotropy = 8;
+  int shadowMapSize = 2048;
+};
+
+bool isValidQuality(const std::string& quality);
+int defaultInternalResolutionFor(const std::string& quality);  // 50 / 75 / 100 / 100
+const char* const* qualityNames(int& count);                   // {"low","medium","high","ultra"}
+QualityProfile qualityProfileFor(const std::string& quality, int internalResolutionOverride = 0);
 
 // Loads settings from path (falls back to <exeDir>/<filename> and finally defaults when missing/invalid).
 Settings loadSettings(const std::string& path);
