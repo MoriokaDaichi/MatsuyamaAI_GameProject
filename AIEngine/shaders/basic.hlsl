@@ -77,6 +77,30 @@ float3 toGamma(float3 linearColor)
     return pow(saturate(linearColor), float3(1.0 / kGamma, 1.0 / kGamma, 1.0 / kGamma));
 }
 
+// Sprint 25: transform a normal by the inverse-transpose of the model's 3x3 linear part.
+// Model matrices are row-vector (p' = p * A); normals need n' = n * A^{-T}, computed as A^{-1} * n
+// using cofactors. Degenerate transforms (zero scale, determinant ~0 or NaN/Inf) fall back to the
+// original normal direction so vertices never produce NaN.
+float3 transformNormal(float3 nrm, float4x4 model)
+{
+    float3 r0 = float3(model._m00, model._m01, model._m02);
+    float3 r1 = float3(model._m10, model._m11, model._m12);
+    float3 r2 = float3(model._m20, model._m21, model._m22);
+    float3 c0 = cross(r1, r2);
+    float3 c1 = cross(r2, r0);
+    float3 c2 = cross(r0, r1);
+    float det = dot(r0, c0);
+    float3 transformed = c0 * nrm.x + c1 * nrm.y + c2 * nrm.z;
+    float tLen = length(transformed);
+    float nLen = length(nrm);
+    bool finiteOk = (abs(det) < 1e30) && (tLen < 1e30) && (tLen == tLen) && (det == det);
+    if (!finiteOk || !(abs(det) > 1e-12) || !(tLen > 1e-12))
+    {
+        return nLen > 1e-8 ? nrm / nLen : float3(0.0, 1.0, 0.0);
+    }
+    return transformed / (det * tLen);
+}
+
 // Filmic (ACES-like) tone mapping so bright emissive objects and highlights roll off naturally.
 float3 toneMap(float3 x)
 {
@@ -208,7 +232,7 @@ PSInput VSMain(VSInput input, uint instId : SV_InstanceID)
     PSInput o;
     float4 world = mul(float4(input.pos, 1.0), model);
     o.worldPos = world.xyz;
-    o.nrm = mul(float4(input.nrm, 0.0), model).xyz;
+    o.nrm = transformNormal(input.nrm, model);
     o.sv = mul(float4(world.xyz, 1.0), gViewProj);
     o.uv = input.uv;
     o.color = color;
@@ -254,6 +278,8 @@ float4 PSMain(PSInput input) : SV_TARGET
         float invmax = handedness * rsqrt(max(max(dot(T, T), dot(B, B)), 1e-8));
         float3 nt = gNormalMap.Sample(gSampler, input.uv).xyz * 2.0 - 1.0;
         if (input.color.a > 0.5) nt.y = -nt.y;  // glTF normal maps: OpenGL (+Y up) -> engine TBN (+V down)
+        float ntLen = length(nt);
+        nt = ntLen > 1e-5 ? nt / ntLen : float3(0.0, 0.0, 1.0);
         n = normalize(T * (nt.x * invmax) + B * (nt.y * invmax) + n * max(nt.z, 0.05));
     }
 
@@ -338,9 +364,9 @@ float4 ShadowVSMain(ShadowVSInput input, uint instId : SV_InstanceID) : SV_POSIT
 {
     float4x4 model = gModel;
     if (gInstanceMode != 0) model = gInstances[gInstanceStart + instId].model;
-    // Offset slightly along the normal to reduce shadow acne.
-    float3 pushed = input.pos + input.nrm * (gShadowParams.z * 0.6);
-    float4 world = mul(float4(pushed, 1.0), model);
+    float4 world = mul(float4(input.pos, 1.0), model);
+    // Offset slightly along the world-space normal (inverse-transpose) to reduce shadow acne.
+    world.xyz += transformNormal(input.nrm, model) * (gShadowParams.z * 0.6);
     return mul(float4(world.xyz, 1.0), gLightViewProj);
 }
 

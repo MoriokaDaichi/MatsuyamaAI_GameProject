@@ -470,6 +470,8 @@ static int runPlay(const Options& opt, const SceneDef& def) {
   Game game;
   game.load(def);
   rend.preloadScene(game.scene);
+  std::cout << "[assets] preload " << rend.lastPreloadMs() << " ms (mip generation " << rend.lastPreloadMipMs()
+            << " ms, " << rend.mipTextureCount() << " textures)\n";
   Localization loc;
   loc.load(lang, "");
   AudioEngine audio;
@@ -843,6 +845,8 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
   rend.setCullingEnabled(!opt.noCull);
   rend.pollGpuErrors();
   rend.preloadScene(game.scene);
+  std::cout << "[assets] preload " << rend.lastPreloadMs() << " ms (mip generation " << rend.lastPreloadMipMs()
+            << " ms, " << rend.mipTextureCount() << " textures)\n";
   std::cout << "[watch] scene=\"" << game.scene.name << "\" bot=" << bot.name() << " maxFrames=" << maxFrames;
   if (shotsEnabled) std::cout << " shots=" << opt.shots;
   std::cout << "\n";
@@ -1133,6 +1137,11 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   Game game;
   game.load(def);
   rend.preloadScene(game.scene);
+  const double preloadMs = rend.lastPreloadMs();
+  const double preloadMipMs = rend.lastPreloadMipMs();
+  const UINT mipTextureCount = rend.mipTextureCount();
+  std::cout << "[assets] preload " << preloadMs << " ms (mip generation " << preloadMipMs << " ms, "
+            << mipTextureCount << " textures)\n";
   Bot bot;
   bot.init(opt.bot, game.scene.seed);
   const Settings settings = loadSettings("settings.json");
@@ -1274,6 +1283,9 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   rep.set("tearingUsed", Json::makeBool(tearingUsed));
   rep.set("warmupFrames", Json::makeNumber(warmup));
   rep.set("frames", Json::makeNumber(measuredCount));
+  rep.set("sceneLoadMs", Json::makeNumber(preloadMs));
+  rep.set("mipGenMs", Json::makeNumber(preloadMipMs));
+  rep.set("mipTextures", Json::makeNumber(static_cast<double>(mipTextureCount)));
   rep.set("frameMs", timingSummaryJson(frameSummary));
   rep.set("cpuWorkMs", timingSummaryJson(cpuSummary));
   {

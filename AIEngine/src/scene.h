@@ -69,6 +69,7 @@ struct RenderCfg {
   bool fxaa = true;
   float bloom = 0.55f;           // 0 disables bloom
   float bloomThreshold = 0.65f;  // luminance threshold on the tone-mapped LDR image
+  int anisotropy = 8;            // Sprint 25: max anisotropy 1..16 (1 = trilinear, default 8)
   std::vector<LightDef> lights;  // up to kMaxSceneLights point/spot lights
 };
 

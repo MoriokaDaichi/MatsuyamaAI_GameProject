@@ -15,6 +15,10 @@
 class HudGpu;
 class FontAtlas;
 
+// Sprint 25: texture usage determines how mip levels are filtered (base color in linear space,
+// normal maps re-normalized after each downsample, ORM channels averaged as-is).
+enum class TextureKind : uint32_t { BaseColor = 0, Normal = 1, Orm = 2 };
+
 // GPU timing for one rendered frame (Sprint 21b). Times are milliseconds from D3D12 timestamp queries.
 struct GpuPassTimes {
   float shadowMs = 0.0f;
@@ -87,6 +91,11 @@ public:
   UINT liveModelResources() const;
   UINT textureReloadCount() const { return textureReloadCount_; }
   UINT modelReloadCount() const { return modelReloadCount_; }
+  // Sprint 25: last preloadScene() duration and the portion spent generating CPU mip chains.
+  double lastPreloadMs() const { return lastPreloadMs_; }
+  double lastPreloadMipMs() const { return lastPreloadMipMs_; }
+  double totalMipGenMs() const { return totalMipGenMs_; }
+  UINT mipTextureCount() const { return mipTextureCount_; }
 
 private:
   struct MeshGPU {
@@ -168,22 +177,23 @@ private:
 
   // Asset helpers (textures / models). Return SRV heap index (1 = default white) on success.
   // outCreated (optional) is set to true only when a new texture entry was appended.
-  UINT uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, int h, bool* outCreated = nullptr);
+  UINT uploadTextureFromBgra(const std::vector<uint8_t>& pixels, int w, int h, bool* outCreated = nullptr,
+                             TextureKind kind = TextureKind::BaseColor);
   UINT createWhiteTexture();
   // RelPath empty/not found/undecodable -> fallbackSrv. outOk (optional) reports whether a real texture was bound.
   UINT ensureTexture(const std::string& relPath, UINT fallbackSrv = 1, bool* outOk = nullptr,
-                     double* outNextCheck = nullptr);
+                     double* outNextCheck = nullptr, TextureKind kind = TextureKind::BaseColor);
   int ensureModel(const std::string& relPath, double* outNextCheck = nullptr);
   // Sprint 23 (E): integer-handle fast paths (avoid per-draw string comparisons on cache hits).
-  UINT ensureTextureId(int id, UINT fallbackSrv = 1, bool* outOk = nullptr);
+  UINT ensureTextureId(int id, UINT fallbackSrv = 1, bool* outOk = nullptr, TextureKind kind = TextureKind::BaseColor);
   int ensureModelId(int id);
   // Sprint 24 fix: cache-only lookups used after record()'s once-per-frame asset refresh so no
   // texture/model reload can retire entries while gathering or drawing that frame.
-  UINT cachedTextureId(int id, UINT fallbackSrv = 1, bool* outOk = nullptr) const;
+  UINT cachedTextureId(int id, UINT fallbackSrv = 1, bool* outOk = nullptr, TextureKind kind = TextureKind::BaseColor) const;
   int cachedModelId(int id) const;
   struct TexIdCache { UINT srv = 1; bool ok = false; bool valid = false; double nextCheck = 0.0; };
   struct ModelIdCache { int index = -1; bool valid = false; double nextCheck = 0.0; };
-  std::unordered_map<uint64_t, TexIdCache> texIdCache_;  // key = (id << 32) | fallbackSrv
+  std::unordered_map<uint64_t, TexIdCache> texIdCache_;  // key = id | fallback | kind (see texCacheKey)
   std::unordered_map<int, ModelIdCache> modelIdCache_;
   void retireModelTextures(const std::string& modelPath);
   void runUploadCommands();
@@ -202,9 +212,13 @@ private:
   Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> dsvHeap_;
   Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> srvHeap_;
   Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> postSrvHeap_;  // single SRV for sceneColor_ (post pass)
+  Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> samplerHeap_;  // Sprint 25: anisotropy 1..16 samplers for s0
   UINT srvInc_ = 0;
+  UINT samplerInc_ = 0;
   UINT dsvInc_ = 0;
   UINT rtvInc_ = 0;
+  D3D12_CPU_DESCRIPTOR_HANDLE samplerCpu(UINT index) const;
+  D3D12_GPU_DESCRIPTOR_HANDLE samplerGpu(UINT index) const;
   UINT msaaSamples_ = 1;  // 4 when B8G8R8A8_UNORM + D24_UNORM_S8_UINT support 4x MSAA, else 1
   Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSig_;
   Microsoft::WRL::ComPtr<ID3D12RootSignature> postRootSig_;
@@ -248,6 +262,10 @@ private:
   double frameFileCheckMs_ = 0.0;  // Sprint 23: time spent in asset file existence/mtime checks during record()
   UINT textureReloadCount_ = 0;
   UINT modelReloadCount_ = 0;
+  double lastPreloadMs_ = 0.0;
+  double lastPreloadMipMs_ = 0.0;
+  double totalMipGenMs_ = 0.0;
+  UINT mipTextureCount_ = 0;
 
   // Synchronous upload command objects (textures / models).
   Microsoft::WRL::ComPtr<ID3D12CommandAllocator> uploadAlloc_;

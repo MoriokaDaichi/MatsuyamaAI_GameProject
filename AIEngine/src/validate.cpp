@@ -285,6 +285,8 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
     addError(out, "render.bloom must be in 0..3 (got " + std::to_string(scene.render.bloom) + ")");
   if (scene.render.bloomThreshold < 0.0f || scene.render.bloomThreshold > 1.5f)
     addError(out, "render.bloomThreshold must be in 0..1.5 (got " + std::to_string(scene.render.bloomThreshold) + ")");
+  if (scene.render.anisotropy < 1 || scene.render.anisotropy > 16)
+    addError(out, "render.anisotropy must be an integer in 1..16 (got " + std::to_string(scene.render.anisotropy) + ")");
   if (static_cast<int>(scene.render.lights.size()) > kMaxSceneLights)
     addError(out, "render.lights has " + std::to_string(scene.render.lights.size()) + " entries (max " +
                       std::to_string(kMaxSceneLights) + "; extra lights are ignored by the renderer)");

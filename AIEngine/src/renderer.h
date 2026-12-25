@@ -53,6 +53,9 @@ public:
   double lastFileCheckMs() const { return lastFileCheckMs_; }
   UINT srvSlotsInUse() const { return scene_.srvSlotsInUse(); }
   void preloadScene(const SceneDef& scene) { scene_.preloadScene(scene); }
+  double lastPreloadMs() const { return scene_.lastPreloadMs(); }
+  double lastPreloadMipMs() const { return scene_.lastPreloadMipMs(); }
+  UINT mipTextureCount() const { return scene_.mipTextureCount(); }
   UINT liveTextureResources() const { return scene_.liveTextureResources(); }
   UINT liveModelResources() const { return scene_.liveModelResources(); }
   UINT textureReloadCount() const { return scene_.textureReloadCount(); }
