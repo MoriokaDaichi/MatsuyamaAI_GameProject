@@ -340,6 +340,8 @@ static RenderCfg applyQualityProfile(const RenderCfg& src, const QualityProfile&
   RenderCfg rc = src;
   rc.fxaa = q.fxaa && src.fxaa;
   if (!q.bloom) rc.bloom = 0.0f;
+  if (!q.ao) rc.ao = 0.0f;  // Sprint 29: low preset has no SSAO
+  if (!q.environmentMap) rc.environmentMap = false;  // Sprint 29: low preset disables HDR environment IBL
   const RenderCfg defaults;
   if (rc.anisotropy == defaults.anisotropy) rc.anisotropy = q.anisotropy;
   return rc;
@@ -357,9 +359,10 @@ static SceneGpuOptions sceneGpuOptionsFor(const QualityProfile& q) {
 
 static std::string qualitySummary(const QualityProfile& q, int effectiveAnisotropy) {
   char buf[224];
-  std::snprintf(buf, sizeof(buf), "internalRes=%d%% msaa=%d shadow=%dx%d cascades=%d bloomLevels=%d anisotropy=%d fxaa=%s bloom=%s",
+  std::snprintf(buf, sizeof(buf),
+                "internalRes=%d%% msaa=%d shadow=%dx%d cascades=%d bloomLevels=%d anisotropy=%d fxaa=%s bloom=%s ao=%s env=%s",
                 q.internalResolution, q.msaa, q.shadowMapSize, q.shadowMapSize, q.shadowCascades, q.bloomLevels, effectiveAnisotropy,
-                q.fxaa ? "scene" : "off", q.bloom ? "scene" : "off");
+                q.fxaa ? "scene" : "off", q.bloom ? "scene" : "off", q.ao ? "scene" : "off", q.environmentMap ? "scene" : "off");
   return std::string(buf);
 }
 
@@ -1396,6 +1399,8 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   std::vector<double> presentMs;
   std::vector<double> gpuTotalMs;
   std::vector<double> shadowMs;
+  std::vector<double> depthMs;
+  std::vector<double> aoMs;
   std::vector<double> opaqueMs;
   std::vector<double> transparentMs;
   std::vector<double> particleMs;
@@ -1467,6 +1472,8 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
     const FrameStats& st = it->second;
     gpuTotalMs.push_back(st.gpu.totalMs);
     shadowMs.push_back(st.gpu.shadowMs);
+    depthMs.push_back(st.gpu.depthMs);
+    aoMs.push_back(st.gpu.aoMs);
     opaqueMs.push_back(st.gpu.opaqueMs);
     transparentMs.push_back(st.gpu.transparentMs);
     particleMs.push_back(st.gpu.particleMs);
@@ -1487,6 +1494,9 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   const UINT texReloads = rend.textureReloadCount();
   const UINT modelReloads = rend.modelReloadCount();
   const UINT shaderReloads = rend.shaderReloadCount();
+  const UINT environmentBuilds = rend.environmentBuildCount();
+  const UINT environmentUploads = rend.environmentUploadCount();
+  const double environmentBuildMs = rend.lastEnvironmentBuildMs();
   const UINT resolutionResources = rend.liveResolutionResources();
   const unsigned long long resolutionCreates = rend.resolutionCreates();
   const unsigned long long resolutionReleases = rend.resolutionReleases();
@@ -1527,6 +1537,13 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   rep.set("shadowCascades", Json::makeNumber(qp.shadowCascades));
   rep.set("anisotropy", Json::makeNumber(benchRc.anisotropy));
   rep.set("bloomLevels", Json::makeNumber(qp.bloomLevels));
+  rep.set("aoStrength", Json::makeNumber(benchRc.ao));
+  rep.set("aoRadius", Json::makeNumber(benchRc.aoRadius));
+  rep.set("environmentMap", Json::makeBool(benchRc.environmentMap));
+  rep.set("environmentIntensity", Json::makeNumber(benchRc.environmentIntensity));
+  rep.set("environmentBuilds", Json::makeNumber(environmentBuilds));
+  rep.set("environmentUploads", Json::makeNumber(environmentUploads));
+  rep.set("environmentBuildMs", Json::makeNumber(environmentBuildMs));
   rep.set("windowWidth", Json::makeNumber(windowW));
   rep.set("windowHeight", Json::makeNumber(windowH));
   rep.set("vsync", Json::makeBool(false));
@@ -1553,6 +1570,8 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   gpuObj.set("validFrames", Json::makeNumber(static_cast<double>(gpuTotalMs.size())));
   gpuObj.set("total", timingSummaryJson(gpuSummary));
   gpuObj.set("shadow", timingSummaryJson(summarizeTimings(shadowMs)));
+  gpuObj.set("depth", timingSummaryJson(summarizeTimings(depthMs)));
+  gpuObj.set("ao", timingSummaryJson(summarizeTimings(aoMs)));
   gpuObj.set("opaque", timingSummaryJson(summarizeTimings(opaqueMs)));
   gpuObj.set("transparent", timingSummaryJson(summarizeTimings(transparentMs)));
   gpuObj.set("particle", timingSummaryJson(summarizeTimings(particleMs)));
