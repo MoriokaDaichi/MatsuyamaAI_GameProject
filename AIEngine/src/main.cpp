@@ -311,6 +311,28 @@ static std::string pad5(int v) {
   return std::string(b);
 }
 
+// High-resolution FPS limiter for play (Sprint 22). fpsLimit <= 0 = unlimited.
+static void waitForFpsLimit(HANDLE timer, std::chrono::steady_clock::time_point& next, int fpsLimit) {
+  if (fpsLimit <= 0) return;
+  using clock = std::chrono::steady_clock;
+  const auto interval = std::chrono::nanoseconds(1000000000LL / fpsLimit);
+  next += interval;
+  const clock::time_point now = clock::now();
+  if (next > now) {
+    const auto remain = next - now;
+    if (timer) {
+      LARGE_INTEGER due{};
+      due.QuadPart = -static_cast<LONGLONG>(std::max<long long>(1, std::chrono::duration_cast<std::chrono::nanoseconds>(remain).count() / 100));
+      SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
+      WaitForSingleObject(timer, 100);
+    } else {
+      std::this_thread::sleep_for(remain);
+    }
+  } else {
+    next = now;
+  }
+}
+
 // Caps manual play and watch to real-time 60 Hz. Present(1, 0) does not always block in windowed flip mode
 // (occluded / DWM composition), which previously made the simulation run several times faster than real time.
 static void paceFrame(std::chrono::steady_clock::time_point& nextFrame) {
@@ -429,9 +451,11 @@ static int runPlay(const Options& opt, const SceneDef& def) {
   GpuDeviceOptions gpuOpts;
   gpuOpts.debugLayer = opt.gpuDebug;
   gpuOpts.warp = opt.warp;
-  rend.init(win.hwnd(), win.width(), win.height(), resolveAsset("shaders/basic.hlsl"), gpuOpts);
+  rend.init(win.hwnd(), win.width(), win.height(), resolveAsset("shaders/basic.hlsl"), gpuOpts, true);
+  rend.setVsyncEnabled(settings.vsync);
   std::cout << "[gpu] " << rend.adapterName() << (opt.warp ? " (WARP)" : "")
-            << "  debugLayer=" << (rend.debugLayerActive() ? "on" : "off") << "\n";
+            << "  debugLayer=" << (rend.debugLayerActive() ? "on" : "off") << "  vsync=" << (settings.vsync ? "on" : "off")
+            << "  fpsLimit=" << settings.fpsLimit << "\n";
   rend.pollGpuErrors();
   Game game;
   game.load(def);
@@ -500,6 +524,13 @@ static int runPlay(const Options& opt, const SceneDef& def) {
   }
   auto kd = [&](int vk) { return vk != 0 && win.keyDown(vk); };
   auto nextFrame = std::chrono::steady_clock::now();
+  HANDLE fpsTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  double simAccum = 0.0;
+  float pausedAlpha = 1.0f;
+  double gifAccum = 0.0;
+  bool jumpQueued = false;
+  bool prevJumpHeld = false;
+  double frameDt = 0.0;
   while (win.pump() && !quitRequested) {
     if (win.keyDown(VK_ESCAPE)) break;
     const GamepadState pad = pollGamepad();
@@ -507,7 +538,7 @@ static int runPlay(const Options& opt, const SceneDef& def) {
     const float mouseY = static_cast<float>(win.mouseY());
     {
       const auto frameNow = std::chrono::steady_clock::now();
-      const double frameDt = std::chrono::duration<double>(frameNow - lastFrameT).count();
+      frameDt = std::chrono::duration<double>(frameNow - lastFrameT).count();
       lastFrameT = frameNow;
       if (frameDt > 0.0001) fpsSmooth += (1.0 / frameDt - fpsSmooth) * 0.06;
       playFrame++;
@@ -544,6 +575,7 @@ static int runPlay(const Options& opt, const SceneDef& def) {
         } else if (action == "pause") {
           if (!title && !paused) {
             paused = true;
+            pausedAlpha = clampf(static_cast<float>(simAccum / kFixedDt), 0.0f, 1.0f);
             std::cout << "[play] paused (click)\n";
           }
         } else if (action == "restart") {
@@ -551,6 +583,9 @@ static int runPlay(const Options& opt, const SceneDef& def) {
           soundCursor = 0;
           paused = false;
           title = false;
+          simAccum = 0.0;
+          pausedAlpha = 1.0f;
+          jumpQueued = false;
           std::cout << "[play] reset (click)\n";
         } else if (action == "save") {
           if (!title) {
@@ -565,6 +600,9 @@ static int runPlay(const Options& opt, const SceneDef& def) {
             if (readSaveFile("saves/slot1.json", game, loadErr)) {
               soundCursor = 0;
               paused = false;
+              simAccum = 0.0;
+              pausedAlpha = 1.0f;
+              jumpQueued = false;
               std::cout << "[play] loaded saves/slot1.json (frame " << game.frame << ")\n";
             } else {
               std::cout << "[play] load failed: " << loadErr << "\n";
@@ -595,6 +633,9 @@ static int runPlay(const Options& opt, const SceneDef& def) {
       soundCursor = 0;
       paused = false;
       title = false;
+      simAccum = 0.0;
+      pausedAlpha = 1.0f;
+      jumpQueued = false;
       std::cout << "[play] reset\n";
     }
     prevR = r;
@@ -602,6 +643,7 @@ static int runPlay(const Options& opt, const SceneDef& def) {
     const bool p = kd(vkPause);
     if (!title && p && !prevPause) {
       paused = !paused;
+      if (paused) pausedAlpha = clampf(static_cast<float>(simAccum / kFixedDt), 0.0f, 1.0f);
       std::cout << (paused ? "[play] paused\n" : "[play] resumed\n");
     }
     prevPause = p;
@@ -618,6 +660,9 @@ static int runPlay(const Options& opt, const SceneDef& def) {
       if (readSaveFile("saves/slot1.json", game, loadErr)) {
         soundCursor = 0;
         paused = false;
+        simAccum = 0.0;
+        pausedAlpha = 1.0f;
+        jumpQueued = false;
         std::cout << "[play] loaded saves/slot1.json (frame " << game.frame << ")\n";
       } else {
         std::cout << "[play] load failed: " << loadErr << "\n";
@@ -626,29 +671,47 @@ static int runPlay(const Options& opt, const SceneDef& def) {
     prevLoad = loadNow;
 
     if (!title && !paused) {
-      InputState in;
-      in.x = (kd(vkRight) ? 1.0f : 0.0f) - (kd(vkLeft) ? 1.0f : 0.0f);
-      in.z = (kd(vkBack) ? 1.0f : 0.0f) - (kd(vkFwd) ? 1.0f : 0.0f);
-      in.jump = kd(vkJump);
-      in.lookX = (kd(vkCamR) ? 1.0f : 0.0f) - (kd(vkCamL) ? 1.0f : 0.0f);
-      mergeGamepad(in, pad);
-      game.step(in, kFixedDt);
-      for (; soundCursor < game.soundEvents.size(); ++soundCursor)
-        audio.playEvent(game.soundEvents[soundCursor], game.camera.eye, audioListenerRight(game.camera.eye, game.camera.target));
-      if (steamOn) {
-        if (!steamFirstOrb && game.collected > 0) {
-          steamFirstOrb = true;
-          if (steam.unlockAchievement("ACH_FIRST_ORB")) std::cout << "[steam] achievement ACH_FIRST_ORB\n";
-        }
-        if (!steamCleared && game.cleared) {
-          steamCleared = true;
-          if (steam.unlockAchievement("ACH_COLLECTOR_CLEAR")) std::cout << "[steam] achievement ACH_COLLECTOR_CLEAR\n";
+      simAccum += std::min(frameDt, 0.25);
+      int steps = 0;
+      const bool jumpHeld = kd(vkJump) || pad.jump;
+      if (jumpHeld && !prevJumpHeld) jumpQueued = true;
+      prevJumpHeld = jumpHeld;
+      while (simAccum >= kFixedDt && steps < 4) {
+        simAccum -= kFixedDt;
+        ++steps;
+        InputState in;
+        in.x = (kd(vkRight) ? 1.0f : 0.0f) - (kd(vkLeft) ? 1.0f : 0.0f);
+        in.z = (kd(vkBack) ? 1.0f : 0.0f) - (kd(vkFwd) ? 1.0f : 0.0f);
+        in.jump = jumpHeld || jumpQueued;
+        jumpQueued = false;
+        in.lookX = (kd(vkCamR) ? 1.0f : 0.0f) - (kd(vkCamL) ? 1.0f : 0.0f);
+        mergeGamepad(in, pad);
+        game.step(in, kFixedDt);
+        for (; soundCursor < game.soundEvents.size(); ++soundCursor)
+          audio.playEvent(game.soundEvents[soundCursor], game.camera.eye, audioListenerRight(game.camera.eye, game.camera.target));
+        if (steamOn) {
+          if (!steamFirstOrb && game.collected > 0) {
+            steamFirstOrb = true;
+            if (steam.unlockAchievement("ACH_FIRST_ORB")) std::cout << "[steam] achievement ACH_FIRST_ORB\n";
+          }
+          if (!steamCleared && game.cleared) {
+            steamCleared = true;
+            if (steam.unlockAchievement("ACH_COLLECTOR_CLEAR")) std::cout << "[steam] achievement ACH_COLLECTOR_CLEAR\n";
+          }
         }
       }
+      // Keep only the sub-step remainder; discard time beyond the 4-step catch-up cap (Sprint 22).
+      if (simAccum >= kFixedDt) simAccum = std::fmod(simAccum, static_cast<double>(kFixedDt));
+    } else {
+      if (title) simAccum = 0.0;  // paused keeps simAccum/alpha so resuming continues from the same interpolation
+      prevJumpHeld = kd(vkJump) || pad.jump;
     }
     if (steamOn) steam.runCallbacks();
-    audio.update(kFixedDt);
-    game.buildDrawList(items);
+    audio.update(static_cast<float>(frameDt > 0.0 ? frameDt : kFixedDt));
+    const float alpha = title ? 1.0f
+                              : (paused ? pausedAlpha : clampf(static_cast<float>(simAccum / kFixedDt), 0.0f, 1.0f));
+    game.buildDrawList(items, alpha);
+    const CameraState drawCam = game.interpolatedCamera(alpha);
     HudFrameInput hud;
     hud.cfg = &game.scene.hud;
     hud.ctx = game.hudContext();
@@ -665,13 +728,23 @@ static int runPlay(const Options& opt, const SceneDef& def) {
       buildDebugLines(debugLines, game, fpsSmooth, paused, title, extra);
       hud.debugLines = &debugLines;
     }
-    const int gifEvery = std::max(1, 60 / std::max(1, opt.gifFps));
-    const bool grab = gifRec.active() && (playFrame % gifEvery) == 0;
-    rend.render(game.camera, def.render, items, nullptr, &hud, grab ? &grabBuf : nullptr, 320, 180);
+    bool grab = false;
+    if (gifRec.active()) {
+      gifAccum += std::max(0.0, frameDt);
+      const double gifInterval = 1.0 / static_cast<double>(std::max(1, opt.gifFps));
+      if (gifAccum >= gifInterval) {
+        gifAccum = std::fmod(gifAccum, gifInterval);
+        grab = true;
+      }
+    }
+    rend.render(drawCam, def.render, items, nullptr, &hud, grab ? &grabBuf : nullptr, 320, 180);
     rend.pollGpuErrors();
     if (grab) gifRec.addFrameBgra(grabBuf.data(), 320, 180);
-    paceFrame(nextFrame);
+    int effectiveFps = settings.fpsLimit;
+    if (IsIconic(win.hwnd())) effectiveFps = (effectiveFps <= 0) ? 60 : std::min(effectiveFps, 60);
+    waitForFpsLimit(fpsTimer, nextFrame, effectiveFps);
   }
+  if (fpsTimer) CloseHandle(fpsTimer);
   if (gifRec.active()) {
     if (gifRec.finish())
       std::cout << "[gif] wrote " << opt.gif << " (" << gifRec.frameCount() << " frames, " << gifRec.width() << "x"

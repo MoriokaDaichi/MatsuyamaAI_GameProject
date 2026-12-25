@@ -127,6 +127,12 @@ Settings loadSettings(const std::string& path) {
     s.bgmVolume = readVol(j, "bgmVolume", s.bgmVolume);
     s.sfxVolume = readVol(j, "sfxVolume", s.sfxVolume);
     if (j.has("language") && j.at("language").isString()) s.language = j.at("language").string("ja");
+    if (j.has("vsync") && j.at("vsync").isBool()) s.vsync = j.at("vsync").boolean(true);
+    if (j.has("fpsLimit") && j.at("fpsLimit").isNumber()) {
+      s.fpsLimit = static_cast<int>(j.at("fpsLimit").number(0.0));
+      if (s.fpsLimit < 0) s.fpsLimit = 0;
+      if (s.fpsLimit > 1000) s.fpsLimit = 1000;
+    }
     if (j.has("keys") && j.at("keys").isObject()) {
       const Json& k = j.at("keys");
       s.keyForward = readKey(k, "forward", s.keyForward);
@@ -154,6 +160,8 @@ bool saveSettings(const Settings& s, const std::string& path) {
     j.set("bgmVolume", Json::makeNumber(s.bgmVolume));
     j.set("sfxVolume", Json::makeNumber(s.sfxVolume));
     j.set("language", Json::makeString(s.language));
+    j.set("vsync", Json::makeBool(s.vsync));
+    j.set("fpsLimit", Json::makeNumber(s.fpsLimit));
     Json k = Json::makeObject();
     k.set("forward", Json::makeString(s.keyForward));
     k.set("back", Json::makeString(s.keyBack));

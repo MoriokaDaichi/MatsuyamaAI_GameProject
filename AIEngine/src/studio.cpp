@@ -2367,6 +2367,15 @@ static void drawSettingsTab(StudioState& st) {
     logf(LogLevel::Info, "言語を %s に変更しました", st.settings.language.c_str());
   }
   ImGui::Separator();
+  ImGui::TextColored(kColMuted, "描画（settings.json・play に反映）");
+  if (ImGui::Checkbox("垂直同期 (vsync)", &st.settings.vsync)) settingsChanged = true;
+  ImGui::SetNextItemWidth(UI(230));
+  int fpsLimit = st.settings.fpsLimit;
+  if (ImGui::SliderInt("FPS上限 (0=無制限)", &fpsLimit, 0, 300)) {
+    st.settings.fpsLimit = fpsLimit;
+    settingsChanged = true;
+  }
+  ImGui::Separator();
   ImGui::TextColored(kColMuted, "キー設定（手動プレイ / Studio 手動操作に反映）");
   int nAct = 0;
   const KeyActionDef* acts = keyActionDefs(nAct);
