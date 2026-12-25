@@ -119,7 +119,7 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - `--warp` … WARP（ソフトウェア GPU）を使う（`play` / `watch` / Studio）
 - `--no-cull` … 視錐台カリング（カメラ側と影のライト側の両方）を無効にして画像を比較する（`play` / `watch` / `bench`）。インスタンシングは有効のまま
 - `--width <w> --height <h>` … `play` / `watch` はウィンドウのクライアントサイズ（既定 1280×720、両方同時指定、16..7680 / 16..4320。1920×1080・2560×1440・3840×2160 を指定可能）。`bench` は従来どおり描画解像度（ウィンドウは 1280×720 のまま）
-- `--quality <low|medium|high|ultra>` … 画質プリセットを上書き（`play` / `watch` / `bench`。`play` / `watch` の既定は `settings.json` の `quality`、無ければ `high`。`--quality` を指定して `--internal-res` を指定しない場合はプリセットの既定内部解像度になる）
+- `--quality <low|medium|high|ultra>` … 画質プリセットを上書き（`play` / `watch` / `bench`。`play` の既定は `settings.json` の `quality`、無ければ `high`。`watch` / `bench` は `settings.json` の `quality`・`internalResolution` を読まず既定 `high` / 100%（`watch` のスクリーンショットを Studio の設定変更から独立させるため）、`--quality` / `--internal-res` で上書き可。`--quality` を指定して `--internal-res` を指定しない場合はプリセットの既定内部解像度になる）
 - `--internal-res <50..100>` … 3D の内部解像度を％で上書き（`play` / `watch` / `bench`）。HUD・トーンマップ後 LDR・FXAA・最終出力は常に画面解像度
 - `--fullscreen` … 枠なしフルスクリーンで起動（`play` / `watch`）。実行中は F11 で切替。`settings.json` の `fullscreen` は `play` 起動時に反映（`watch` は既定 1280×720 のまま）
 - `--window-stress <n>` … `watch` の検証用オプション。1 フレームごとに 320×180〜1920×1080 のクライアントサイズ変更を n 回行い、途中で 2 回の最小化→復帰と 2 往復のフルスクリーン切替を挟む（各リサイズで `[resize]` ログを出力）。`--gpu-debug` と併用してリサイズ耐久を確認する
@@ -235,7 +235,7 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 | `high`（既定） | 100% | 4x | シーン設定に従う（既定 ON） | ON・6 段（1/2〜1/64）・シーンの強度/しきい値 | 8x | 2048² |
 | `ultra` | 100% | 4x | シーン設定に従う（既定 ON） | ON・6 段・シーンの強度/しきい値 | 16x | 4096² |
 
-  - `internalResolution`（50..100、キー省略時はプリセット既定）を指定すると 3D 内部解像度だけをプリセットから上書きできます。Studio の「設定」タブで画質プリセット・内部解像度・「フルスクリーンで起動」を編集して保存できます（Studio のビューポートプレビューは高画質相当のまま、ランタイム `play`/`watch` に反映）。
+  - `internalResolution`（50..100、キー省略時はプリセット既定）を指定すると 3D 内部解像度だけをプリセットから上書きできます。Studio の「設定」タブで画質プリセット・内部解像度・「フルスクリーンで起動」を編集して保存できます（Studio のビューポートプレビューは高画質相当のまま、ランタイム `play` に反映）。`watch` は `bench` と同じく `--quality` / `--internal-res` の指定が無ければ常に `high` / 100% に固定し、`settings.json` の画質設定には従いません（比較用スクリーンショットが Studio 側の画質変更で変わらないようにするため）。`play` は従来どおり `settings.json` の画質設定を読みます。
   - 異方性フィルタは、シーンが `render.anisotropy` を既定値 8 以外に指定している場合はシーン値を優先します（プリセットの異方性はシーン値が既定の 8 のときだけ適用）。
   - **3D 内部解像度**: HDR の 3D 描画・MSAA・深度・ブルームは `round(出力サイズ × 内部解像度%)` でレンダリングし、トーンマップで出力解像度の `ldrTarget_` へアップスケール、FXAA は出力解像度で実行、HUD は常に出力解像度（`width × height`、UI スケールは高さ/720）で描画します。`watch --shots` の PNG は既定で 1280×720 のまま、内部解像度を下げてもファイルサイズ・解像度は出力解像度です。
   - **既定値の互換**: `quality=high`・`internalResolution=100`・影 2048²・ブルーム 6 段・異方性 8・MSAA 4x・FXAA/ブルームはシーン値という Sprint 26 と同じ条件なので、Sprint 26 の collector watch 90 フレームの `final.png` と image-diff で meanAbsDiff 0.0000（0 px）の完全一致を確認しています。

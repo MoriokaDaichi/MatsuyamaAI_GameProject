@@ -114,7 +114,7 @@ static const char* usageText() {
       "      --overlay                    start with the debug overlay visible (F3 toggles)\n"
       "      --width <w> --height <h>     window client size (default: 1280x720)\n"
       "      --fullscreen                 start in borderless fullscreen (F11 toggles at runtime)\n"
-      "      --quality <low|medium|high|ultra>  quality preset override (default: settings.json or high)\n"
+      "      --quality <low|medium|high|ultra>  quality preset override (watch default: high, independent of settings.json)\n"
       "      --internal-res <50..100>     3D internal resolution percent (HUD always at output resolution)\n"
       "      --window-stress <n>          developer test: scripted n window resizes + minimize/fullscreen cycles\n"
       "      --gif <file> [--gif-fps <n>] record an animated GIF (320x180, default 20 fps)\n"
@@ -931,12 +931,13 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
   Game game;
   game.load(def);
   Settings settings = loadSettings("settings.json");
-  if (!opt.quality.empty()) {
-    settings.quality = opt.quality;
-    settings.internalResolution = defaultInternalResolutionFor(settings.quality);
-  }
-  if (opt.internalRes > 0) settings.internalResolution = opt.internalRes;
-  const QualityProfile qp = qualityProfileFor(settings.quality, settings.internalResolution);
+  // Sprint 27: watch fixes quality/internal resolution to high/100% like bench (ignoring settings.json)
+  // so AI screenshots are reproducible regardless of Studio edits; --quality/--internal-res override.
+  // play keeps reading settings.json.
+  const std::string watchQuality = opt.quality.empty() ? "high" : opt.quality;
+  const int watchInternalRes =
+      opt.internalRes > 0 ? opt.internalRes : (opt.quality.empty() ? 100 : defaultInternalResolutionFor(watchQuality));
+  const QualityProfile qp = qualityProfileFor(watchQuality, watchInternalRes);
   const RenderCfg drawRc = applyQualityProfile(def.render, qp);
   const std::string lang = opt.lang.empty() ? settings.language : opt.lang;
   if (!opt.loadSave.empty()) {
@@ -997,7 +998,7 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
   rend.init(win.hwnd(), win.width(), win.height(), resolveAsset("shaders/basic.hlsl"), gpuOpts, false, sgOpts);
   std::cout << "[gpu] " << rend.adapterName() << (opt.warp ? " (WARP)" : "")
             << "  debugLayer=" << (rend.debugLayerActive() ? "on" : "off") << "\n";
-  std::cout << "[quality] preset=" << settings.quality << " " << qualitySummary(qp, drawRc.anisotropy) << " msaa=" << rend.msaaSamples()
+  std::cout << "[quality] preset=" << watchQuality << " " << qualitySummary(qp, drawRc.anisotropy) << " msaa=" << rend.msaaSamples()
             << "  output=" << rend.width() << "x" << rend.height() << "  internal=" << rend.internalWidth() << "x"
             << rend.internalHeight() << "\n";
   rend.setCullingEnabled(!opt.noCull);
