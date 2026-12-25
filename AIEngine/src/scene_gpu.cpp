@@ -399,6 +399,14 @@ void SceneGpu::shutdown() {
     frameCbMapped_ = nullptr;
   }
   frameCB_.Reset();
+  if (timestampMapped_ && timestampReadback_) {
+    timestampReadback_->Unmap(0, nullptr);
+    timestampMapped_ = nullptr;
+  }
+  timestampReadback_.Reset();
+  timestampHeap_.Reset();
+  timestampFreq_ = 0;
+  timingEnabled_ = false;
   if (uploadEvent_) {
     CloseHandle(uploadEvent_);
     uploadEvent_ = nullptr;
@@ -911,6 +919,30 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
     frameSlot_ = 0;
   }
 
+  // ----- GPU timestamp query ring (Sprint 21b): 12 timestamps x 4 slots, 256-byte aligned readback slots.
+  timingEnabled_ = false;
+  timestampFreq_ = 0;
+  lastSlot_ = 0;
+  if (SUCCEEDED(queue_->GetTimestampFrequency(&timestampFreq_)) && timestampFreq_ > 0) {
+    D3D12_QUERY_HEAP_DESC qhd{};
+    qhd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+    qhd.Count = kFrameSlots * kTimestampCount;
+    qhd.NodeMask = 0;
+    const D3D12_HEAP_PROPERTIES readbackHeap = heapProps(D3D12_HEAP_TYPE_READBACK);
+    D3D12_RESOURCE_DESC rbd = bufferDesc(static_cast<UINT64>(kFrameSlots) * kTimestampSlotBytes);
+    if (SUCCEEDED(device_->CreateQueryHeap(&qhd, IID_PPV_ARGS(timestampHeap_.GetAddressOf()))) &&
+        SUCCEEDED(device_->CreateCommittedResource(&readbackHeap, D3D12_HEAP_FLAG_NONE, &rbd,
+                                                   D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                   IID_PPV_ARGS(timestampReadback_.GetAddressOf())))) {
+      D3D12_RANGE readRange{0, static_cast<SIZE_T>(kFrameSlots) * kTimestampSlotBytes};
+      void* ptr = nullptr;
+      if (SUCCEEDED(timestampReadback_->Map(0, &readRange, &ptr))) {
+        timestampMapped_ = static_cast<UINT8*>(ptr);
+        timingEnabled_ = true;
+      }
+    }
+  }
+
   // ----- Default white texture at SRV 1
   nextSrvIndex_ = kTextureSrvStart;
   createWhiteTexture();
@@ -1209,6 +1241,20 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
                       const std::vector<DrawItem>& items, const HudFrameInput* hud) {
   if (!initialized_) throw std::runtime_error("SceneGpu not initialized");
 
+  const UINT slot = frameSlot_ % kFrameSlots;
+  lastSlot_ = slot;
+  UINT frameDrawCalls = 0;
+  UINT frameTriangles = 0;
+  auto markTimestamp = [&](UINT index) {
+    if (timingEnabled_ && timestampHeap_)
+      cmd->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * kTimestampCount + index);
+  };
+  auto countDraw = [&](UINT triCount) {
+    ++frameDrawCalls;
+    frameTriangles += triCount;
+  };
+  markTimestamp(0);
+
   // ------------------------------------------------------------ Camera + sun matrices
   const XMMATRIX view = XMMatrixLookAtRH(XMVectorSet(cam.eye.x, cam.eye.y, cam.eye.z, 1.0f),
                                           XMVectorSet(cam.target.x, cam.target.y, cam.target.z, 1.0f),
@@ -1229,7 +1275,6 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
 
   // ------------------------------------------------------------ Frame constants -> ring slot
   {
-    const UINT slot = frameSlot_ % kFrameSlots;
     frameSlot_++;
     FrameConstants fc{};
     XMStoreFloat4x4(&fc.viewProj, vpM);
@@ -1345,6 +1390,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
           cmd->IASetVertexBuffers(0, 1, &part.vbv);
           cmd->IASetIndexBuffer(&part.ibv);
           cmd->DrawIndexedInstanced(part.indexCount, 1, 0, 0, 0);
+          countDraw(part.indexCount / 3);
         }
       } else {
         XMFLOAT4X4 mf;
@@ -1353,6 +1399,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
         const MeshGPU& mesh = meshes_[static_cast<int>(it.mesh)];
         cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
         cmd->DrawInstanced(mesh.count, 1, 0, 0);
+        countDraw(mesh.count / 3);
       }
     }
     D3D12_RESOURCE_BARRIER b = makeTransition(shadowMap_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE,
@@ -1360,6 +1407,8 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     cmd->ResourceBarrier(1, &b);
     shadowState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
   }
+  markTimestamp(1);
+  markTimestamp(2);
 
   // ------------------------------------------------------------ Main color pass (3D scene -> MSAA target or sceneColor_)
   if (msaaSamples_ > 1) {
@@ -1399,6 +1448,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     cmd->SetPipelineState(skyPso_.Get());
     cmd->SetGraphicsRoot32BitConstants(1, 16, &invF.m[0][0], 0);
     cmd->DrawInstanced(3, 1, 0, 0);
+    countDraw(1);
   }
 
   cmd->SetPipelineState(pso_.Get());
@@ -1432,6 +1482,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
           cmd->IASetVertexBuffers(0, 1, &part.vbv);
           cmd->IASetIndexBuffer(&part.ibv);
           cmd->DrawIndexedInstanced(part.indexCount, 1, 0, 0, 0);
+          countDraw(part.indexCount / 3);
         }
         continue;
       }
@@ -1462,11 +1513,14 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     const MeshGPU& mesh = meshes_[static_cast<int>(kind)];
     cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
     cmd->DrawInstanced(mesh.count, 1, 0, 0);
+    countDraw(mesh.count / 3);
   }
+  markTimestamp(3);
 
   // ------------------------------------------------------------ Alpha-blended transparent pass (Sprint 17)
   // Procedural meshes with opacity < 1 are blended back-to-front over the opaque scene (depth test on, write off).
   {
+    markTimestamp(4);
     struct TransItem {
       size_t index;
       float dist2;
@@ -1506,12 +1560,15 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
         const MeshGPU& mesh = meshes_[static_cast<int>(it.mesh)];
         cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
         cmd->DrawInstanced(mesh.count, 1, 0, 0);
+        countDraw(mesh.count / 3);
       }
     }
+    markTimestamp(5);
   }
 
   // ------------------------------------------------------------ Additive billboard particles (Sprint 16)
   {
+    markTimestamp(6);
     bool anySprite = false;
     for (const DrawItem& it : items) {
       if (it.sprite) {
@@ -1536,12 +1593,15 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
         const MeshGPU& mesh = meshes_[static_cast<int>(MeshKind::Plane)];
         cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
         cmd->DrawInstanced(mesh.count, 1, 0, 0);
+        countDraw(mesh.count / 3);
       }
     }
+    markTimestamp(7);
   }
 
   // ------------------------------------------------------------ Resolve MSAA + Post pass (FXAA + lightweight bloom)
   // 3D target -> sceneColor_ (via ResolveSubresource when 4x MSAA is active) -> offscreen_ (HUD is blended on top after).
+  markTimestamp(8);
   if (msaaSamples_ > 1) {
     D3D12_RESOURCE_BARRIER msb = makeTransition(sceneColorMsaa_.Get(), msaaState_, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
     cmd->ResourceBarrier(1, &msb);
@@ -1578,15 +1638,53 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   cmd->SetGraphicsRootDescriptorTable(1, postSrvHeap_->GetGPUDescriptorHandleForHeapStart());
   cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   cmd->DrawInstanced(3, 1, 0, 0);
+  countDraw(1);
+  markTimestamp(9);
 
   // ------------------------------------------------------------ HUD / 2D UI pass (alpha blended on top)
+  markTimestamp(10);
   const bool hudHasWidgets = hud && ((hud->cfg && !hud->cfg->widgets.empty()) || (hud->debugLines && !hud->debugLines->empty()));
   if (hudHasWidgets && hudGpu_ && hudGpu_->initialized() && fontAtlas_) {
-    hudGpu_->draw(cmd, width_, height_, rtv, *hud, *fontAtlas_);
+    UINT hudDraws = 0;
+    UINT hudTris = 0;
+    hudGpu_->draw(cmd, width_, height_, rtv, *hud, *fontAtlas_, &hudDraws, &hudTris);
+    frameDrawCalls += hudDraws;
+    frameTriangles += hudTris;
+  }
+  markTimestamp(11);
+  slotDrawCalls_[slot] = frameDrawCalls;
+  slotTriangles_[slot] = frameTriangles;
+  if (timingEnabled_ && timestampHeap_ && timestampReadback_) {
+    cmd->ResolveQueryData(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * kTimestampCount, kTimestampCount,
+                          timestampReadback_.Get(), static_cast<UINT64>(slot) * kTimestampSlotBytes);
   }
 
   D3D12_RESOURCE_BARRIER b = makeTransition(offscreen_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
                                             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
   cmd->ResourceBarrier(1, &b);
   state_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+}
+
+bool SceneGpu::readSlotStats(UINT slot, FrameStats& out) const {
+  out = FrameStats{};
+  if (!timingEnabled_ || !timestampMapped_ || timestampFreq_ == 0 || slot >= kFrameSlots) return false;
+  const UINT64* ts = reinterpret_cast<const UINT64*>(timestampMapped_ + static_cast<size_t>(slot) * kTimestampSlotBytes);
+  auto ms = [&](UINT a, UINT b) -> float {
+    const UINT64 ta = ts[a];
+    const UINT64 tb = ts[b];
+    if (tb <= ta) return 0.0f;
+    return static_cast<float>(static_cast<double>(tb - ta) * 1000.0 / static_cast<double>(timestampFreq_));
+  };
+  out.gpu.shadowMs = ms(0, 1);
+  out.gpu.opaqueMs = ms(2, 3);
+  out.gpu.transparentMs = ms(4, 5);
+  out.gpu.particleMs = ms(6, 7);
+  out.gpu.postMs = ms(8, 9);
+  out.gpu.hudMs = ms(10, 11);
+  out.gpu.totalMs = out.gpu.shadowMs + out.gpu.opaqueMs + out.gpu.transparentMs + out.gpu.particleMs +
+                    out.gpu.postMs + out.gpu.hudMs;
+  out.gpu.valid = true;
+  out.drawCalls = slotDrawCalls_[slot];
+  out.triangles = slotTriangles_[slot];
+  return true;
 }
