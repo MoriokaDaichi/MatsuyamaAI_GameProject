@@ -31,13 +31,19 @@ FPSの目標値は仮の値である。Sprint 21 で基準PCの実測が出た�
 5. 既存のシーンJSONとCLIを壊さない。新しいキーは省略可能にし、`scene.cpp` の読み込み・保存、`validate.cpp`、Studio、`llms.txt`、`README.md` を同じPRでそろえる。
 6. **測ってから直し、直してから測る。** 「速くなったはず」は禁止。同じPC・同じ条件の前後の数値をPRに書く。
 7. **やっていないことを「確認した」と書かない。** 実行できなかった項目は「未確認」と理由を書く。
-8. 1 Sprint = 1 PR。必ず最新の `main` からブランチを切る。**前のPRがマージされるまで次のSprintを始めない（PRを積み重ねない）。**
-9. 自分で承認・マージしない。`main` に直接pushしない。force pushしない。
+8. 1 Sprint = 1 PR。**PRのbaseは必ず `main` にする**（前のブランチをbaseにしない）。次のブランチは**直前のSprintのブランチの先端から**切り、最初は 21a から 21b を切る。前のPRが未マージの間は差分に前のSprintも含まれるため、**PR本文の先頭に必ず次を書く**:
+   - `先にマージするPR: #番号`
+   - `このSprintだけの差分: https://github.com/MoriokaDaichi/MatsuyamaAI_GameProject/compare/前のブランチ...このブランチ`
+   - `マージ方法: Create a merge commit（Squash / Rebaseは使わない）`
+   PRの承認とマージは別のチームメンバーが行う。**マージを待たず次のSprintへ自動で進む（Sprint 31まで毎回の許可は不要）。**
+9. 自分で承認・マージしない。`main` に直接pushしない。**rebase と force push は禁止**。
 10. 頼まれていない機能追加、全体の書き直し、無関係な整形をしない。
+11. 各Sprintの開始時に、`origin/main` と未マージの全PRのコメント・レビューを確認する。修正依頼があれば該当するブランチで直してから、後ろのブランチへ**順番に merge で取り込む**。`main` が進んでいたら、今のブランチへ **merge** で取り込み、ビルドとテストをやり直す。
+12. テストの期待値変更、エラーの抑制、`waitIdle` の追加でごまかさない。原因を直す。
 
 ## 3. 毎Sprintの手順
 
-1. `main` を最新にして `feature/engine-sprint<番号>-<内容>` を作る。
+1. 開始時に `origin/main` と未マージの全PRのコメント・レビューを確認する。次のブランチは直前のSprintのブランチの先端から `feature/engine-sprint<番号>-<内容>` を作る（最初は 21a → 21b）。`main` が進んでいたら今のブランチへ merge で取り込み、ビルドとテストをやり直す。
 2. 対象コードを読み、**変更するファイル・方針・危ない点・確認方法**を先に短く報告する。「止まって聞く条件」（7章）に当てはまらなければ、そのまま進む。
 3. 変更前の数値を取る（Sprint 21 で `bench` ができてから）。
 4. 小さく実装し、区切りごとにビルドする。
@@ -55,11 +61,16 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 6. Sprint 21a 以降は、`--gpu-debug` を付けた play / watch / Studio でも実行し、**エラー0件**を確認する。Sprint 21b 以降は `bench` も取る。
 7. `shots\check\` のPNGを**画像として開いて見る**。変更前のPNGと並べ、意図した違いだけかを確かめる。`image-diff` の数値も使う。画像を開けない環境なら「画像未確認」と報告する。
 8. Studio（`tools\studio.bat`）も起動する。`SceneGpu` はStudioと共用なので、描画を変えたら必ず確認する。
-9. ドキュメントを更新し、PRを出して**止まる**。
+9. ドキュメントを更新し、PRを出す前に自分の差分を最初から読み直して、レビュー担当のつもりで問題を探して直す。
+10. PRを出す（base は `main`、本文先頭に「先にマージするPR」「このSprintだけの差分」「マージ方法: Create a merge commit（Squash / Rebaseは使わない）」）。合格条件ごとの「合格 / 不合格 / 未確認」と根拠、bench の前後、画像を載せる。
+11. push 後、CI の成功を確認する。失敗したら直す。
+12. 指示書8章の表を更新する。状態は「PR作成済み・レビュー待ち」とし、「完了」はマージ後だけ使う。次のSprintへ進む。
 
 ### PR本文に書くこと
+- 先頭に「先にマージするPR: #番号」「このSprintだけの差分: <compare URL>」「マージ方法: Create a merge commit（Squash / Rebaseは使わない）」
 - 何を・なぜ変えたか
 - 実行したコマンドと結果（`stateHash` を含む）
+- 合格条件ごとの「合格 / 不合格 / 未確認」と根拠
 - `bench` の前後の表（GPU名・解像度・ビルド種別も書く）
 - 変更前後のスクリーンショット
 - 未確認の項目、残っている問題
@@ -102,7 +113,7 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 
 #### Sprint 21a — GPUデバイス共通化・高性能GPU選択・GPUエラー検出
 目的: 以後の全作業を数値で判定できるようにするための土台。**このSprintでは高速化しない。**
-※「1 Sprint = 1 PR」の例外として 21a と 21b の2PRに分ける。**21b は 21a が main にマージされてから着手する。**
+※ 21a と 21b は2PRに分ける。21b は 21a が未マージでも、21a のブランチの先端から切って進める（PRのbaseは `main`）。
 
 - GPUデバイス生成をランタイムと Studio で共通化する（`src/gpu_device.*`）。`IDXGIFactory6::EnumAdapterByGpuPreference` で高性能GPUを優先し、使えなければ従来の方法へフォールバック。選んだGPU名をログとレポートに出す。
 - `--gpu-debug` を追加（play / watch / Studio）。デバイスを作る前に D3D12 デバッグレイヤーを有効にし、`ID3D12InfoQueue` の ERROR/CORRUPTION を標準エラー（Studioはコンソールログ）へ出す。**毎フレーム読み出して空にする**（起動時・終了時も読む）。1件でもあれば終了コード1。使えないPCでは「Graphics Toolsが必要」と表示して止める（黙って続けない）。
@@ -114,7 +125,7 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 合格条件: `--gpu-debug` で play / watch / Studio のエラー0件。既存エラーの一覧と修正内容をPRに記載。
 
 #### Sprint 21b — GPUタイムスタンプ・bench・負荷シーン・F3・CI WARP描画
-（21a が main にマージされてから着手。21a では実装しない。）
+（21a のブランチの先端から切って着手する。PRのbaseは `main`。）
 
 - GPUタイムスタンプ（`D3D12_QUERY_TYPE_TIMESTAMP`）で、影・不透明・半透明・粒子・ポスト・HUDの時間を測る。結果はフェンスで完了を確認した過去フレームから読み、**測定のためにGPUを待たない**。
 - 新コマンド `bench`: 垂直同期OFF（対応していれば `ALLOW_TEARING` を使う。`CheckFeatureSupport` で確認）。`play` / `watch` の Present は変えない。2バッファのフェンス待ちは残す。
@@ -126,15 +137,15 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 - 負荷用シーンを作るスクリプト `tools\make_bench_scenes.ps1` と、`scenes\bench_1k.json`（1,000個）、`scenes\bench_5k.json`（5,000個）。メッシュ・色・大きさを混ぜ、約半分がカメラの外に出る配置。乱数はシード固定。`bench_1k` / `bench_5k` はカメラが動かないよう idle ボットで測る。`collector` は greedy で測る。
 - レポートに入れる値: 上記の時間の平均・p50・p95・p99・最大、パス別GPU時間、描画命令数、三角形数、GPU名、解像度、Release/Debug、デバッグ有無、WARP有無。
 - F3の表示（Studioはデバッグ表示）にCPU/GPU時間と描画命令数を足す。
-- CI: `bench --warp --warmup 0 --frames 10` を実行してシェーダとパイプラインの作成まで通す。exit 1 を許容するラッパーは作らない。ランナーで動かない場合は、ログを添えて報告する（無理に通さない）。
+- CI: `bench --warp --warmup 0 --frames 10` を実行してシェーダとパイプラインの作成まで通す。exit 1 を許容するラッパーは作らない。ランナーで動かない場合は、ログを添えて報告する（無理に通さない）。※CI の WARP 描画ステップは PR #27（feature/ci-warp-bench）で対応。
 - D3D12の名前は使う前にWindows SDKのヘッダーで実在を確認する（例: タイムスタンプは `D3D12_QUERY_TYPE_TIMESTAMP`。`D3D12_QUERY_DATA_PAYMENT_COUNTER` は使わない）。
 
 合格条件: `bench` の数値が取れること。同じ条件で3回実行し、p50のばらつきを報告する。
 
-**性能目標（仮、基準PC: RTX 4060 Ti・1080p・144Hz）:**
-- `bench_1k`: 1080p で `frameMs` の p95 が 6.9ms 以下（144FPS）
-- `bench_5k`: 1080p で `frameMs` の p95 が 16.6ms 以下（60FPS）
-- Sprint 24 の後に実測を見て人間が確定する。
+**性能目標（すべて 1080p、frameMs の p95）:**
+- Sprint 24 の完了時: `bench_5k` が 6.9ms 以下
+- Sprint 30 の完了時: 画質「高」の全機能ONで、`bench_1k` が 6.9ms 以下
+- 画質を上げるSprintでは、増えたGPU時間をパス別に書く
 
 #### Sprint 22 — 高FPS化（計算と描画の分離）
 - 対象は `play`。`watch` は「1計算=1描画」のまま残す（スクショとテストの再現性のため）。
@@ -170,7 +181,7 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 
 合格条件: 画像がSprint 23と一致する。カメラを回しても物や影が急に消えない。`bench_1k` / `bench_5k` の描画命令数とCPU時間が大きく減っている。
 
-> **ここで一度止まる。** Sprint 21〜24 の数値を1つの表にまとめ、目標値を人間が確定する。
+> Sprint 21〜24 の数値を1つの表にまとめてPRに載せ、仮の目標のまま Sprint 25 へ進む（人間の確定は待たない）。
 
 ### 第2部: 画質
 
@@ -243,14 +254,22 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 - **`stateHash` が変わったので期待値を直す。** 禁止。
 - **ドキュメントに「確認済み」を写す。** 前のSprintの検証文を使い回さず、今回の実行結果だけを書く。
 
-## 7. 止まって人間に聞く条件
+## 7. 止まらずに自分で決めてよいこと／必ず止まること
 
-- 外部ライブラリや素材を追加したい
-- 既存のJSON・CLI・セーブデータの互換性を壊す必要がある
-- `AGENTS.md` の不変条件や `CODING_RULE.md` を変えたい
-- 見た目の好みで決まる選択がある（候補の画像を2〜3枚並べて聞く）
-- 同じ問題の修正に3回失敗した（試したこと・エラー全文・仮説を報告する）
-- 最適化したのに `bench` が速くならない、または遅くなった
+### 止まらずに自分で決めてよいこと
+- 見た目の好み: 今の見た目に近い控えめな案を選び、他の案と画像をPRに書く
+- 性能目標: 仮の目標のまま進める。Sprint 24 では実測の表をPRに載せて続ける
+- 外部ライブラリや外部素材が欲しい: 使わずに自作で進める。環境マップはプログラムで生成する
+- 目標のFPSに届かない: 数値と原因をPRに書いて次へ進む。ただし変更前より遅くなった最適化は取り消す
+- 小さな機能が3回直しても動かない: その部分だけ取り消し、PRに「未実装」と書いて進める
+
+### 必ず止まること（試したこと・エラー全文・必要な判断を書く）
+- ビルド、playtest、CI のどれかが3回直しても通らない
+- `stateHash` が `f3dd4c07d56f5920` から変わり、原因を直せない
+- `--gpu-debug` のエラーを0件にできない
+- 既存のJSON・CLI・セーブデータとの互換性を壊すしかない
+- そのSprintの中心機能が作れず、後のSprintが成り立たない
+- PCの設定変更や、管理者権限が必要になった
 
 ## 8. 進捗の記録
 
@@ -260,8 +279,8 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 
 | Sprint | PR | collector p95 (CPU/GPU ms) | bench_1k p95 | bench_5k p95 | 描画命令数 (1k) | 状態 |
 |---|---|---|---|---|---|---|
-| 21a 測定基盤 | #25 | | | | | 完了 |
-| 21b 計測/bench | | | | | | 未着手（21aマージ後） |
+| 21a 測定基盤 | #25 | | | | | PR作成済み・レビュー待ち |
+| 21b 計測/bench | #26 | frame 3.912 / gpu 0.813 | 7.913 | 50.286 | 4252 | PR作成済み・レビュー待ち |
 | 22 高FPS | | | | | | 未着手 |
 | 23 無駄取り | | | | | | 未着手 |
 | 24 カリング | | | | | | 未着手 |
@@ -272,3 +291,5 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 | 29 環境光 | | | | | | 未着手 |
 | 30 ライト | | | | | | 未着手 |
 | 31 アニメーション | | | | | | 未着手 |
+
+※ 21b の数値は 1920×1080・Release・デバッグなし・600 frames（warmup 120）を3回実行した平均（frameMs はフレーム開始から次のフレーム開始まで）。collector は frameMs p95 / gpuMs p95、bench_1k / bench_5k は frameMs p95 と描画命令数（bench_1k）。bench シーンにテクスチャ/モデルを混ぜたため、現時点では CPU 側（毎フレームのファイル確認・文字列コピー）が支配的（Sprint 23 で改善予定）。

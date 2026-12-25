@@ -39,7 +39,7 @@ public:
   // Builds vertices from the HUD definition + context, uploads the atlas if new glyphs were rasterized, and draws.
   // The caller must have the offscreen color target transitioned to RENDER_TARGET.
   void draw(ID3D12GraphicsCommandList* cmd, int width, int height, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
-            const HudFrameInput& hud, FontAtlas& atlas);
+            const HudFrameInput& hud, FontAtlas& atlas, UINT* outDrawCalls = nullptr, UINT* outTriangles = nullptr);
 
 private:
   static constexpr UINT kRingSlots = 4;

@@ -12,6 +12,11 @@
 #include "scene.h"
 #include "scene_gpu.h"
 
+struct CompletedFrameStats {
+  unsigned long long frameIndex = 0;
+  FrameStats stats;
+};
+
 // Native Windows runtime renderer: owns device/queue/swapchain and presents the scene drawn by SceneGpu.
 // Renders the scene into SceneGpu's offscreen target, copies it to the swapchain, and can read it back
 // to a PNG for automated visual checks.
@@ -23,7 +28,7 @@ public:
   Renderer& operator=(const Renderer&) = delete;
 
   void init(HWND hwnd, int width, int height, const std::string& shaderPath,
-            const GpuDeviceOptions& gpuOptions = GpuDeviceOptions{});
+            const GpuDeviceOptions& gpuOptions = GpuDeviceOptions{}, bool allowTearing = false);
   void shutdown();
   // Drains new D3D12 debug-layer ERROR/CORRUPTION messages to stderr and counts them (no-op without --gpu-debug).
   void pollGpuErrors();
@@ -36,6 +41,21 @@ public:
               std::vector<uint8_t>* grabDownscaled = nullptr, int grabW = 320, int grabH = 180);
   int width() const { return width_; }
   int height() const { return height_; }
+
+  // Sprint 21b: bench/F3 timing helpers. play/watch keep Present(1,0) (vsync enabled by default).
+  void setVsyncEnabled(bool enabled) { vsyncEnabled_ = enabled; }
+  bool vsyncEnabled() const { return vsyncEnabled_; }
+  bool tearingSupported() const { return tearingSupported_; }
+  bool tearingEnabled() const { return tearingEnabled_; }
+  double lastGpuWaitMs() const { return lastGpuWaitMs_; }
+  double lastPresentMs() const { return lastPresentMs_; }
+  double lastCpuRecordMs() const { return lastCpuRecordMs_; }
+  bool hasCompletedStats() const { return hasCompletedStats_; }
+  const FrameStats& lastCompletedStats() const { return lastCompletedStats_; }
+  unsigned long long lastCompletedFrameIndex() const { return lastCompletedFrameIndex_; }
+  // Waits for all recorded frames to finish (used at bench end / shutdown) and returns remaining timestamp stats.
+  void waitIdle();
+  std::vector<CompletedFrameStats> takePendingStats();
 
 private:
   static constexpr int kFrames = 2;
@@ -66,4 +86,19 @@ private:
   D3D12_RESOURCE_STATES bbState_[kFrames]{};
   SceneGpu scene_;
   bool initialized_ = false;
+
+  // Sprint 21b timing / stats state.
+  bool vsyncEnabled_ = true;
+  bool tearingSupported_ = false;
+  bool tearingEnabled_ = false;
+  double lastGpuWaitMs_ = 0.0;
+  double lastPresentMs_ = 0.0;
+  double lastCpuRecordMs_ = 0.0;
+  bool hasCompletedStats_ = false;
+  FrameStats lastCompletedStats_{};
+  unsigned long long lastCompletedFrameIndex_ = 0;
+  unsigned long long recordCounter_ = 0;
+  bool pendingValid_[kFrames]{};
+  UINT pendingSlot_[kFrames]{};
+  unsigned long long pendingFrame_[kFrames]{};
 };

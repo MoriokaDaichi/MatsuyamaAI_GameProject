@@ -15,6 +15,24 @@
 class HudGpu;
 class FontAtlas;
 
+// GPU timing for one rendered frame (Sprint 21b). Times are milliseconds from D3D12 timestamp queries.
+struct GpuPassTimes {
+  float shadowMs = 0.0f;
+  float opaqueMs = 0.0f;
+  float transparentMs = 0.0f;
+  float particleMs = 0.0f;
+  float postMs = 0.0f;
+  float hudMs = 0.0f;
+  float totalMs = 0.0f;
+  bool valid = false;
+};
+
+struct FrameStats {
+  GpuPassTimes gpu;
+  unsigned int drawCalls = 0;
+  unsigned int triangles = 0;
+};
+
 // Draws the scene's DrawItem list into an internal offscreen color target (Direct3D 12).
 // Shared by the native runtime (AIEngine.exe) and the Studio editor (AIEngineStudio.exe).
 //
@@ -46,6 +64,12 @@ public:
   int width() const { return width_; }
   int height() const { return height_; }
   bool initialized() const { return initialized_; }
+
+  // Sprint 21b: GPU timestamp statistics. record() resolves timestamps into a readback buffer for its ring slot.
+  // Call readSlotStats() only after the fence for that slot has completed (no GPU wait inside).
+  UINT lastRecordedSlot() const { return lastSlot_; }
+  bool readSlotStats(UINT slot, FrameStats& out) const;
+  bool gpuTimingEnabled() const { return timingEnabled_; }
 
 private:
   struct MeshGPU {
@@ -141,6 +165,18 @@ private:
   Microsoft::WRL::ComPtr<ID3D12Resource> frameCB_;
   float* frameCbMapped_ = nullptr;
   UINT frameSlot_ = 0;
+
+  // Sprint 21b: GPU timestamps (6 passes x 2 timestamps per frame slot, 4-slot ring, 256-byte aligned slots).
+  static constexpr UINT kTimestampCount = 12;
+  static constexpr UINT kTimestampSlotBytes = 256;
+  Microsoft::WRL::ComPtr<ID3D12QueryHeap> timestampHeap_;
+  Microsoft::WRL::ComPtr<ID3D12Resource> timestampReadback_;
+  UINT8* timestampMapped_ = nullptr;
+  UINT64 timestampFreq_ = 0;
+  bool timingEnabled_ = false;
+  UINT lastSlot_ = 0;
+  UINT slotDrawCalls_[4]{};
+  UINT slotTriangles_[4]{};
 
   // Synchronous upload command objects (textures / models).
   Microsoft::WRL::ComPtr<ID3D12CommandAllocator> uploadAlloc_;

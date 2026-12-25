@@ -1,5 +1,8 @@
 #include "renderer.h"
 
+#include <dxgi1_5.h>
+
+#include <chrono>
 #include <cstdio>
 #include <stdexcept>
 
@@ -9,6 +12,12 @@
 using Microsoft::WRL::ComPtr;
 
 namespace {
+
+using SteadyClock = std::chrono::steady_clock;
+
+double msBetween(SteadyClock::time_point a, SteadyClock::time_point b) {
+  return std::chrono::duration<double, std::milli>(b - a).count();
+}
 
 std::string hrText(HRESULT hr) {
   char buf[32];
@@ -81,10 +90,21 @@ void Renderer::pollGpuErrors() {
 }
 
 void Renderer::init(HWND hwnd, int width, int height, const std::string& shaderPath,
-                    const GpuDeviceOptions& gpuOptions) {
+                    const GpuDeviceOptions& gpuOptions, bool allowTearing) {
   shutdown();
   width_ = width;
   height_ = height;
+  vsyncEnabled_ = true;
+  tearingSupported_ = false;
+  tearingEnabled_ = false;
+  lastGpuWaitMs_ = 0.0;
+  lastPresentMs_ = 0.0;
+  lastCpuRecordMs_ = 0.0;
+  hasCompletedStats_ = false;
+  lastCompletedStats_ = FrameStats{};
+  lastCompletedFrameIndex_ = 0;
+  recordCounter_ = 0;
+  for (int i = 0; i < kFrames; ++i) pendingValid_[i] = false;
 
   // --- Factory + device + queue (shared helper: debug layer, high-performance GPU, WARP)
   GpuDevice gpu;
@@ -96,6 +116,17 @@ void Renderer::init(HWND hwnd, int width, int height, const std::string& shaderP
   adapterName_ = gpu.adapterName;
   debugLayerActive_ = gpu.debugLayerActive;
   gpuErrorCount_ = 0;
+
+  // Tearing support is queried once; only bench requests ALLOW_TEARING (play/watch keep Present(1,0)).
+  {
+    ComPtr<IDXGIFactory5> factory5;
+    if (SUCCEEDED(factory_.As(&factory5))) {
+      BOOL allow = FALSE;
+      if (SUCCEEDED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allow, sizeof(allow))))
+        tearingSupported_ = (allow == TRUE);
+    }
+    tearingEnabled_ = allowTearing && tearingSupported_;
+  }
 
   D3D12_COMMAND_QUEUE_DESC qd{};
   qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
@@ -116,7 +147,7 @@ void Renderer::init(HWND hwnd, int width, int height, const std::string& shaderP
   scd.Scaling = DXGI_SCALING_STRETCH;
   scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
   scd.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
-  scd.Flags = 0;
+  scd.Flags = tearingEnabled_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
   ComPtr<IDXGISwapChain1> sc1;
   check(factory_->CreateSwapChainForHwnd(queue_.Get(), hwnd, &scd, nullptr, nullptr, sc1.GetAddressOf()),
         "CreateSwapChainForHwnd");
@@ -187,6 +218,34 @@ void Renderer::shutdown() {
   device_.Reset();
   factory_.Reset();
   fenceValue_ = 0;
+  for (int i = 0; i < kFrames; ++i) pendingValid_[i] = false;
+  hasCompletedStats_ = false;
+  tearingEnabled_ = false;
+  tearingSupported_ = false;
+  vsyncEnabled_ = true;
+}
+
+void Renderer::waitIdle() {
+  if (!fence_) return;
+  for (int i = 0; i < kFrames; ++i) {
+    if (frameFence_[i] != 0) waitForFence(frameFence_[i]);
+  }
+}
+
+std::vector<CompletedFrameStats> Renderer::takePendingStats() {
+  std::vector<CompletedFrameStats> out;
+  for (int i = 0; i < kFrames; ++i) {
+    if (!pendingValid_[i]) continue;
+    FrameStats st;
+    if (scene_.readSlotStats(pendingSlot_[i], st)) {
+      out.push_back(CompletedFrameStats{pendingFrame_[i], st});
+      lastCompletedStats_ = st;
+      lastCompletedFrameIndex_ = pendingFrame_[i];
+      hasCompletedStats_ = true;
+    }
+    pendingValid_[i] = false;
+  }
+  return out;
 }
 
 void Renderer::render(const CameraState& cam, const RenderCfg& rc, const std::vector<DrawItem>& items,
@@ -195,7 +254,20 @@ void Renderer::render(const CameraState& cam, const RenderCfg& rc, const std::ve
   if (!initialized_) throw std::runtime_error("renderer not initialized");
 
   const int idx = (int)swap_->GetCurrentBackBufferIndex();
+  const SteadyClock::time_point waitStart = SteadyClock::now();
   waitForFence(frameFence_[idx]);
+  // The backbuffer fence guarantees the frame that previously used this slot has finished on the GPU.
+  if (pendingValid_[idx]) {
+    FrameStats st;
+    if (scene_.readSlotStats(pendingSlot_[idx], st)) {
+      lastCompletedStats_ = st;
+      lastCompletedFrameIndex_ = pendingFrame_[idx];
+      hasCompletedStats_ = true;
+    }
+    pendingValid_[idx] = false;
+  }
+  const SteadyClock::time_point afterWait = SteadyClock::now();
+  lastGpuWaitMs_ = msBetween(waitStart, afterWait);
   check(allocators_[idx]->Reset(), "command allocator Reset");
   check(cmd_->Reset(allocators_[idx].Get(), nullptr), "command list Reset");
 
@@ -274,9 +346,18 @@ void Renderer::render(const CameraState& cam, const RenderCfg& rc, const std::ve
     readback_->Unmap(0, &range);
   }
 
-  const HRESULT hrp = swap_->Present(1, 0);
+  const SteadyClock::time_point beforePresent = SteadyClock::now();
+  lastCpuRecordMs_ = msBetween(afterWait, beforePresent);
+  const UINT syncInterval = vsyncEnabled_ ? 1u : 0u;
+  const UINT presentFlags = (!vsyncEnabled_ && tearingEnabled_) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+  const HRESULT hrp = swap_->Present(syncInterval, presentFlags);
+  const SteadyClock::time_point afterPresent = SteadyClock::now();
+  lastPresentMs_ = msBetween(beforePresent, afterPresent);
   if (FAILED(hrp)) throw std::runtime_error("Present failed (HRESULT " + hrText(hrp) + ")");
   const UINT64 sig = ++fenceValue_;
   check(queue_->Signal(fence_.Get(), sig), "fence Signal");
   frameFence_[idx] = sig;
+  pendingSlot_[idx] = scene_.lastRecordedSlot();
+  pendingFrame_[idx] = recordCounter_++;
+  pendingValid_[idx] = true;
 }

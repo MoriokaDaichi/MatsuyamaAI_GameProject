@@ -102,6 +102,7 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 | `AIEngine.exe validate [--scene <file>] [--strict] [--report <file>]` | シーン検証。エラー 0 で終了コード 0（`--strict` は警告も不合格）。`--scene` はカレント相対のソースを優先 |
 | `AIEngine.exe image-diff <a.png> <b.png> [--threshold <mean>] [--report <file>] [--diff <out.png>]` | 2 画像のピクセル差分（平均絶対差・RMSE・変更率・変更 bbox）。閾値は meanAbsDiff（既定 2.5 / 0..255） |
 | `AIEngine.exe mcp` | Model Context Protocol サーバー（stdin/stdout、改行区切り JSON-RPC 2.0）。ツール: `validate_scene`, `run_playtest`, `capture_screenshot`, `image_diff`, `read_scene` |
+| `AIEngine.exe bench [options]` | 固定フレームの性能計測（垂直同期OFF・対応時は `ALLOW_TEARING`、フレームペーシングなし）。`--scene`, `--bot`, `--frames`（既定 600）, `--warmup`（既定 120）, `--width`/`--height`（描画解像度、既定 1280×720。ウィンドウは 1280×720 のまま）, `--report`, `--gpu-debug`, `--warp`。終了コードは正常計測 0、GPUエラー・例外 1（クリア成否は影響しない） |
 | `AIEngine.exe --help` | 使い方 |
 
 - `--bot <greedy|idle|wander>`（既定: `greedy`）
@@ -116,6 +117,9 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - `--gpu-debug` … D3D12 デバッグレイヤーを有効化（`play` / `watch` / Studio）。`ID3D12InfoQueue` の ERROR/CORRUPTION を毎フレーム読み出して標準エラーへ出し、1 件でもあれば終了コード 1（`[gpu-error] GPUエラーが N 件検出されたため終了します…`）。起動時・終了時のエラーも読む。Windows の「グラフィックス ツール」が必要で、無い場合は案内を出して停止する
 - `--warp` … WARP（ソフトウェア GPU）を使う（`play` / `watch` / Studio）
 - GPU は `IDXGIFactory6::EnumAdapterByGpuPreference` で高性能 GPU を優先して選び、起動時に `[gpu] <GPU名>  debugLayer=on|off` を表示する（使えない環境では従来の列挙へフォールバック）
+- `bench` は `frameMs`（全体）、`cpuWorkMs`（計算と命令記録）、`gpuWaitMs`（フェンス待ち）、`presentMs`、`gpuMs`（影・不透明・半透明・粒子・ポスト・HUD のパス別と合計）を計測し、平均・p50・p95・p99・最大、描画命令数、三角形数、GPU名、解像度、Release/Debug、デバッグ有無、WARP有無を JSON レポートに出力する（GPU時間は `D3D12_QUERY_TYPE_TIMESTAMP`、完了済みフレームのみ読み出し）
+- 負荷用シーンは `tools\make_bench_scenes.ps1` で生成する（`scenes\bench_1k.json` = 1,000エンティティ、`scenes\bench_5k.json` = 5,000エンティティ、固定シード、約半分がカメラ外）。`bench_1k` / `bench_5k` は `--bot idle` で測る
+- F3 デバッグ表示（Studio はデバッグ表示）に `cpu` / `gpu` 時間、`draws`（描画命令数）、`tris`（三角形数）を追加
 
 ### 物理・カメラ・トリガー・入力リプレイ（Sprint 2）
 
@@ -151,7 +155,7 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
     - `read_scene {scene?}` → シーン JSON の生テキスト
   - MCP クライアント側の設定例: `command` = `AIEngine.exe` のフルパス、`args` = `["mcp"]`、`cwd` = `AIEngine` フォルダ。シーン相対パスはカレント（`AIEngine/`）優先で解決。
 - **デバッグオーバーレイ / GIF 録画**
-  - F3（play / watch）または `--overlay`、Studio は「デバッグ情報 (FPS/座標)」で、HUD と同じ 2D パスに `FPS / frame / t / player pos / vel / grounded / orbs / cleared / triggers / contacts / sounds / camera / audio voices / mode` を表示（`HudFrameInput::debugLines`）。
+  - F3（play / watch）または `--overlay`、Studio は「デバッグ情報 (FPS/座標)」で、HUD と同じ 2D パスに `FPS / frame / t / player pos / vel / grounded / orbs / cleared / triggers / contacts / sounds / camera / audio voices / mode` と Sprint 21b の `cpu / gpu / draws / tris` を表示（`HudFrameInput::debugLines`）。
   - `--gif <file> [--gif-fps <n>]` で 320×180 のアニメーション GIF を録画（60/gifFps フレームごと + 最終フレーム、最大 900 フレーム）。固定 RGB332 パレット + 内蔵 GIF89a/LZW エンコーダ、NETSCAPE2.0 で無限ループ。Windows の画像デコーダで 44 フレーム GIF のデコードを確認済み。
 - **クラッシュレポート** — `installCrashHandler()` を `AIEngine.exe` / `AIEngineStudio.exe` の起動時に設定。未処理例外で `reports/crash_<app>_<YYYYMMDD_HHMMSS>.txt` に例外コード・例外アドレス（モジュール+オフセット）・アクセス違反の read/write とアドレス・レジスタ・スタックトレース（モジュール+オフセット）を書き出す。`AIEngine.exe --crash-test` で意図的にアクセス違反を起こして配線を検証できる（終了コード 0xC0000005）。
 - **Steamworks 差し込み口** — `SteamBridge` は `steam_api64.dll` を実行時 LoadLibrary し、`SteamAPI_Init` / `SteamAPI_Shutdown` / `SteamAPI_RunCallbacks` / `SteamAPI_SteamUserStats` / `SteamAPI_ISteamUserStats_SetAchievement` / `StoreStats` を GetProcAddress。DLL が無ければ `steam_api64.dll not found (Steam disabled)` と表示して通常どおり動作。プレイ/ watch 実行時に初回収集で `ACH_FIRST_ORB`、クリアで `ACH_COLLECTOR_CLEAR` を解除する。実 SDK の組み込みは未実施（差し込み口のみ）。
