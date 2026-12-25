@@ -29,6 +29,9 @@ struct GltfPrimitive {
   int normalTextureIndex = -1;  // normalTexture source index (-1 = none; glTF +Y up convention, flipped on upload-to-shader side)
   int ormTextureIndex = -1;     // metallicRoughness texture (G=roughness, B=metallic, R=AO when ORM-packed)
   bool ormHasAo = false;        // true when occlusionTexture uses the same image (glTF leaves R undefined otherwise)
+  // Sprint 24: local-space bounding sphere computed at load time (used for frustum / shadow culling).
+  float boundCenter[3] = {0.0f, 0.0f, 0.0f};
+  float boundRadius = 0.0f;
 };
 
 struct GltfInstance {

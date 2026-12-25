@@ -96,13 +96,13 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 
 | コマンド | 説明 |
 |---|---|
-| `AIEngine.exe [play] [--scene <file>] [--lang <ja\|en>] [--load-save <file>]` | 手動プレイ。タイトル画面 → Space/Enter でスタート。WASD/矢印: 移動、Space: ジャンプ、Q/E: カメラ回転、P: ポーズ、R: リセット、F5: セーブ、F9: ロード、F3: デバッグ表示、Esc: 終了。`--overlay` / `--gif <file> [--gif-fps <n>]` / `--gpu-debug` / `--warp` 対応。ゲームパッド対応（左スティック / 右スティック / A / Start） |
-| `AIEngine.exe watch [options]` | 可視オートプレイ（60Hz 実時間）。`--bot`, `--frames`, `--shots <dir>`, `--shot-every <n>`, `--report`, `--log`, `--log-every`, `--input`, `--record-input`, `--lang`, `--load-save`, `--save-state`, `--overlay`, `--gif <file>`, `--gif-fps <n>`, `--gpu-debug`, `--warp` |
+| `AIEngine.exe [play] [--scene <file>] [--lang <ja\|en>] [--load-save <file>]` | 手動プレイ。タイトル画面 → Space/Enter でスタート。WASD/矢印: 移動、Space: ジャンプ、Q/E: カメラ回転、P: ポーズ、R: リセット、F5: セーブ、F9: ロード、F3: デバッグ表示、Esc: 終了。`--overlay` / `--gif <file> [--gif-fps <n>]` / `--gpu-debug` / `--warp` / `--no-cull` 対応。ゲームパッド対応（左スティック / 右スティック / A / Start） |
+| `AIEngine.exe watch [options]` | 可視オートプレイ（60Hz 実時間）。`--bot`, `--frames`, `--shots <dir>`, `--shot-every <n>`, `--report`, `--log`, `--log-every`, `--input`, `--record-input`, `--lang`, `--load-save`, `--save-state`, `--overlay`, `--gif <file>`, `--gif-fps <n>`, `--gpu-debug`, `--warp`, `--no-cull` |
 | `AIEngine.exe sim [options]` | ヘッドレス自動テスト（最速・決定論的）。`--shots` 以外は watch と同じ。合格で終了コード 0、不合格で 1 |
 | `AIEngine.exe validate [--scene <file>] [--strict] [--report <file>]` | シーン検証。エラー 0 で終了コード 0（`--strict` は警告も不合格）。`--scene` はカレント相対のソースを優先 |
 | `AIEngine.exe image-diff <a.png> <b.png> [--threshold <mean>] [--report <file>] [--diff <out.png>]` | 2 画像のピクセル差分（平均絶対差・RMSE・変更率・変更 bbox）。閾値は meanAbsDiff（既定 2.5 / 0..255） |
 | `AIEngine.exe mcp` | Model Context Protocol サーバー（stdin/stdout、改行区切り JSON-RPC 2.0）。ツール: `validate_scene`, `run_playtest`, `capture_screenshot`, `image_diff`, `read_scene` |
-| `AIEngine.exe bench [options]` | 固定フレームの性能計測（垂直同期OFF・対応時は `ALLOW_TEARING`、フレームペーシングなし）。`--scene`, `--bot`, `--frames`（既定 600）, `--warmup`（既定 120）, `--width`/`--height`（描画解像度、既定 1280×720。ウィンドウは 1280×720 のまま）, `--report`, `--gpu-debug`, `--warp`。終了コードは正常計測 0、GPUエラー・例外 1（クリア成否は影響しない） |
+| `AIEngine.exe bench [options]` | 固定フレームの性能計測（垂直同期OFF・対応時は `ALLOW_TEARING`、フレームペーシングなし）。`--scene`, `--bot`, `--frames`（既定 600）, `--warmup`（既定 120）, `--width`/`--height`（描画解像度、既定 1280×720。ウィンドウは 1280×720 のまま）, `--report`, `--gpu-debug`, `--warp`, `--no-cull`。終了コードは正常計測 0、GPUエラー・例外 1（クリア成否は影響しない） |
 | `AIEngine.exe --help` | 使い方 |
 
 - `--bot <greedy|idle|wander>`（既定: `greedy`）
@@ -116,13 +116,15 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - `--save-state <file>` … 実行終了時のシミュレーション状態をセーブファイルとして書き出し（`watch` / `sim`）。再開テストや AI の途中検証に使う
 - `--gpu-debug` … D3D12 デバッグレイヤーを有効化（`play` / `watch` / Studio）。`ID3D12InfoQueue` の ERROR/CORRUPTION を毎フレーム読み出して標準エラーへ出し、1 件でもあれば終了コード 1（`[gpu-error] GPUエラーが N 件検出されたため終了します…`）。起動時・終了時のエラーも読む。Windows の「グラフィックス ツール」が必要で、無い場合は案内を出して停止する
 - `--warp` … WARP（ソフトウェア GPU）を使う（`play` / `watch` / Studio）
+- `--no-cull` … 視錐台カリング（カメラ側と影のライト側の両方）を無効にして画像を比較する（`play` / `watch` / `bench`）。インスタンシングは有効のまま
 - GPU は `IDXGIFactory6::EnumAdapterByGpuPreference` で高性能 GPU を優先して選び、起動時に `[gpu] <GPU名>  debugLayer=on|off` を表示する（使えない環境では従来の列挙へフォールバック）
 - `play` は Sprint 22 で計算と描画を分離: 1/60 秒固定ステップを実時間アキュムレータで最大4回/描画進め、描画は直前と現在を補間（`buildDrawList(out, alpha)` / `interpolatedCamera(alpha)`）。`settings.json` の `vsync`（既定 true）と `fpsLimit`（既定 0=無制限）で垂直同期・FPS上限を設定でき、Studio の設定タブからも変更可能。`watch` は従来どおり1計算=1描画
 - `bench` は `frameMs`（全体）、`cpuWorkMs`（計算と命令記録）、`gpuWaitMs`（フェンス待ち）、`presentMs`、`gpuMs`（影・不透明・半透明・粒子・ポスト・HUD のパス別と合計）を計測し、平均・p50・p95・p99・最大、描画命令数、三角形数、GPU名、解像度、Release/Debug、デバッグ有無、WARP有無を JSON レポートに出力する（GPU時間は `D3D12_QUERY_TYPE_TIMESTAMP`、完了済みフレームのみ読み出し）
 - 負荷用シーンは `tools\make_bench_scenes.ps1` で生成する（`scenes\bench_1k.json` = 1,000エンティティ、`scenes\bench_5k.json` = 5,000エンティティ、固定シード、約半分がカメラ外）。`bench_1k` / `bench_5k` は `--bot idle` で測る
 - F3 デバッグ表示（Studio はデバッグ表示）に `cpu` / `gpu` 時間、`draws`（描画命令数）、`tris`（三角形数）を追加
-- bench レポートに `cpuWorkBreakdown`（`simMs` / `buildDrawListMs` / `fileCheckMs` / `otherRecordMs`）と `gpuResources`（`srvSlotsInUse` / `textureResources` / `modelResources` / `textureReloads` / `modelReloads` / `shaderReloads`）を追加（Sprint 23）
+- bench レポートに `cpuWorkBreakdown`（`simMs` / `buildDrawListMs` / `fileCheckMs` / `otherRecordMs`）と `gpuResources`（`srvSlotsInUse` / `textureResources` / `modelResources` / `textureReloads` / `modelReloads` / `shaderReloads`）を追加（Sprint 23）。Sprint 24 で `culled`（`view` / `shadow` のカリング数 `{mean,max}`）と `culling`（bool）を追加
 - Sprint 23: テクスチャ・モデルのファイル確認を 0.5 秒キャッシュ、DrawItem を整数ハンドル化、SRV ヒープ 2048 化＋フェンス完了後の SRV 枠・リソース再利用、VB/IB の DEFAULT ヒープ化、シーン読み込み時の一括先読み（`preloadScene`）。ランタイムにもシェーダーホットリロードを追加（0.5 秒ごとに mtime 確認、両フェンス完了後に再初期化）。`SceneGpu::init` は全構築成功時のみ差し替えるトランザクション方式で、壊れたシェーダーでは旧パイプラインのまま継続しエラーを1回だけ表示（次回保存時に再試行）。Studio の `preloadScene` 失敗も1回だけ表示しシーン変更まで再試行しない
+- Sprint 24: 境界球による視錐台カリング（カメラ用と影用は別判定。glTF は読み込み時に境界球を計算し、非一様スケールは最大倍率で保守的に拡大）。同じメッシュ・同じ素材の不透明物（手続きメッシュと glTF パート）と加算パーティクルを 4 スロットのインスタンス用 StructuredBuffer にまとめて `DrawInstanced` / `DrawIndexedInstanced` で描画。半透明は奥から手前の順を維持。`--no-cull` で ON/OFF の画像比較が可能
 
 ### 物理・カメラ・トリガー・入力リプレイ（Sprint 2）
 
