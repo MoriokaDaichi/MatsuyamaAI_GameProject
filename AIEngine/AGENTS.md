@@ -214,3 +214,9 @@ tools\studio.bat                    :: Studio を AIEngine/ から起動（build
 - `validate.cpp`: solid かつ `fabs(yawDeg) % 360 > 0.01` のとき「軸平行コライダーのため描画と衝突がずれる」warning、player で yawDeg != 0 のとき「無視される」warning。
 - `studio.cpp` トランスフォーム欄に `SliderFloat("初期回転 (yawDeg)", -180..180, AlwaysClamp)`。デモは `robot` に `yawDeg: 24.0`（solid でないモデルのため warning なし）。crates は solid なので yaw を付けず。
 - 検証: build OK、playtest ALL OK（hash f3dd4c07d56f5920・628 フレーム）、validate --strict PASS、portability OK、`watch --frames 12` スクショ確認（ロボットが 24° 回転）。
+
+## Sprint 26 メモ（パーティクルの重力・抗力・フェードアウト）
+- `EntityDef::emitGravity`（既定 0、-30..30）・`emitDrag`（既定 0、0..10）。`Particle` にも `gravity`/`drag` を保持。scene.cpp は emitter の `gravity`/`drag` を parse（範囲外 throw）/save（非 0 のみ出力）、validate も範囲 error。Studio のパーティクル欄に重力・抗力 DragFloat（AlwaysClamp）。
+- `Game::updateParticles`: 速度に `vel *= max(0, 1 - drag*dt)`、`vel.y += gravity*dt` を適用してから位置積分。`buildDrawList` のスプライト色/発光に `(1 - t)^2` フェードを乗算。
+- collector: motes_center `drag:0.8`、motes_warm `gravity:-0.12, drag:0.5`。
+- 検証: build OK、playtest ALL OK（hash f3dd4c07d56f5920・628 フレーム）、validate --strict PASS、portability OK、`watch --frames 90` 描画確認、負例 drag=20 でロードエラー exit 1。

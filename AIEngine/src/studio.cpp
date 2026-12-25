@@ -1392,7 +1392,9 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
         changed |= ImGui::DragFloat("粒サイズ", &e.emitSize, 0.005f, 0.005f, 3.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
         changed |= ImGui::DragFloat("上昇速度 (rise)", &e.emitRise, 0.02f, -10.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
         changed |= ImGui::DragFloat("発生半径", &e.emitRadius, 0.01f, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-        ImGui::TextDisabled("色は上のマテリアル設定 (ベースカラー/発光色) を継承。最大 512 粒");
+        changed |= ImGui::DragFloat("重力 (gravity)", &e.emitGravity, 0.05f, -30.0f, 30.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        changed |= ImGui::DragFloat("抗力 (drag)", &e.emitDrag, 0.02f, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::TextDisabled("色は上のマテリアル設定 (ベースカラー/発光色) を継承。寿命でフェードアウト。最大 512 粒");
       }
     }
 

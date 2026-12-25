@@ -78,6 +78,8 @@ struct Particle {
   float life = 1.0f;
   float size = 0.1f;
   float phase = 0.0f;
+  float gravity = 0.0f;
+  float drag = 0.0f;
 };
 
 struct Entity {
