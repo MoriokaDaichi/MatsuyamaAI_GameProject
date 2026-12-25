@@ -40,6 +40,11 @@ jobs:
         shell: cmd
         run: build\bin\AIEngine.exe sim --input reports\greedy_input.json --report reports\replay_report.json
 
+      - name: Render smoke test on software GPU (shaders + pipelines, 10 frames)
+        shell: cmd
+        timeout-minutes: 10
+        run: build\bin\AIEngine.exe bench --warp --warmup 0 --frames 10 --scene scenes\collector.json --report reports\bench_warp.json
+
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
