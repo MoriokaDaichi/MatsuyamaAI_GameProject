@@ -1233,9 +1233,12 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
                     const D3D12_CPU_DESCRIPTOR_HANDLE* srvCpu) {
   // Transactional reload: build everything into a fresh instance and only swap it in on success.
   // On failure the candidate is destroyed and the current shaders/resources keep rendering.
+  // cullingEnabled_ is runtime state (set by Renderer::setCullingEnabled for --no-cull), so keep it across re-init.
+  const bool keepCulling = cullingEnabled_;
   SceneGpu candidate;
   candidate.initFresh(device, queue, width, height, shaderPath, srvCpu);
   swapWith(candidate);
+  cullingEnabled_ = keepCulling;
   candidate.shutdown();
 }
 
@@ -1949,44 +1952,42 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     if (it.grid || it.sprite || it.opacity < 0.999f) continue;  // floor/particles/transparent objects do not cast shadows
     if (it.modelId >= 0) {
       const int mi = ensureModelId(it.modelId);
-      if (mi >= 0) {
-        const ModelEntry& me = *models_[mi];
-        const XMMATRIX entM = entityMatrix(it);
-        const float ms = entityMaxScale(it);
-        for (const ModelInstance& inst : me.instances) {
-          if (inst.part < 0 || inst.part >= static_cast<int>(me.parts.size())) continue;
-          const XMVECTOR c = XMVector3Transform(
-              XMVectorSet(inst.boundCenter[0], inst.boundCenter[1], inst.boundCenter[2], 1.0f), entM);
-          if (!sphereVisible(lightPlanes, XMVectorGetX(c), XMVectorGetY(c), XMVectorGetZ(c), inst.boundRadius * ms,
-                             kShadowCullMargin)) {
-            ++frameCulledShadow;
-            continue;
-          }
-          const ModelPartKey key{mi, inst.part};
-          int gi = -1;
-          const auto fit = shadowModelMap.find(key);
-          if (fit == shadowModelMap.end()) {
-            gi = static_cast<int>(shadowGroups.size());
-            ShadowGroup g;
-            g.isModel = true;
-            g.modelIndex = mi;
-            g.partIndex = inst.part;
-            shadowGroups.push_back(g);
-            shadowModelMap.emplace(key, gi);
-          } else {
-            gi = fit->second;
-          }
-          shadowGroups[gi].count++;
-          InstanceData data{};
-          XMStoreFloat4x4(&data.model, XMLoadFloat4x4(&inst.matrix) * entM);
-          shadowInstanceScratch_.push_back(data);
-          instanceOwnerScratch_.push_back(static_cast<UINT>(gi));
+      if (mi < 0) continue;  // failed models do not cast shadows (same as Sprint 23 / the overflow path)
+      const ModelEntry& me = *models_[mi];
+      const XMMATRIX entM = entityMatrix(it);
+      const float ms = entityMaxScale(it);
+      for (const ModelInstance& inst : me.instances) {
+        if (inst.part < 0 || inst.part >= static_cast<int>(me.parts.size())) continue;
+        const XMVECTOR c = XMVector3Transform(
+            XMVectorSet(inst.boundCenter[0], inst.boundCenter[1], inst.boundCenter[2], 1.0f), entM);
+        if (!sphereVisible(lightPlanes, XMVectorGetX(c), XMVectorGetY(c), XMVectorGetZ(c), inst.boundRadius * ms,
+                           kShadowCullMargin)) {
+          ++frameCulledShadow;
+          continue;
         }
-        continue;
+        const ModelPartKey key{mi, inst.part};
+        int gi = -1;
+        const auto fit = shadowModelMap.find(key);
+        if (fit == shadowModelMap.end()) {
+          gi = static_cast<int>(shadowGroups.size());
+          ShadowGroup g;
+          g.isModel = true;
+          g.modelIndex = mi;
+          g.partIndex = inst.part;
+          shadowGroups.push_back(g);
+          shadowModelMap.emplace(key, gi);
+        } else {
+          gi = fit->second;
+        }
+        shadowGroups[gi].count++;
+        InstanceData data{};
+        XMStoreFloat4x4(&data.model, XMLoadFloat4x4(&inst.matrix) * entM);
+        shadowInstanceScratch_.push_back(data);
+        instanceOwnerScratch_.push_back(static_cast<UINT>(gi));
       }
-      // Failed model -> draw a cube of the same size in the shadow pass as well.
+      continue;
     }
-    const MeshKind kind = it.modelId < 0 ? it.mesh : MeshKind::Cube;
+    const MeshKind kind = it.mesh;
     const float r = kMeshBoundRadius[static_cast<int>(kind)] * entityMaxScale(it);
     if (!sphereVisible(lightPlanes, it.pos.x, it.pos.y, it.pos.z, r, kShadowCullMargin)) {
       ++frameCulledShadow;
