@@ -35,7 +35,7 @@ tools\studio.bat                    :: Studio を AIEngine/ から起動（build
 - 終了コード: `sim`/`watch` は合格 0、不合格 1、引数エラー 2。
 
 ## ソース構成（Sprint 0 以降）
-- `aie_core` 静的ライブラリ: `json`, `scene`, `validate`, `image_diff`, `crashlog`, `gif`, `steam_bridge`, `mcp_server`, `game`, `input`, `bot`, `platform_win32`, `png`, `gltf_loader`, `physics`, `localization`, `settings`, `savegame`, `audio`, `font_atlas`, `hud_gpu`, `gpu_device`, `scene_gpu`, `renderer`
+- `aie_core` 静的ライブラリ: `json`, `scene`, `validate`, `image_diff`, `crashlog`, `gif`, `steam_bridge`, `mcp_server`, `game`, `input`, `bot`, `platform_win32`, `png`, `gltf_loader`, `physics`, `localization`, `settings`, `savegame`, `audio`, `font_atlas`, `hud_gpu`, `gpu_device`, `asset_ids`, `scene_gpu`, `renderer`
 - `imgui` 静的ライブラリ: `third_party/imgui/` の必要ファイルのみ（Win32 + DX12 バックエンド）。`/w` で警告抑止
 - `AIEngine.exe`: `src/main.cpp` のみ（ランタイム CLI）
 - `AIEngineStudio.exe`: `src/studio.cpp` のみ（GUI、`WIN32_EXECUTABLE` + `/ENTRY:mainCRTStartup`）
@@ -237,3 +237,14 @@ tools\studio.bat                    :: Studio を AIEngine/ から起動（build
 - `settings.json` に `vsync`（既定 true）と `fpsLimit`（既定 0=無制限）を追加。Studio 設定タブで編集可能。`Renderer::init(..., allowTearing=true)` + `setVsyncEnabled(settings.vsync)` を play で使用し、垂直同期OFF時は対応環境で `ALLOW_TEARING`。FPS上限は `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`（不可なら sleep）で待つ。
 - 検証: 同入力（D を 2 秒保持）で fpsLimit 30/60/144/無制限の移動距離は 13.977 / 14.033 / 13.977 / 14.033（差はタイマー・保存タイミング程度）。0-step フレームでの Space 押下（8ms）は 3 回とも y=1.175 で空中になり、ジャンプが1回伝わった。build / playtest ALL OK（hash f3dd4c07d56f5920）/ validate PASS / --gpu-debug（watch/play/Studio）エラー0件。
 - 交互測定（collector 1080p、600 frames、warmup 120、5回交互、安定した再測定バッチ）: 変更前→変更後 frameMs p50 中央値 0.588→0.535ms、p95 中央値 1.034→1.217ms（1回目バッチは変更前 p50 最大/最小=2.198 で不安定のため再測定）。144Hz の滑らかさは未確認（人間が確認）。
+
+## Sprint 23 メモ（毎フレームの無駄取り・アセットハンドル・SRV再利用）
+- D: テクスチャ・モデルのファイル確認を 0.5 秒キャッシュ（`nextCheck`）。失敗エントリは増やさず `nextCheck` だけ更新。
+- E: `asset_ids.*` を新設し、`Game::load()` で `EntityDef` に整数ハンドル（texture/normal/orm/model ID）を割り当て。`DrawItem` から `std::string` を削除。`SceneGpu::ensureTextureId` / `ensureModelId` は ID キャッシュ（fallbackSrv ごとに分離）で文字列比較・結合を回避。
+- J: `kSrvHeapSize=2048`、フリーリストで SRV 枠を再利用。再読み込み時は旧テクスチャ／モデル（モデル内 `<model:...>` テクスチャ含む）を `retiredTextures_` / `retiredModels_` に退避し、Renderer は `frameFence_[idx]`（2フレーム）、Studio は `dx.lastSignaled`（1フレーム）の完了後に `collectGarbage()` で解放（waitIdle 不使用）。失敗時の SRV 枠返却、モデル内画像の失敗時解放、更新時刻の統一（内側の nextCheck を共有）も対応。
+- G: 手続きメッシュ・glTFモデルの VB/IB をステージング経由で DEFAULT ヒープへ移動（`uploadBufferToDefault`）。HUD の頂点バッファは UPLOAD のまま。
+- I: `beginUploadBatch()` / `endUploadBatch()` / `preloadScene(scene)` でシーンのテクスチャ・モデル・VB/IB を一括アップロードし、Execute と待機を1回に集約。ランタイムは `game.load()` 後、Studio はシーン切替時に実行。
+- ランタイムにもシェーダーホットリロードを追加（0.5秒ごとに exe 隣の shader（`resolveAsset`）の mtime 確認、両バックバッファのフェンス完了後に `SceneGpu::init` 再実行）。bench レポートに `cpuWorkBreakdown`（simMs / buildDrawListMs / fileCheckMs / otherRecordMs）と `gpuResources`（srvSlotsInUse / textureResources / modelResources / textureReloads / modelReloads / shaderReloads）を追加。
+- **シェーダー再読み込みの安全化**: `SceneGpu::init` は新規インスタンス側の `initFresh` で全シェーダ・PSO・メッシュ・HUD・テクスチャを構築し、すべて成功したときだけ `swapWith()` で差し替える（失敗時は現行パイプラインと Studio の `vpSrvCpu` ビューポート SRV をそのまま維持）。ランタイムの失敗は stderr に1回だけ出して旧パイプラインで描画継続し、次にファイルが保存されて mtime が変わったときだけ再試行（成功時は `[shader] シェーダを再読み込みしました: ...`）。Studio も同じく失敗ログ1回で旧描画を継続。Studio の `preloadScene` 失敗は `preloadedScenePath` を先に更新してエラーログを1回だけ出し、シーンが変わるまで再試行しない。
+- 検証（Sprint 23 修正）: 画像20回＋モデル20回の実ファイル書き換えを bench（--gpu-debug）中に実施 → `textureReloads=20` / `modelReloads=20` / `srvSlotsInUse=6` / `textureResources=6` / `modelResources=1` / `gpuErrors=0`。ランタイムシェーダ書き換え2回 → `shaderReloads=2` / `gpuErrors=0`。再読み込み異常系（build\bin の shader コピーで実施し元に戻す）: ランタイム `watch --bot greedy --frames 700 --gpu-debug` で構文エラーを入れる→エラーログ1回のみ・継続→元に戻す→再読み込み成功ログ1回・playtest PASS（hash f3dd4c07d56f5920）・GPUエラーなし。Studio `--gpu-debug` で壊す→生存・スクショはベースラインと一致（失敗ログ1回）→有効な色変更シェーダで再読み込み→スクショに反映→元に戻す→ベースラインに復帰、stderr 0。画像・モデルの Studio 実ファイル書き換えはエラーなし（見た目の変化は未確認）。
+- 再計測（Sprint 22 先端 f0936a9 vs 変更後、同じ作業フォルダに置いた同一の scenes/shaders/assets/locales を使い cwd 統一、1920×1080・Release・600 frames・warmup 120・交互5回）: frameMs p50 中央値 collector 0.612→0.542 / bench_1k 31.636→0.982 / bench_5k 156.804→4.184ms、p95 中央値 collector 1.181→1.324 / bench_1k 43.057→4.599 / bench_5k 203.426→6.695ms。変更前 p50 の最大/最小は collector 1.18 / bench_1k 1.01 / bench_5k 1.39（>1.3 で不安定）。変更後 bench_5k は frameMs p50 1.25 だが内訳が gpuWaitMs p50 2.32 / gpuMs total p50 1.71 / opaque p50 1.87 / presentMs p50 1.31 と >1.3 で不安定。測定中の GPU クロックは SM 2.64〜2.76GHz・VRAM 9001MHz でほぼ一定だったが、他プロセス（PathOfExileSteam.exe が GPU 66〜90%・VRAM 5.6GB を常時使用）が動作していた。安定していないため bench_5k の目標 6.9ms「達成」とは書かない。詳細な各回 p50/p95 は PR #29 を参照。Sprint 22 とのスクショ image-diff は meanAbsDiff=0.0000（0 px）。
