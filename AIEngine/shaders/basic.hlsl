@@ -24,6 +24,10 @@ cbuffer Frame : register(b0)
     float4 gCascadeSplits; // Sprint 28: far view-depth of cascade 0..3
     float4 gCascadeParams; // x: active cascade count, y: blend fraction, zw: reserved
     float4 gCascadeBias;   // per-cascade normalized depth bias
+    float4x4 gInvViewProj; // Sprint 29: inverse view-projection (SSAO world reconstruction)
+    float4 gScreenParams;  // Sprint 29: xy = 1/internal W,H; zw = internal W,H
+    float4 gAoParams;      // Sprint 29: x = strength 0..1 (0 disables), y = radius, z = bias
+    float4 gEnvParams;     // Sprint 29: x = env map enabled, y = intensity
 };
 
 cbuffer ShadowCascade : register(b7)
@@ -74,8 +78,15 @@ Texture2D gTexture : register(t0);
 Texture2DArray gShadowMap : register(t1);  // Sprint 28: cascaded shadow map array (R32_FLOAT, one slice per cascade)
 Texture2D gNormalMap : register(t3);   // tangent-space normal map (RGB, linear 0..1)
 Texture2D gOrmMap : register(t4);      // R = AO, G = roughness, B = metallic
+// Sprint 29: procedural HDR IBL cubemaps / BRDF LUT, single-sample depth and SSAO target.
+TextureCube gEnvMap : register(t7);
+TextureCube gIrradianceMap : register(t8);
+Texture2D gBrdfLut : register(t9);
+Texture2D gDepthMap : register(t10);
+Texture2D gAoMap : register(t11);
 SamplerState gSampler : register(s0);
 SamplerComparisonState gShadowSampler : register(s1);
+SamplerState gIblSampler : register(s2);
 
 static const float kGamma = 2.2;
 static const float kEmissiveGain = 1.15;
@@ -257,6 +268,7 @@ struct PSInput
     float3 nrm : TEXCOORD1;
     float2 uv : TEXCOORD2;
     float emissiveIntensity : TEXCOORD3;
+    float aoEnable : TEXCOORD4;      // Sprint 29: 1 = apply SSAO (opaque), 0 = skip (transparent)
     float4 color : COLOR0;
     float4 emissive : COLOR1;
 };
@@ -267,6 +279,7 @@ PSInput VSMain(VSInput input, uint instId : SV_InstanceID)
     float4 color = gColor;
     float4 emissive = gEmissive;
     float emissiveIntensity = gExtra.y;
+    float aoEnable = gExtra.z;
     if (gInstanceMode != 0)
     {
         InstanceData inst = gInstances[gInstanceStart + instId];
@@ -274,6 +287,7 @@ PSInput VSMain(VSInput input, uint instId : SV_InstanceID)
         color = inst.color;
         emissive = inst.emissive;
         emissiveIntensity = inst.extra.x;
+        aoEnable = inst.extra.y;
     }
     PSInput o;
     float4 world = mul(float4(input.pos, 1.0), model);
@@ -284,6 +298,7 @@ PSInput VSMain(VSInput input, uint instId : SV_InstanceID)
     o.color = color;
     o.emissive = emissive;
     o.emissiveIntensity = max(emissiveIntensity, 0.0);
+    o.aoEnable = saturate(aoEnable);
     return o;
 }
 
@@ -379,17 +394,41 @@ float4 PSMain(PSInput input) : SV_TARGET
         color += evalLight(n, V, l, radiance, diffuseColor, metallic, roughness, F0);
     }
 
-    // Procedural IBL: hemisphere ambient diffuse + rough environment reflection (AO attenuates indirect light only).
-    float hemi = 0.65 + 0.35 * saturate(n.y * 0.5 + 0.5);
-    color += diffuseColor * ambientLin * hemi * ao;
+    // Sprint 29: SSAO from the single-sample depth prepass (ambient/IBL only; transparent skips it).
+    float screenAo = 1.0;
+    if (gAoParams.x > 0.0001 && input.aoEnable > 0.5)
+    {
+        float2 aoUv = input.sv.xy * gScreenParams.xy;
+        screenAo = gAoMap.SampleLevel(gIblSampler, aoUv, 0).r;
+    }
+    float ambientOcclusion = ao * screenAo;
 
-    float3 R = reflect(-V, n);
-    float envUp = saturate(R.y);
-    float3 envSky = ambientLin * 2.4 + float3(0.030, 0.045, 0.075);
-    float3 envGround = ambientLin * 0.80;
-    float3 env = lerp(envGround, envSky, pow(envUp, 0.6));
-    float3 Fenv = fresnelSchlickRoughness(NdotV, F0, roughness);
-    color += env * Fenv * (1.0 - roughness * 0.65) * ao;
+    // Ambient / indirect lighting (AO attenuates ambient and IBL only; direct sun/local lights and emissive are untouched).
+    if (gEnvParams.x > 0.5)
+    {
+        // HDR environment map IBL: precomputed irradiance + GGX-prefiltered reflection + BRDF LUT.
+        float3 irradiance = gIrradianceMap.SampleLevel(gIblSampler, n, 0).rgb;
+        color += diffuseColor * irradiance * (gEnvParams.y * ambientOcclusion);
+        float3 R = reflect(-V, n);
+        const float kEnvMaxMip = 4.0;
+        float3 prefiltered = gEnvMap.SampleLevel(gIblSampler, R, roughness * kEnvMaxMip).rgb;
+        float2 brdf = gBrdfLut.SampleLevel(gIblSampler, float2(NdotV, roughness), 0).rg;
+        color += prefiltered * (F0 * brdf.x + brdf.y) * (gEnvParams.y * ambientOcclusion);
+    }
+    else
+    {
+        // Legacy procedural IBL: hemisphere ambient diffuse + rough environment reflection.
+        float hemi = 0.65 + 0.35 * saturate(n.y * 0.5 + 0.5);
+        color += diffuseColor * ambientLin * hemi * ambientOcclusion;
+
+        float3 R = reflect(-V, n);
+        float envUp = saturate(R.y);
+        float3 envSky = ambientLin * 2.4 + float3(0.030, 0.045, 0.075);
+        float3 envGround = ambientLin * 0.80;
+        float3 env = lerp(envGround, envSky, pow(envUp, 0.6));
+        float3 Fenv = fresnelSchlickRoughness(NdotV, F0, roughness);
+        color += env * Fenv * (1.0 - roughness * 0.65) * ambientOcclusion;
+    }
 
     color += emissiveLin;
 
@@ -417,6 +456,14 @@ float4 ShadowVSMain(ShadowVSInput input, uint instId : SV_InstanceID) : SV_POSIT
     // Offset slightly along the world-space normal (inverse-transpose) to reduce shadow acne.
     world.xyz += transformNormal(input.nrm, model) * (gShadowParams.z * 0.6);
     return mul(float4(world.xyz, 1.0), gLightViewProj[gShadowCascade]);
+}
+
+// Sprint 29: single-sample depth prepass (opaque geometry) before SSAO.
+float4 DepthVSMain(ShadowVSInput input, uint instId : SV_InstanceID) : SV_POSITION
+{
+    float4x4 model = gModel;
+    if (gInstanceMode != 0) model = gInstances[gInstanceStart + instId].model;
+    return mul(mul(float4(input.pos, 1.0), model), gViewProj);
 }
 
 // ------------------------------------------------------------------ Sky pass
@@ -711,4 +758,102 @@ float4 FxaaPSMain(PostVSOut input) : SV_TARGET
     float lumaB = dot(rgbB, kLuma);
     if (lumaB < lumaMin || lumaB > lumaMax) return float4(rgbA, 1.0);
     return float4(rgbB, 1.0);
+}
+
+// ------------------------------------------------------------------ SSAO (Sprint 29)
+// Reads the single-sample depth prepass (t10) and writes visibility into a half-resolution R8 target. Uses the main
+// root signature (b0 Frame + table t7..t11); PostVSMain provides the fullscreen triangle.
+float3 ssaoWorldPos(float2 uv, float depth)
+{
+    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    float4 wp = mul(float4(ndc, depth, 1.0), gInvViewProj);
+    return wp.xyz / wp.w;
+}
+
+float ssaoLoadDepth(int2 px, int2 maxPx)
+{
+    int2 q = clamp(px, int2(0, 0), maxPx);
+    return gDepthMap.Load(int3(q, 0)).r;
+}
+
+float4 SsaoPSMain(PostVSOut input) : SV_TARGET
+{
+    if (gAoParams.x <= 0.0001) return float4(1.0, 1.0, 1.0, 1.0);
+    float2 fullSize = gScreenParams.zw;
+    float2 screenUV = input.uv;
+    int2 maxPx = int2((int)fullSize.x - 1, (int)fullSize.y - 1);
+    int2 px = clamp(int2(screenUV * fullSize), int2(0, 0), maxPx);
+    float depth = ssaoLoadDepth(px, maxPx);
+    if (depth >= 0.9999) return float4(1.0, 1.0, 1.0, 1.0);
+    float3 p = ssaoWorldPos(screenUV, depth);
+
+    // Normal from the nearer neighbor on each axis (robust at depth discontinuities).
+    float2 texel = gScreenParams.xy;
+    float dR = ssaoLoadDepth(px + int2(1, 0), maxPx);
+    float dL = ssaoLoadDepth(px + int2(-1, 0), maxPx);
+    float dD = ssaoLoadDepth(px + int2(0, 1), maxPx);
+    float dU = ssaoLoadDepth(px + int2(0, -1), maxPx);
+    float3 pR = ssaoWorldPos(screenUV + float2(texel.x, 0.0), dR);
+    float3 pL = ssaoWorldPos(screenUV - float2(texel.x, 0.0), dL);
+    float3 pD = ssaoWorldPos(screenUV + float2(0.0, texel.y), dD);
+    float3 pU = ssaoWorldPos(screenUV - float2(0.0, texel.y), dU);
+    float3 dx = (abs(dR - depth) < abs(dL - depth)) ? (pR - p) : (p - pL);
+    float3 dy = (abs(dD - depth) < abs(dU - depth)) ? (pD - p) : (p - pU);
+    float3 n = cross(dx, dy);
+    float nLen = length(n);
+    float3 toCam = gCamPos.xyz - p;
+    float3 V = toCam / max(length(toCam), 1e-4);
+    if (nLen < 1e-9)
+        n = V;
+    else
+    {
+        n /= nLen;
+        if (dot(n, V) < 0.0) n = -n;
+    }
+
+    // Rotated tangent frame (interleaved gradient noise).
+    float noise = frac(52.9829189 * frac(0.06711056 * px.x + 0.00583715 * px.y));
+    float angle = noise * 6.28318530718;
+    float cs = cos(angle);
+    float sn = sin(angle);
+    float3 axis = (abs(n.y) < 0.99) ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+    float3 t0 = normalize(cross(axis, n));
+    float3 b0 = cross(n, t0);
+    float3 T = normalize(t0 * cs + b0 * sn);
+    float3 B = cross(n, T);
+
+    float radius = max(gAoParams.y, 0.01);
+    float bias = max(gAoParams.z, 0.0);
+    float3 camFwd = normalize(cross(gCamUp.xyz, gCamRight.xyz));
+    const int kSampleCount = 16;
+    float occ = 0.0;
+    [loop] for (int i = 0; i < kSampleCount; ++i)
+    {
+        float u = (i + 0.5) / kSampleCount;
+        float v = frac((i + 0.5) * 0.61803398875);
+        float r = sqrt(u);
+        float phi = 6.28318530718 * v;
+        float3 local = float3(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - u)));
+        float scale = lerp(0.15, 1.0, (i + 0.5) / kSampleCount);
+        float3 sampleDir = normalize(T * local.x + B * local.y + n * local.z);
+        float3 sp = p + n * bias + sampleDir * (radius * scale);
+        float4 clip = mul(float4(sp, 1.0), gViewProj);
+        if (clip.w <= 0.0) continue;
+        float2 suv = float2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+        if (suv.x <= 0.0 || suv.x >= 1.0 || suv.y <= 0.0 || suv.y >= 1.0) continue;
+        int2 spx = clamp(int2(suv * fullSize), int2(0, 0), maxPx);
+        float sceneD = ssaoLoadDepth(spx, maxPx);
+        if (sceneD >= 0.9999) continue;
+        float3 sceneP = ssaoWorldPos(suv, sceneD);
+        float sceneViewZ = dot(sceneP - gCamPos.xyz, camFwd);
+        float sampleViewZ = dot(sp - gCamPos.xyz, camFwd);
+        float depthDelta = sampleViewZ - sceneViewZ;
+        if (depthDelta > bias && depthDelta < radius)
+        {
+            float rangeCheck = smoothstep(1.0, 0.4, length(sceneP - p) / radius);
+            occ += rangeCheck;
+        }
+    }
+    float ao = saturate(1.0 - (occ / kSampleCount) * gAoParams.x);
+    return float4(ao, ao, ao, 1.0);
 }

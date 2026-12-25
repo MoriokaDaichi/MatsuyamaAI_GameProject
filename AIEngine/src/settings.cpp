@@ -71,13 +71,13 @@ const char* const* qualityNames(int& count) {
 QualityProfile qualityProfileFor(const std::string& quality, int internalResolutionOverride) {
   QualityProfile q;
   if (quality == "low") {
-    q = {50, 1, false, false, 0, 1, 1024, 2};
+    q = {50, 1, false, false, 0, 1, 1024, 2, false, false};
   } else if (quality == "medium") {
-    q = {75, 1, true, true, 4, 4, 2048, 3};
+    q = {75, 1, true, true, 4, 4, 2048, 3, true, true};
   } else if (quality == "ultra") {
-    q = {100, 4, true, true, 6, 16, 4096, 4};
+    q = {100, 4, true, true, 6, 16, 4096, 4, true, true};
   } else {
-    q = {100, 4, true, true, 6, 8, 2048, 4};  // "high" (default): Sprint 26 render pipeline + Sprint 28 4 cascades
+    q = {100, 4, true, true, 6, 8, 2048, 4, true, true};  // "high" (default): Sprint 26 HDR + Sprint 28 4 cascades + Sprint 29 AO/IBL
   }
   if (internalResolutionOverride > 0) {
     q.internalResolution = internalResolutionOverride < 50 ? 50 : (internalResolutionOverride > 100 ? 100 : internalResolutionOverride);

@@ -34,13 +34,20 @@ constexpr UINT kPostBloomCount = 6;  // must match SceneGpu::kBloomMips
 constexpr UINT kPostSrvScene = 0;    // postSrvHeap_ layout: sceneColor_, bloom mips, ldrTarget_
 constexpr UINT kPostSrvBloom0 = 1;
 constexpr UINT kPostSrvLdr = 1 + kPostBloomCount;
-constexpr UINT kRtvScene = 1;        // rtvHeap_ layout: offscreen_, scene target, ldrTarget_, bloom mips
+constexpr UINT kRtvScene = 1;        // rtvHeap_ layout: offscreen_, scene target, ldrTarget_, bloom mips, AO target
 constexpr UINT kRtvLdr = 2;
 constexpr UINT kRtvBloom0 = 3;
+constexpr UINT kRtvAo = 3 + kPostBloomCount;
+constexpr UINT kRtvCount = kRtvAo + 1;
 // Sprint 28: cascaded shadow map constants. Practical split scheme (lambda), up to 4 cascades, fixed
 // light view so texel snapping only depends on fixed light-space axes.
 constexpr UINT kMaxShadowCascades = 4;
-constexpr UINT kDsvCount = 1 + kMaxShadowCascades;  // slot 0 = main depth, slots 1..4 = per-cascade shadow slices
+constexpr UINT kDsvDepthLinear = 1 + kMaxShadowCascades;  // Sprint 29: single-sample prepass depth
+constexpr UINT kDsvCount = kDsvDepthLinear + 1;  // slot 0 = main depth, slots 1..4 = per-cascade shadow slices, slot 5 = linear depth
+// Sprint 29: SSAO parameters and reserved SRV slots in srvHeap_ (4..23, after white/flat-normal/ORM defaults).
+constexpr float kAoBiasWorld = 0.035f;
+constexpr UINT kExtraSrvSlotCount = 5;  // t7 env cube, t8 irradiance, t9 BRDF LUT, t10 depth, t11 AO
+constexpr UINT kExtraSrvBase = 4;
 constexpr float kShadowSplitLambda = 0.65f;
 constexpr float kShadowBlendFraction = 0.15f;
 constexpr float kShadowFarDistance = 250.0f;
@@ -51,9 +58,10 @@ constexpr float kShadowFarMargin = 10.0f;
 constexpr float kShadowWorldBias = 0.16f;  // world-space depth bias (comparable to Sprint 27: 0.0012 * 139)
 constexpr float kShadowNormalOffset = 0.04f;
 constexpr UINT kFrameSlots = 4;
-// 256 floats = 1024 bytes per slot (Sprint 28: all 256 floats used: 4 cascade matrices + split/bias data);
-// root CBV addresses must be 256-byte aligned.
-constexpr UINT kFrameCbFloats = 256;
+constexpr UINT kDynamicSrvStart = kExtraSrvBase + kFrameSlots * kExtraSrvSlotCount;
+// 320 floats = 1280 bytes per slot (Sprint 28 used 256; Sprint 29 adds inverse view-proj + AO/IBL/screen params,
+// padded to the next 64-float / 256-byte boundary); root CBV addresses must be 256-byte aligned.
+constexpr UINT kFrameCbFloats = 320;
 constexpr UINT kTextureSrvStart = 1; // SRV index 0 = shadow map, 1 = default white texture
 constexpr UINT kDefaultWhiteSrv = 1;
 constexpr UINT kMaxImageDim = 4096;
@@ -193,6 +201,11 @@ struct FrameConstants {
   float cascadeSplits[4]; // Sprint 28: far view-depth of each cascade (unused slots = far)
   float cascadeParams[4]; // x: active cascade count, y: blend fraction, z/w reserved
   float cascadeBias[4];   // per-cascade depth bias in normalized shadow depth
+  XMFLOAT4X4 invViewProj; // Sprint 29: inverse view-projection (SSAO)
+  float screenParams[4];  // x/y: 1/internal W,H; z/w: internal W,H
+  float aoParams[4];      // x: strength 0..1, y: radius, z: bias, w: reserved
+  float envParams[4];     // x: environment map enabled, y: intensity, z/w reserved
+  float padding[36];      // pad to kFrameCbFloats (320)
 };
 static_assert(sizeof(FrameConstants) == kFrameCbFloats * sizeof(float), "FrameConstants must fill one CB slot exactly");
 static_assert(kFrameCbFloats * sizeof(float) % D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT == 0,
@@ -584,6 +597,130 @@ std::vector<MipLevelImage> buildMipChain(const std::vector<uint8_t>& pixels, con
   return levels;
 }
 
+// ---------------------------------------------------------------- Sprint 29: procedural HDR environment map (CPU)
+struct V3 {
+  float x = 0.0f, y = 0.0f, z = 0.0f;
+};
+V3 operator+(const V3& a, const V3& b) { return V3{a.x + b.x, a.y + b.y, a.z + b.z}; }
+V3 operator-(const V3& a, const V3& b) { return V3{a.x - b.x, a.y - b.y, a.z - b.z}; }
+V3 operator*(const V3& a, const float s) { return V3{a.x * s, a.y * s, a.z * s}; }
+V3 operator*(const V3& a, const V3& b) { return V3{a.x * b.x, a.y * b.y, a.z * b.z}; }
+float vdot(const V3& a, const V3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+V3 vcross(const V3& a, const V3& b) {
+  return V3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+V3 vnorm(const V3& a) {
+  const float len = std::sqrt(vdot(a, a));
+  return len > 1e-8f ? V3{a.x / len, a.y / len, a.z / len} : V3{0.0f, 1.0f, 0.0f};
+}
+float clamp01(const float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+V3 vlerp(const V3& a, const V3& b, const float t) {
+  return V3{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t};
+}
+V3 toLinearVec(const Vec3& c) {
+  const float kGamma = 2.2f;
+  return V3{std::pow(std::max(c.x, 0.0f), kGamma), std::pow(std::max(c.y, 0.0f), kGamma),
+            std::pow(std::max(c.z, 0.0f), kGamma)};
+}
+float radicalInverseVdC(uint32_t bits) {
+  uint32_t v = bits;
+  v = (v << 16u) | (v >> 16u);
+  v = ((v & 0x55555555u) << 1u) | ((v & 0xAAAAAAAAu) >> 1u);
+  v = ((v & 0x33333333u) << 2u) | ((v & 0xCCCCCCCCu) >> 2u);
+  v = ((v & 0x0F0F0F0Fu) << 4u) | ((v & 0xF0F0F0F0u) >> 4u);
+  v = ((v & 0x00FF00FFu) << 8u) | ((v & 0xFF00FF00u) >> 8u);
+  return static_cast<float>(v) * 2.3283064365386963e-10f;
+}
+uint16_t floatToHalf(float value) {
+  uint32_t x = 0;
+  std::memcpy(&x, &value, sizeof(x));
+  const uint32_t sign = (x >> 16) & 0x8000u;
+  const uint32_t expBits = (x >> 23) & 0xFFu;
+  uint32_t mant = x & 0x007FFFFFu;
+  if (expBits == 0xFFu) return static_cast<uint16_t>(sign | 0x7C00u | (mant ? 0x200u : 0u));
+  const int32_t exp = static_cast<int32_t>(expBits) - 127 + 15;
+  if (exp <= 0) {
+    if (exp < -10) return static_cast<uint16_t>(sign);
+    mant |= 0x00800000u;
+    const uint32_t shift = static_cast<uint32_t>(14 - exp);
+    uint32_t h = mant >> shift;
+    if (mant & (1u << (shift - 1u))) ++h;
+    return static_cast<uint16_t>(sign | h);
+  }
+  if (exp >= 31) return static_cast<uint16_t>(sign | 0x7C00u);
+  uint32_t h = (static_cast<uint32_t>(exp) << 10) | (mant >> 13);
+  if (mant & 0x1000u) ++h;
+  return static_cast<uint16_t>(sign | h);
+}
+void pushHalfRgb(std::vector<uint16_t>& out, const V3& c) {
+  out.push_back(floatToHalf(std::max(c.x, 0.0f)));
+  out.push_back(floatToHalf(std::max(c.y, 0.0f)));
+  out.push_back(floatToHalf(std::max(c.z, 0.0f)));
+  out.push_back(floatToHalf(1.0f));
+}
+struct EnvSkyParams {
+  V3 horizon;
+  V3 zenith;
+  V3 ambient;
+  V3 sunDir;
+  V3 sunColor;
+  float sunIntensity = 0.0f;
+};
+EnvSkyParams makeEnvSkyParams(const RenderCfg& rc) {
+  EnvSkyParams p;
+  p.horizon = toLinearVec(rc.fogColor);
+  p.zenith = V3{p.horizon.x * 2.0f + 0.004f, p.horizon.y * 2.0f + 0.012f, p.horizon.z * 2.0f + 0.040f};
+  p.ambient = toLinearVec(rc.ambient);
+  const float sl = std::sqrt(rc.sunDir.x * rc.sunDir.x + rc.sunDir.y * rc.sunDir.y + rc.sunDir.z * rc.sunDir.z);
+  const float inv = sl > 1e-6f ? 1.0f / sl : 0.0f;
+  p.sunDir = V3{rc.sunDir.x * inv, rc.sunDir.y * inv, rc.sunDir.z * inv};
+  p.sunColor = V3{std::max(rc.sunColor.x, 0.0f), std::max(rc.sunColor.y, 0.0f), std::max(rc.sunColor.z, 0.0f)};
+  p.sunIntensity = std::max(rc.sunIntensity, 0.0f);
+  return p;
+}
+// Matches SkyPSMain's visible sky gradient (used as the base radiance of the generated environment).
+V3 evalVisibleSky(const EnvSkyParams& p, const V3& dir) {
+  const float up = clamp01(dir.y);
+  const float t = std::sqrt(up);
+  V3 sky = vlerp(p.horizon, p.zenith, t);
+  const float sunDot = std::max(vdot(dir, p.sunDir), 0.0f);
+  const float glow = std::pow(sunDot, 220.0f) * 1.2f + std::pow(sunDot, 10.0f) * 0.10f;
+  sky = sky + V3{1.0f, 0.50f, 0.20f} * glow;
+  const float blend = clamp01(dir.y * 12.0f + 0.15f);
+  return vlerp(p.horizon, sky, blend);
+}
+// HDR environment radiance: visible sky + ambient floor (so metals never go black) + sun color/direction glow.
+V3 evalEnvRadiance(const EnvSkyParams& p, const V3& dir) {
+  V3 rad = evalVisibleSky(p, dir) * 1.5f;
+  const float upFactor = clamp01(dir.y * 0.5f + 0.5f);
+  rad = rad + p.ambient * (0.80f + 0.80f * upFactor) + V3{0.02f, 0.025f, 0.035f};
+  const float sunDot = std::max(vdot(dir, p.sunDir), 0.0f);
+  const float sunTerm = std::pow(sunDot, 200.0f) * 0.12f + std::pow(sunDot, 16.0f) * 0.025f;
+  rad = rad + p.sunColor * (p.sunIntensity * sunTerm);
+  return rad;
+}
+void cubeFaceDirection(int face, float u, float v, V3& out) {
+  switch (face) {
+    case 0: out = V3{1.0f, -v, -u}; break;   // +X
+    case 1: out = V3{-1.0f, -v, u}; break;   // -X
+    case 2: out = V3{u, 1.0f, v}; break;     // +Y
+    case 3: out = V3{u, -1.0f, -v}; break;   // -Y
+    case 4: out = V3{u, -v, 1.0f}; break;    // +Z
+    default: out = V3{-u, -v, -1.0f}; break; // -Z
+  }
+  out = vnorm(out);
+}
+void tangentBasis(const V3& n, V3& t, V3& b) {
+  const V3 axis = std::fabs(n.y) < 0.99f ? V3{0.0f, 1.0f, 0.0f} : V3{1.0f, 0.0f, 0.0f};
+  t = vnorm(vcross(axis, n));
+  b = vcross(n, t);
+}
+float ggxGeometrySchlick(float ndotv, float roughness) {
+  const float r = roughness + 1.0f;
+  const float k = (r * r) / 8.0f;
+  return ndotv / std::max(ndotv * (1.0f - k) + k, 1e-5f);
+}
+
 }  // namespace
 
 // ============================================================================
@@ -639,6 +776,288 @@ D3D12_GPU_DESCRIPTOR_HANDLE SceneGpu::postSrvGpu(UINT index) const {
   D3D12_GPU_DESCRIPTOR_HANDLE h = postSrvHeap_->GetGPUDescriptorHandleForHeapStart();
   h.ptr += static_cast<UINT64>(index) * postSrvInc_;
   return h;
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE SceneGpu::extraSrvCpu(UINT index) const {
+  return srvCpu(kExtraSrvBase + index);
+}
+
+D3D12_GPU_DESCRIPTOR_HANDLE SceneGpu::extraSrvGpu(UINT index) const {
+  return srvGpu(kExtraSrvBase + index);
+}
+
+uint64_t SceneGpu::environmentKey(const RenderCfg& rc) const {
+  uint64_t h = 1469598103934665603ull;
+  auto mix = [&](const float v) {
+    h ^= static_cast<uint64_t>(floatBits(v));
+    h *= 1099511628211ull;
+  };
+  auto mixVec = [&](const Vec3& v) { mix(v.x); mix(v.y); mix(v.z); };
+  mixVec(rc.fogColor);
+  mixVec(rc.ambient);
+  mixVec(rc.sunDir);
+  mixVec(rc.sunColor);
+  mix(rc.sunIntensity);
+  return h;
+}
+
+void SceneGpu::createBrdfLutCpu(std::vector<uint16_t>& out) const {
+  out.clear();
+  out.reserve(static_cast<size_t>(kBrdfLutSize) * kBrdfLutSize * 4);
+  constexpr UINT kSamples = 64;
+  for (UINT y = 0; y < kBrdfLutSize; ++y) {
+    const float roughness = (static_cast<float>(y) + 0.5f) / static_cast<float>(kBrdfLutSize);
+    const float a = roughness * roughness;
+    const float a2 = a * a;
+    for (UINT x = 0; x < kBrdfLutSize; ++x) {
+      const float ndotv = std::max((static_cast<float>(x) + 0.5f) / static_cast<float>(kBrdfLutSize), 0.001f);
+      const V3 V{std::sqrt(std::max(0.0f, 1.0f - ndotv * ndotv)), 0.0f, ndotv};
+      float A = 0.0f;
+      float B = 0.0f;
+      for (UINT i = 0; i < kSamples; ++i) {
+        const float xi1 = (static_cast<float>(i) + 0.5f) / static_cast<float>(kSamples);
+        const float xi2 = radicalInverseVdC(i);
+        const float cosTheta = std::min(1.0f, std::sqrt((1.0f - xi2) / std::max(1.0f + (a2 - 1.0f) * xi2, 1e-6f)));
+        const float sinTheta = std::sqrt(std::max(0.0f, 1.0f - cosTheta * cosTheta));
+        const float phi = 6.28318530718f * xi1;
+        const V3 H{sinTheta * std::cos(phi), sinTheta * std::sin(phi), cosTheta};
+        const V3 L = vnorm(H * (2.0f * std::max(vdot(V, H), 0.0f)) - V);
+        const float ndotl = std::max(L.z, 0.0f);
+        const float ndoth = std::max(H.z, 0.0f);
+        const float vdoth = std::max(vdot(V, H), 0.0f);
+        if (ndotl > 0.0f && ndoth > 0.0f) {
+          const float G = ggxGeometrySchlick(ndotv, roughness) * ggxGeometrySchlick(ndotl, roughness);
+          const float Gvis = G * vdoth / std::max(ndoth * ndotv, 1e-5f);
+          const float Fc = std::pow(1.0f - vdoth, 5.0f);
+          A += (1.0f - Fc) * Gvis;
+          B += Fc * Gvis;
+        }
+      }
+      out.push_back(floatToHalf(A / static_cast<float>(kSamples)));
+      out.push_back(floatToHalf(B / static_cast<float>(kSamples)));
+      out.push_back(floatToHalf(0.0f));
+      out.push_back(floatToHalf(1.0f));
+    }
+  }
+}
+
+void SceneGpu::buildEnvironmentCpu(const RenderCfg& rc) {
+  const auto t0 = std::chrono::steady_clock::now();
+  const EnvSkyParams p = makeEnvSkyParams(rc);
+  envCpuData_.clear();
+  irrCpuData_.clear();
+  envCpuData_.reserve(static_cast<size_t>(kEnvCubeSize) * kEnvCubeSize * 4 * 2);
+  constexpr UINT kSpecSamples = 32;
+  for (int face = 0; face < 6; ++face) {
+    for (UINT mip = 0; mip < kEnvCubeLevels; ++mip) {
+      const UINT size = kEnvCubeSize >> mip;
+      const float roughness =
+          mip == 0 ? 0.0f : static_cast<float>(mip) / static_cast<float>(kEnvCubeLevels - 1);
+      for (UINT y = 0; y < size; ++y) {
+        for (UINT x = 0; x < size; ++x) {
+          const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(size) * 2.0f - 1.0f;
+          const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(size) * 2.0f - 1.0f;
+          V3 R;
+          cubeFaceDirection(face, u, v, R);
+          V3 color = evalEnvRadiance(p, R);
+          if (mip > 0) {
+            const V3 N = R;
+            V3 T, B;
+            tangentBasis(N, T, B);
+            const float a = roughness * roughness;
+            const float a2 = a * a;
+            V3 acc{};
+            float wsum = 0.0f;
+            for (UINT i = 0; i < kSpecSamples; ++i) {
+              const float xi1 = (static_cast<float>(i) + 0.5f) / static_cast<float>(kSpecSamples);
+              const float xi2 = radicalInverseVdC(i);
+              const float cosTheta =
+                  std::min(1.0f, std::sqrt((1.0f - xi2) / std::max(1.0f + (a2 - 1.0f) * xi2, 1e-6f)));
+              const float sinTheta = std::sqrt(std::max(0.0f, 1.0f - cosTheta * cosTheta));
+              const float phi = 6.28318530718f * xi1;
+              const V3 Hlocal{sinTheta * std::cos(phi), sinTheta * std::sin(phi), cosTheta};
+              const V3 H = vnorm(T * Hlocal.x + B * Hlocal.y + N * Hlocal.z);
+              const float vdotH = std::max(vdot(N, H), 0.0f);
+              const V3 L = vnorm(H * (2.0f * vdotH) - N);
+              const float ndotl = std::max(vdot(N, L), 0.0f);
+              if (ndotl > 0.0f) {
+                acc = acc + evalEnvRadiance(p, L) * ndotl;
+                wsum += ndotl;
+              }
+            }
+            if (wsum > 1e-6f) color = acc * (1.0f / wsum);
+          }
+          pushHalfRgb(envCpuData_, color);
+        }
+      }
+    }
+  }
+  constexpr UINT kIrrSamples = 64;
+  for (int face = 0; face < 6; ++face) {
+    for (UINT y = 0; y < kIrrCubeSize; ++y) {
+      for (UINT x = 0; x < kIrrCubeSize; ++x) {
+        const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(kIrrCubeSize) * 2.0f - 1.0f;
+        const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(kIrrCubeSize) * 2.0f - 1.0f;
+        V3 N;
+        cubeFaceDirection(face, u, v, N);
+        V3 T, B;
+        tangentBasis(N, T, B);
+        V3 acc{};
+        for (UINT i = 0; i < kIrrSamples; ++i) {
+          const float xi1 = (static_cast<float>(i) + 0.5f) / static_cast<float>(kIrrSamples);
+          const float xi2 = radicalInverseVdC(i);
+          const float r = std::sqrt(xi1);
+          const float phi = 6.28318530718f * xi2;
+          const float z = std::sqrt(std::max(0.0f, 1.0f - xi1));
+          const V3 dir = vnorm(T * (r * std::cos(phi)) + B * (r * std::sin(phi)) + N * z);
+          acc = acc + evalEnvRadiance(p, dir);
+        }
+        pushHalfRgb(irrCpuData_, acc * (1.0f / static_cast<float>(kIrrSamples)));
+      }
+    }
+  }
+  lastEnvironmentBuildMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+bool SceneGpu::uploadRgba16fTexture(UINT width, UINT height, UINT arraySize, UINT mipLevels,
+                                    const std::vector<uint16_t>& data, ComPtr<ID3D12Resource>& out) {
+  if (!device_ || !uploadAlloc_ || !uploadCmd_ || !queue_) return false;
+  D3D12_RESOURCE_DESC td = tex2dDesc(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_FLAG_NONE);
+  td.DepthOrArraySize = static_cast<UINT16>(std::max(1u, arraySize));
+  td.MipLevels = static_cast<UINT16>(std::max(1u, mipLevels));
+  const UINT subCount = static_cast<UINT>(td.DepthOrArraySize) * static_cast<UINT>(td.MipLevels);
+  std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(subCount);
+  std::vector<UINT> numRows(subCount, 0);
+  std::vector<UINT64> rowSizes(subCount, 0);
+  UINT64 uploadSize = 0;
+  device_->GetCopyableFootprints(&td, 0, subCount, 0, footprints.data(), numRows.data(), rowSizes.data(), &uploadSize);
+  if (uploadSize == 0) return false;
+  size_t expectedHalves = 0;
+  for (UINT s = 0; s < subCount; ++s) {
+    expectedHalves += static_cast<size_t>(footprints[s].Footprint.Width) * footprints[s].Footprint.Height * 4;
+  }
+  if (data.size() < expectedHalves) return false;
+  const D3D12_HEAP_PROPERTIES uploadHeap = heapProps(D3D12_HEAP_TYPE_UPLOAD);
+  ComPtr<ID3D12Resource> staging;
+  D3D12_RESOURCE_DESC bd = bufferDesc(uploadSize);
+  if (FAILED(device_->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                              nullptr, IID_PPV_ARGS(staging.GetAddressOf())))) {
+    return false;
+  }
+  uint8_t* dst = nullptr;
+  D3D12_RANGE noRead{0, 0};
+  if (FAILED(staging->Map(0, &noRead, reinterpret_cast<void**>(&dst)))) return false;
+  size_t cursor = 0;
+  const uint8_t* src = reinterpret_cast<const uint8_t*>(data.data());
+  for (UINT s = 0; s < subCount; ++s) {
+    const UINT wS = footprints[s].Footprint.Width;
+    const UINT hS = footprints[s].Footprint.Height;
+    const size_t srcRowBytes = static_cast<size_t>(wS) * 4 * sizeof(uint16_t);
+    for (UINT y = 0; y < hS; ++y) {
+      std::memcpy(dst + footprints[s].Offset + static_cast<size_t>(y) * footprints[s].Footprint.RowPitch,
+                  src + (cursor + static_cast<size_t>(y) * wS * 4) * sizeof(uint16_t), srcRowBytes);
+    }
+    cursor += static_cast<size_t>(wS) * hS * 4;
+  }
+  staging->Unmap(0, nullptr);
+  const D3D12_HEAP_PROPERTIES defaultHeap = heapProps(D3D12_HEAP_TYPE_DEFAULT);
+  ComPtr<ID3D12Resource> tex;
+  if (FAILED(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST,
+                                              nullptr, IID_PPV_ARGS(tex.GetAddressOf())))) {
+    return false;
+  }
+  if (FAILED(uploadAlloc_->Reset()) || FAILED(uploadCmd_->Reset(uploadAlloc_.Get(), nullptr))) return false;
+  for (UINT s = 0; s < subCount; ++s) {
+    D3D12_TEXTURE_COPY_LOCATION srcLoc{};
+    srcLoc.pResource = staging.Get();
+    srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    srcLoc.PlacedFootprint = footprints[s];
+    srcLoc.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    D3D12_TEXTURE_COPY_LOCATION dstLoc{};
+    dstLoc.pResource = tex.Get();
+    dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dstLoc.SubresourceIndex = s;
+    uploadCmd_->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
+  }
+  D3D12_RESOURCE_BARRIER barrier{};
+  barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+  barrier.Transition.pResource = tex.Get();
+  barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+  barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+  barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+  uploadCmd_->ResourceBarrier(1, &barrier);
+  if (FAILED(uploadCmd_->Close())) return false;
+  runUploadCommands();
+  out = tex;
+  return true;
+}
+
+void SceneGpu::updateEnvironmentDescriptors(UINT slot) {
+  const UINT base = slot * kExtraSrvPerSlot;
+  D3D12_SHADER_RESOURCE_VIEW_DESC cube{};
+  cube.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+  cube.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+  cube.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+  cube.TextureCube.MostDetailedMip = 0;
+  cube.TextureCube.MipLevels = envSlotMips_[slot];
+  cube.TextureCube.ResourceMinLODClamp = 0.0f;
+  device_->CreateShaderResourceView(envCube_[slot].Get(), &cube, extraSrvCpu(base + 0));
+  cube.TextureCube.MipLevels = 1;
+  device_->CreateShaderResourceView(irrCube_[slot].Get(), &cube, extraSrvCpu(base + 1));
+  D3D12_SHADER_RESOURCE_VIEW_DESC tex{};
+  tex.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+  tex.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+  tex.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+  tex.Texture2D.MipLevels = 1;
+  device_->CreateShaderResourceView(brdfLut_.Get(), &tex, extraSrvCpu(base + 2));
+}
+
+void SceneGpu::createEnvironmentDefaults() {
+  std::vector<uint16_t> brdf;
+  createBrdfLutCpu(brdf);
+  if (!uploadRgba16fTexture(kBrdfLutSize, kBrdfLutSize, 1, 1, brdf, brdfLut_)) {
+    throw std::runtime_error("SceneGpu create BRDF LUT failed");
+  }
+  std::vector<uint16_t> tiny(static_cast<size_t>(6) * 4, 0);
+  for (UINT slot = 0; slot < kFrameSlots; ++slot) {
+    if (!uploadRgba16fTexture(1, 1, 6, 1, tiny, envCube_[slot])) {
+      throw std::runtime_error("SceneGpu create placeholder env cube failed");
+    }
+    if (!uploadRgba16fTexture(1, 1, 6, 1, tiny, irrCube_[slot])) {
+      throw std::runtime_error("SceneGpu create placeholder irradiance cube failed");
+    }
+    updateEnvironmentDescriptors(slot);
+  }
+}
+
+void SceneGpu::ensureEnvironmentMap(UINT slot, const RenderCfg& rc) {
+  if (!rc.environmentMap) return;
+  const uint64_t key = environmentKey(rc);
+  if (envSlotValid_[slot] && envSlotKey_[slot] == key) return;
+  if (!envCpuValid_ || envCpuKey_ != key) {
+    buildEnvironmentCpu(rc);
+    envCpuKey_ = key;
+    envCpuValid_ = true;
+    ++environmentBuildCount_;
+  }
+  ComPtr<ID3D12Resource> newEnv;
+  ComPtr<ID3D12Resource> newIrr;
+  try {
+    if (!uploadRgba16fTexture(kEnvCubeSize, kEnvCubeSize, 6, kEnvCubeLevels, envCpuData_, newEnv)) return;
+    if (!uploadRgba16fTexture(kIrrCubeSize, kIrrCubeSize, 6, 1, irrCpuData_, newIrr)) return;
+  } catch (const std::exception& e) {
+    addAssetMessage(std::string("environment map upload failed: ") + e.what());
+    return;
+  }
+  if (envCube_[slot]) retiredEnv_.push_back(RetiredEnv{envCube_[slot], retireFenceHint_});
+  if (irrCube_[slot]) retiredEnv_.push_back(RetiredEnv{irrCube_[slot], retireFenceHint_});
+  envCube_[slot] = newEnv;
+  irrCube_[slot] = newIrr;
+  envSlotMips_[slot] = kEnvCubeLevels;
+  envSlotKey_[slot] = key;
+  envSlotValid_[slot] = true;
+  ++environmentUploadCount_;
+  updateEnvironmentDescriptors(slot);
 }
 
 void SceneGpu::addAssetMessage(const std::string& msg) {
@@ -707,6 +1126,22 @@ void SceneGpu::shutdown() {
   freeSrvIndices_.clear();
   retiredTextures_.clear();
   retiredModels_.clear();
+  retiredEnv_.clear();
+  for (int i = 0; i < 4; ++i) {
+    envCube_[i].Reset();
+    irrCube_[i].Reset();
+    envSlotKey_[i] = 0;
+    envSlotValid_[i] = false;
+    envSlotMips_[i] = 1;
+  }
+  brdfLut_.Reset();
+  envCpuData_.clear();
+  irrCpuData_.clear();
+  envCpuKey_ = 0;
+  envCpuValid_ = false;
+  environmentBuildCount_ = 0;
+  environmentUploadCount_ = 0;
+  lastEnvironmentBuildMs_ = 0.0;
   retireFenceHint_ = 0;
   uploadBatch_ = false;
   batchHasCommands_ = false;
@@ -727,6 +1162,8 @@ void SceneGpu::shutdown() {
   particlePso_.Reset();
   transparentPso_.Reset();
   shadowPso_.Reset();
+  depthPrepassPso_.Reset();
+  ssaoPso_.Reset();
   rootSig_.Reset();
   postRootSig_.Reset();
   shadowMap_.Reset();
@@ -895,10 +1332,17 @@ void SceneGpu::collectGarbage(UINT64 completedFenceValue) {
       ++i;
     }
   }
+  for (size_t i = 0; i < retiredEnv_.size();) {
+    if (retiredEnv_[i].retireFence <= completedFenceValue) {
+      retiredEnv_.erase(retiredEnv_.begin() + static_cast<std::ptrdiff_t>(i));
+    } else {
+      ++i;
+    }
+  }
 }
 
 UINT SceneGpu::srvSlotsInUse() const {
-  const UINT high = nextSrvIndex_ > kTextureSrvStart ? nextSrvIndex_ - kTextureSrvStart : 0;
+  const UINT high = nextSrvIndex_ > kDynamicSrvStart ? nextSrvIndex_ - kDynamicSrvStart : 0;
   return high - static_cast<UINT>(freeSrvIndices_.size());
 }
 
@@ -1418,6 +1862,8 @@ void SceneGpu::swapWith(SceneGpu& other) noexcept {
   }
   swap(ldrState_, other.ldrState_);
   swap(depth_, other.depth_);
+  swap(depthLinear_, other.depthLinear_);
+  swap(aoTarget_, other.aoTarget_);
   swap(shadowMap_, other.shadowMap_);
   swap(rtvHeap_, other.rtvHeap_);
   swap(dsvHeap_, other.dsvHeap_);
@@ -1442,7 +1888,25 @@ void SceneGpu::swapWith(SceneGpu& other) noexcept {
   swap(particlePso_, other.particlePso_);
   swap(transparentPso_, other.transparentPso_);
   swap(shadowPso_, other.shadowPso_);
-  for (int i = 0; i < 4; ++i) swap(meshes_[i], other.meshes_[i]);
+  swap(depthPrepassPso_, other.depthPrepassPso_);
+  swap(ssaoPso_, other.ssaoPso_);
+  for (int i = 0; i < 4; ++i) {
+    swap(meshes_[i], other.meshes_[i]);
+    swap(envCube_[i], other.envCube_[i]);
+    swap(irrCube_[i], other.irrCube_[i]);
+    swap(envSlotKey_[i], other.envSlotKey_[i]);
+    swap(envSlotValid_[i], other.envSlotValid_[i]);
+    swap(envSlotMips_[i], other.envSlotMips_[i]);
+  }
+  swap(brdfLut_, other.brdfLut_);
+  swap(envCpuData_, other.envCpuData_);
+  swap(irrCpuData_, other.irrCpuData_);
+  swap(envCpuKey_, other.envCpuKey_);
+  swap(envCpuValid_, other.envCpuValid_);
+  swap(retiredEnv_, other.retiredEnv_);
+  swap(environmentBuildCount_, other.environmentBuildCount_);
+  swap(environmentUploadCount_, other.environmentUploadCount_);
+  swap(lastEnvironmentBuildMs_, other.lastEnvironmentBuildMs_);
   swap(frameCB_, other.frameCB_);
   swap(frameCbMapped_, other.frameCbMapped_);
   swap(frameSlot_, other.frameSlot_);
@@ -1499,6 +1963,8 @@ void SceneGpu::swapWith(SceneGpu& other) noexcept {
   swap(sceneState_, other.sceneState_);
   swap(msaaState_, other.msaaState_);
   swap(shadowState_, other.shadowState_);
+  swap(depthLinearState_, other.depthLinearState_);
+  swap(aoState_, other.aoState_);
   swap(initialized_, other.initialized_);
   swap(assetMessages_, other.assetMessages_);
 }
@@ -1526,6 +1992,8 @@ UINT SceneGpu::liveResolutionResources() const {
     if (bloomMips_[i]) ++n;
   }
   if (depth_) ++n;
+  if (depthLinear_) ++n;
+  if (aoTarget_) ++n;
   return n;
 }
 
@@ -1577,11 +2045,15 @@ void SceneGpu::releaseResolutionTargets() {
   rel(ldrTarget_);
   for (UINT i = 0; i < kBloomMips; ++i) rel(bloomMips_[i]);
   rel(depth_);
+  rel(depthLinear_);
+  rel(aoTarget_);
   state_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   sceneState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   msaaState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   ldrState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   for (UINT i = 0; i < kBloomMips; ++i) bloomState_[i] = D3D12_RESOURCE_STATE_RENDER_TARGET;
+  depthLinearState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+  aoState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
 }
 
 // Creates every resolution-dependent target for the current width_/height_ (output) and renderWidth_/renderHeight_
@@ -1676,6 +2148,53 @@ void SceneGpu::createResolutionTargets() {
     mainDsv.ViewDimension = msaaSamples_ > 1 ? D3D12_DSV_DIMENSION_TEXTURE2DMS : D3D12_DSV_DIMENSION_TEXTURE2D;
     device_->CreateDepthStencilView(depth_.Get(), &mainDsv, d0);
   }
+
+  // Sprint 29: single-sample depth prepass target (readable as SRV for SSAO even with MSAA main depth).
+  {
+    D3D12_RESOURCE_DESC dd = tex2dDesc(static_cast<UINT64>(renderWidth_), static_cast<UINT64>(renderHeight_),
+                                       DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+    check(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &dd,
+                                           D3D12_RESOURCE_STATE_DEPTH_WRITE, nullptr,
+                                           IID_PPV_ARGS(depthLinear_.GetAddressOf())),
+          "SceneGpu create linear depth target");
+    ++resolutionCreates_;
+    D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle = dsvHeap_->GetCPUDescriptorHandleForHeapStart();
+    dsvHandle.ptr += static_cast<SIZE_T>(kDsvDepthLinear) * dsvInc_;
+    D3D12_DEPTH_STENCIL_VIEW_DESC ldsv{};
+    ldsv.Format = DXGI_FORMAT_D32_FLOAT;
+    ldsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+    device_->CreateDepthStencilView(depthLinear_.Get(), &ldsv, dsvHandle);
+    D3D12_SHADER_RESOURCE_VIEW_DESC lsrv{};
+    lsrv.Format = DXGI_FORMAT_R32_FLOAT;
+    lsrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    lsrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    lsrv.Texture2D.MipLevels = 1;
+    for (UINT slot = 0; slot < kFrameSlots; ++slot) {
+      device_->CreateShaderResourceView(depthLinear_.Get(), &lsrv, extraSrvCpu(slot * kExtraSrvPerSlot + 3));
+    }
+    depthLinearState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+  }
+
+  // Sprint 29: half-resolution SSAO visibility target (R8_UNORM).
+  {
+    const UINT64 aw = static_cast<UINT64>(std::max(1, renderWidth_ / 2));
+    const UINT64 ah = static_cast<UINT64>(std::max(1, renderHeight_ / 2));
+    D3D12_RESOURCE_DESC ad = tex2dDesc(aw, ah, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+    check(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &ad, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                           nullptr, IID_PPV_ARGS(aoTarget_.GetAddressOf())),
+          "SceneGpu create AO target");
+    ++resolutionCreates_;
+    device_->CreateRenderTargetView(aoTarget_.Get(), nullptr, rtvCpu(kRtvAo));
+    D3D12_SHADER_RESOURCE_VIEW_DESC asrv{};
+    asrv.Format = DXGI_FORMAT_R8_UNORM;
+    asrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    asrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    asrv.Texture2D.MipLevels = 1;
+    for (UINT slot = 0; slot < kFrameSlots; ++slot) {
+      device_->CreateShaderResourceView(aoTarget_.Get(), &asrv, extraSrvCpu(slot * kExtraSrvPerSlot + 4));
+    }
+    aoState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+  }
 }
 
 void SceneGpu::resize(int outputWidth, int outputHeight) {
@@ -1734,7 +2253,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
   {
     D3D12_DESCRIPTOR_HEAP_DESC rtvHd{};
     rtvHd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-    rtvHd.NumDescriptors = 3 + kBloomMips;  // 0 final offscreen, 1 HDR scene, 2 LDR tone-map target, 3.. bloom mips
+    rtvHd.NumDescriptors = kRtvCount;  // 0 offscreen, 1 HDR scene, 2 LDR tone-map, 3..8 bloom mips, 9 SSAO target
     check(device_->CreateDescriptorHeap(&rtvHd, IID_PPV_ARGS(rtvHeap_.GetAddressOf())), "SceneGpu create RTV heap");
     rtvInc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     D3D12_DESCRIPTOR_HEAP_DESC dsvHd{};
@@ -1756,6 +2275,10 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     postHd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     check(device_->CreateDescriptorHeap(&postHd, IID_PPV_ARGS(postSrvHeap_.GetAddressOf())), "SceneGpu create post SRV heap");
     postSrvInc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+
+    // Sprint 29: t7..t11 tables are reserved at srvHeap_ indices 4..23 (kExtraSrvBase + slot*5); the single
+    // CBV_SRV_UAV heap limit means they must live in srvHeap_, not a second heap. Dynamic textures start at
+    // kDynamicSrvStart (24) so they never collide with the reserved table.
 
     // Sprint 25: sampler heap holds one sampler per anisotropy level 1..16 (slot 0 = trilinear).
     D3D12_DESCRIPTOR_HEAP_DESC smpHd{};
@@ -1796,12 +2319,15 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     if (!uploadEvent_) throw std::runtime_error("SceneGpu CreateEventW failed");
   }
 
+  // Sprint 29: default BRDF LUT, placeholder environment cubemaps, and t7..t9 descriptors.
+  createEnvironmentDefaults();
+
   const D3D12_HEAP_PROPERTIES defaultHeap = heapProps(D3D12_HEAP_TYPE_DEFAULT);
   const D3D12_HEAP_PROPERTIES uploadHeap = heapProps(D3D12_HEAP_TYPE_UPLOAD);
 
-  // ----- Resolution-dependent targets (Sprint 27: shared with SceneGpu::resize).
-  //       Offscreen, HDR scene + optional MSAA, LDR target, bloom mips, and main depth are recreated on resize;
-  //       the shadow map below is resolution-independent and is rebuilt only by full init (e.g. shader reload).
+  // ----- Resolution-dependent targets (Sprint 27: shared with SceneGpu::resize; Sprint 29 adds linear depth + AO).
+  //       Offscreen, HDR scene + optional MSAA, LDR target, bloom mips, main depth, linear depth and AO target are
+  //       recreated on resize; the shadow map below is resolution-independent and is rebuilt only by full init.
   static_assert(kBloomMips == kPostBloomCount, "bloom level count mismatch");
   pickMsaaSamples();
   createResolutionTargets();
@@ -1914,6 +2440,8 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     defaultOrmSrv_ = uploadTextureFromBgra(neutralOrm, 1, 1, &created, TextureKind::Orm);
     if (created) textures_.back().key = "<neutral_orm>";
   }
+  // Sprint 29: indices 4..23 are reserved for the per-slot t7..t11 tables (see kExtraSrvBase).
+  nextSrvIndex_ = kDynamicSrvStart;
 
   // ----- Root signature (v6, Sprint 28 adds the cascade slice index b7; Sprint 25 added the anisotropy sampler table):
   //   param0: root CBV b0 (Frame constants)
@@ -1923,8 +2451,10 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
   //   param9: root constants b6 (4 dwords: instance start index, instance mode 0/1, padding)
   //   param10: descriptor table sampler s0 (selected from samplerHeap_ by render.anisotropy)
   //   param11: root constants b7 (4 dwords: Sprint 28 active shadow cascade slice index, padding)
-  //   static sampler s1 (shadow comparison, border white)
-  //   Root DWORD cost: 2 (CBV) + 16+12+4+4+4 (constants) + 4+1 (tables) + 2 (SRV) = 49 <= 64.
+  //   param12: descriptor table t7..t11 (5 contiguous SRVs in extraSrvHeap_: env cube, irradiance cube, BRDF LUT,
+  //            single-sample depth, SSAO visibility; Sprint 29)
+  //   static sampler s1 (shadow comparison, border white) + static sampler s2 (IBL/SSAO linear clamp; Sprint 29)
+  //   Root DWORD cost: 2 (CBV) + 16+12+4+4+4 (constants) + 4+1+1 (tables) + 2 (SRV) = 50 <= 64.
   {
     D3D12_DESCRIPTOR_RANGE ranges[4]{};
     const UINT tableRegs[4] = {0, 1, 3, 4};
@@ -1941,8 +2471,14 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     samplerRange.BaseShaderRegister = 0;
     samplerRange.RegisterSpace = 0;
     samplerRange.OffsetInDescriptorsFromTableStart = 0;
+    D3D12_DESCRIPTOR_RANGE extraRange{};
+    extraRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    extraRange.NumDescriptors = kExtraSrvSlotCount;
+    extraRange.BaseShaderRegister = 7;
+    extraRange.RegisterSpace = 0;
+    extraRange.OffsetInDescriptorsFromTableStart = 0;
 
-    D3D12_ROOT_PARAMETER params[12]{};
+    D3D12_ROOT_PARAMETER params[13]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     params[0].Descriptor.ShaderRegister = 0;
     params[0].Descriptor.RegisterSpace = 0;
@@ -1979,8 +2515,13 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     params[11].Constants.RegisterSpace = 0;
     params[11].Constants.Num32BitValues = 4;
     params[11].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    params[12].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[12].DescriptorTable.NumDescriptorRanges = 1;
+    params[12].DescriptorTable.pDescriptorRanges = &extraRange;
+    params[12].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
-    D3D12_STATIC_SAMPLER_DESC shadowSampler{};
+    D3D12_STATIC_SAMPLER_DESC staticSamplers[2]{};
+    D3D12_STATIC_SAMPLER_DESC& shadowSampler = staticSamplers[0];
     shadowSampler.Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
     shadowSampler.AddressU = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
     shadowSampler.AddressV = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
@@ -1990,12 +2531,21 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     shadowSampler.MaxLOD = D3D12_FLOAT32_MAX;
     shadowSampler.ShaderRegister = 1;
     shadowSampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    D3D12_STATIC_SAMPLER_DESC& iblSampler = staticSamplers[1];
+    iblSampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    iblSampler.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    iblSampler.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    iblSampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    iblSampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    iblSampler.MaxLOD = D3D12_FLOAT32_MAX;
+    iblSampler.ShaderRegister = 2;
+    iblSampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     D3D12_ROOT_SIGNATURE_DESC rsd{};
-    rsd.NumParameters = 12;
+    rsd.NumParameters = 13;
     rsd.pParameters = params;
-    rsd.NumStaticSamplers = 1;
-    rsd.pStaticSamplers = &shadowSampler;
+    rsd.NumStaticSamplers = 2;
+    rsd.pStaticSamplers = staticSamplers;
     rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
     ComPtr<ID3DBlob> sigBlob, errBlob;
     HRESULT hr = D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, sigBlob.GetAddressOf(), errBlob.GetAddressOf());
@@ -2077,6 +2627,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     ComPtr<ID3DBlob> skyVs = compileShader(src, shaderPath, "SkyVSMain", "vs_5_0");
     ComPtr<ID3DBlob> skyPs = compileShader(src, shaderPath, "SkyPSMain", "ps_5_0");
     ComPtr<ID3DBlob> shadowVs = compileShader(src, shaderPath, "ShadowVSMain", "vs_5_0");
+    ComPtr<ID3DBlob> depthVs = compileShader(src, shaderPath, "DepthVSMain", "vs_5_0");
 
     const D3D12_INPUT_ELEMENT_DESC layout[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
@@ -2142,6 +2693,13 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     shd.SampleDesc.Count = 1;
     check(device_->CreateGraphicsPipelineState(&shd, IID_PPV_ARGS(shadowPso_.GetAddressOf())), "SceneGpu CreateGraphicsPipelineState (shadow)");
 
+    // Sprint 29: single-sample depth prepass PSO (same depth-only state as shadow, main view-projection).
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC dpp = shd;
+    dpp.VS = {depthVs->GetBufferPointer(), depthVs->GetBufferSize()};
+    dpp.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+    check(device_->CreateGraphicsPipelineState(&dpp, IID_PPV_ARGS(depthPrepassPso_.GetAddressOf())),
+          "SceneGpu CreateGraphicsPipelineState (depth prepass)");
+
     // Post FX (Sprint 26): separate fullscreen passes for the HDR bloom chain, tone map, and FXAA.
     ComPtr<ID3DBlob> postVs = compileShader(src, shaderPath, "PostVSMain", "vs_5_0");
     ComPtr<ID3DBlob> bloomPrePs = compileShader(src, shaderPath, "BloomPrefilterPSMain", "ps_5_0");
@@ -2184,6 +2742,30 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     makePostPso(bloomUpPs, kHdrColorFormat, true, bloomUpPso_, "SceneGpu CreateGraphicsPipelineState (bloom up)");
     makePostPso(tonemapPs, kColorFormat, false, tonemapPso_, "SceneGpu CreateGraphicsPipelineState (tonemap)");
     makePostPso(fxaaPs, kColorFormat, false, fxaaPso_, "SceneGpu CreateGraphicsPipelineState (fxaa)");
+
+    // Sprint 29: SSAO fullscreen pass using the main root signature (b0 Frame + t7..t11 table), R8_UNORM output.
+    ComPtr<ID3DBlob> ssaoPs = compileShader(src, shaderPath, "SsaoPSMain", "ps_5_0");
+    {
+      D3D12_GRAPHICS_PIPELINE_STATE_DESC spd{};
+      spd.pRootSignature = rootSig_.Get();
+      spd.VS = {postVs->GetBufferPointer(), postVs->GetBufferSize()};
+      spd.PS = {ssaoPs->GetBufferPointer(), ssaoPs->GetBufferSize()};
+      spd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+      spd.SampleMask = UINT_MAX;
+      spd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+      spd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+      spd.RasterizerState.DepthClipEnable = TRUE;
+      spd.DepthStencilState.DepthEnable = FALSE;
+      spd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+      spd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+      spd.InputLayout = {nullptr, 0};
+      spd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+      spd.NumRenderTargets = 1;
+      spd.RTVFormats[0] = DXGI_FORMAT_R8_UNORM;
+      spd.SampleDesc.Count = 1;
+      check(device_->CreateGraphicsPipelineState(&spd, IID_PPV_ARGS(ssaoPso_.GetAddressOf())),
+            "SceneGpu CreateGraphicsPipelineState (ssao)");
+    }
 
     // Additive billboard particles (Sprint 16): main root signature + additive blend, depth test on, depth write off.
     ComPtr<ID3DBlob> particleVs = compileShader(src, shaderPath, "ParticleVSMain", "vs_5_0");
@@ -2254,6 +2836,12 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   const UINT slot = frameSlot_ % kFrameSlots;
   lastSlot_ = slot;
   frameFileCheckMs_ = 0.0;
+  // Sprint 29: rebuild/upload the procedural HDR environment map only when sky/sun settings changed.
+  ensureEnvironmentMap(slot, rc);
+  const bool envMapEnabled = rc.environmentMap && envSlotValid_[slot];
+  const float aoStrength = std::clamp(rc.ao, 0.0f, 1.0f);
+  const float aoRadius = std::clamp(rc.aoRadius, 0.05f, 4.0f);
+  const float envIntensity = std::clamp(rc.environmentIntensity, 0.0f, 4.0f);
   UINT frameDrawCalls = 0;
   UINT frameTriangles = 0;
   auto markTimestamp = [&](UINT index) {
@@ -2288,6 +2876,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   const float fovRad = XMConvertToRadians(cam.fovDeg);
   const XMMATRIX proj = XMMatrixPerspectiveFovRH(fovRad, aspect, kShadowCastNear, kShadowFarDistance);
   const XMMATRIX vpM = view * proj;
+  const XMMATRIX invVpM = XMMatrixInverse(nullptr, vpM);
 
   const float sunLen = std::sqrt(rc.sunDir.x * rc.sunDir.x + rc.sunDir.y * rc.sunDir.y + rc.sunDir.z * rc.sunDir.z);
   const float sl = sunLen > 1e-6f ? sunLen : 1.0f;
@@ -2420,6 +3009,20 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     fc.grade[1] = std::clamp(rc.saturation, 0.0f, 2.0f);
     fc.grade[2] = std::clamp(rc.contrast, 0.5f, 2.0f);
     fc.grade[3] = 1.0f;
+    // Sprint 29: SSAO / environment-map parameters.
+    XMStoreFloat4x4(&fc.invViewProj, invVpM);
+    fc.screenParams[0] = 1.0f / static_cast<float>(renderWidth_);
+    fc.screenParams[1] = 1.0f / static_cast<float>(renderHeight_);
+    fc.screenParams[2] = static_cast<float>(renderWidth_);
+    fc.screenParams[3] = static_cast<float>(renderHeight_);
+    fc.aoParams[0] = aoStrength;
+    fc.aoParams[1] = aoRadius;
+    fc.aoParams[2] = kAoBiasWorld;
+    fc.aoParams[3] = 0.0f;
+    fc.envParams[0] = envMapEnabled ? 1.0f : 0.0f;
+    fc.envParams[1] = envIntensity;
+    fc.envParams[2] = 0.0f;
+    fc.envParams[3] = 0.0f;
     // Camera right/up for billboard particles (horizontal right from forward x worldUp).
     {
       const XMVECTOR fwdRaw = XMVectorSet(cam.target.x - cam.eye.x, cam.target.y - cam.eye.y, cam.target.z - cam.eye.z, 0.0f);
@@ -2648,6 +3251,8 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
             g.b2[7] = part.hasOrm ? (part.ormHasAo ? kOrmWithAo : kOrmNoAo) : 0.0f;
             g.b2[8] = 1.0f;
             g.b2[9] = 1.0f;
+            g.b2[10] = 1.0f;  // Sprint 29: AO enabled for opaque geometry
+            g.b2[11] = 0.0f;
             mainGroups.push_back(g);
             modelGroupMap.emplace(key, gi);
           } else {
@@ -2659,7 +3264,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
           data.color = XMFLOAT4(part.baseColor[0] * it.color.x, part.baseColor[1] * it.color.y,
                                 part.baseColor[2] * it.color.z, part.hasNormal ? 1.0f : 0.0f);
           data.emissive = XMFLOAT4(it.emissive.x, it.emissive.y, it.emissive.z, 0.0f);
-          data.extra = XMFLOAT4(it.emissiveIntensity, 0.0f, 0.0f, 0.0f);
+          data.extra = XMFLOAT4(it.emissiveIntensity, 1.0f, 0.0f, 0.0f);  // extra.y = AO enabled
           mainInstanceScratch_.push_back(data);
           instanceOwnerScratch_.push_back(static_cast<UINT>(gi));
         }
@@ -2704,6 +3309,8 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
       g.b2[7] = ormOk ? kOrmWithAo : 0.0f;
       g.b2[8] = 1.0f;
       g.b2[9] = 1.0f;
+      g.b2[10] = 1.0f;  // Sprint 29: AO enabled for opaque geometry
+      g.b2[11] = 0.0f;
       mainGroups.push_back(g);
       procGroupMap.emplace(key, gi);
     } else {
@@ -2714,7 +3321,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     XMStoreFloat4x4(&data.model, entityMatrix(it));
     data.color = XMFLOAT4(color.x, color.y, color.z, 0.0f);
     data.emissive = XMFLOAT4(it.emissive.x, it.emissive.y, it.emissive.z, it.grid ? 1.0f : 0.0f);
-    data.extra = XMFLOAT4(it.emissiveIntensity, 0.0f, 0.0f, 0.0f);
+    data.extra = XMFLOAT4(it.emissiveIntensity, 1.0f, 0.0f, 0.0f);  // extra.y = AO enabled
     mainInstanceScratch_.push_back(data);
     instanceOwnerScratch_.push_back(static_cast<UINT>(gi));
   }
@@ -2732,7 +3339,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     XMStoreFloat4x4(&data.model, entityMatrix(it));
     data.color = XMFLOAT4(it.color.x, it.color.y, it.color.z, 0.0f);
     data.emissive = XMFLOAT4(it.emissive.x, it.emissive.y, it.emissive.z, 0.0f);
-    data.extra = XMFLOAT4(it.emissiveIntensity, 0.0f, 0.0f, 0.0f);
+    data.extra = XMFLOAT4(it.emissiveIntensity, 0.0f, 0.0f, 0.0f);  // particles skip AO
     spriteInstanceScratch_.push_back(data);
   }
 
@@ -2838,6 +3445,119 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   markTimestamp(1);
   markTimestamp(2);
 
+  // ------------------------------------------------------------ Sprint 29: depth prepass (single-sample, MSAA-independent)
+  // Draws the same camera-culled opaque geometry as the main pass into depthLinear_ so SSAO can read it as an SRV.
+  {
+    if (depthLinearState_ != D3D12_RESOURCE_STATE_DEPTH_WRITE) {
+      D3D12_RESOURCE_BARRIER b = makeTransition(depthLinear_.Get(), depthLinearState_, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+      cmd->ResourceBarrier(1, &b);
+      depthLinearState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+    }
+    D3D12_CPU_DESCRIPTOR_HANDLE dsvDepth = dsvHeap_->GetCPUDescriptorHandleForHeapStart();
+    dsvDepth.ptr += static_cast<SIZE_T>(kDsvDepthLinear) * dsvInc_;
+    cmd->OMSetRenderTargets(0, nullptr, FALSE, &dsvDepth);
+    cmd->ClearDepthStencilView(dsvDepth, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+    const D3D12_VIEWPORT dvp{0.0f, 0.0f, static_cast<float>(renderWidth_), static_cast<float>(renderHeight_), 0.0f, 1.0f};
+    const D3D12_RECT dsc{0, 0, static_cast<LONG>(renderWidth_), static_cast<LONG>(renderHeight_)};
+    cmd->RSSetViewports(1, &dvp);
+    cmd->RSSetScissorRects(1, &dsc);
+    cmd->SetGraphicsRootSignature(rootSig_.Get());
+    cmd->SetGraphicsRootConstantBufferView(0, cbAddr);
+    cmd->SetGraphicsRootShaderResourceView(8, instanceAddr);
+    cmd->SetPipelineState(depthPrepassPso_.Get());
+    cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    if (mainInstanced) {
+      for (const OpaqueGroup& g : mainGroups) {
+        if (g.count == 0) continue;
+        setInstanceArgs(shadowRegionCapacity + g.first, 1);
+        if (g.isModel) {
+          const ModelPart& part = models_[static_cast<size_t>(g.modelIndex)]->parts[static_cast<size_t>(g.partIndex)];
+          cmd->IASetVertexBuffers(0, 1, &part.vbv);
+          cmd->IASetIndexBuffer(&part.ibv);
+          cmd->DrawIndexedInstanced(part.indexCount, g.count, 0, 0, 0);
+          countDraw((part.indexCount / 3) * g.count);
+        } else {
+          const MeshGPU& mesh = meshes_[static_cast<int>(g.mesh)];
+          cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
+          cmd->DrawInstanced(mesh.count, g.count, 0, 0);
+          countDraw((mesh.count / 3) * g.count);
+        }
+      }
+    } else {
+      for (const DrawItem& it : items) {
+        if (it.sprite) continue;
+        if (it.modelId < 0 && it.opacity < 0.999f) continue;
+        setInstanceArgs(0, 0);
+        if (it.modelId >= 0) {
+          const int mi = cachedModelId(it.modelId);
+          if (mi >= 0) {
+            const ModelEntry& me = *models_[mi];
+            const XMMATRIX entM = entityMatrix(it);
+            for (const ModelInstance& inst : me.instances) {
+              if (inst.part < 0 || inst.part >= static_cast<int>(me.parts.size())) continue;
+              const ModelPart& part = me.parts[inst.part];
+              XMFLOAT4X4 mf;
+              XMStoreFloat4x4(&mf, XMLoadFloat4x4(&inst.matrix) * entM);
+              cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
+              cmd->IASetVertexBuffers(0, 1, &part.vbv);
+              cmd->IASetIndexBuffer(&part.ibv);
+              cmd->DrawIndexedInstanced(part.indexCount, 1, 0, 0, 0);
+              countDraw(part.indexCount / 3);
+            }
+            continue;
+          }
+        }
+        const MeshKind kind = it.modelId < 0 ? it.mesh : MeshKind::Cube;
+        XMFLOAT4X4 mf;
+        XMStoreFloat4x4(&mf, entityMatrix(it));
+        cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
+        const MeshGPU& mesh = meshes_[static_cast<int>(kind)];
+        cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
+        cmd->DrawInstanced(mesh.count, 1, 0, 0);
+        countDraw(mesh.count / 3);
+      }
+    }
+    D3D12_RESOURCE_BARRIER b = makeTransition(depthLinear_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    cmd->ResourceBarrier(1, &b);
+    depthLinearState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+  }
+  markTimestamp(3);
+  markTimestamp(4);
+
+  // ------------------------------------------------------------ Sprint 29: SSAO (half internal resolution, R8 visibility)
+  if (aoStrength > 0.0001f) {
+    if (aoState_ != D3D12_RESOURCE_STATE_RENDER_TARGET) {
+      D3D12_RESOURCE_BARRIER b = makeTransition(aoTarget_.Get(), aoState_, D3D12_RESOURCE_STATE_RENDER_TARGET);
+      cmd->ResourceBarrier(1, &b);
+      aoState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    }
+    const UINT aoW = static_cast<UINT>(std::max(1, renderWidth_ / 2));
+    const UINT aoH = static_cast<UINT>(std::max(1, renderHeight_ / 2));
+    const D3D12_CPU_DESCRIPTOR_HANDLE aoRtv = rtvCpu(kRtvAo);
+    cmd->OMSetRenderTargets(1, &aoRtv, FALSE, nullptr);
+    const D3D12_VIEWPORT avp{0.0f, 0.0f, static_cast<float>(aoW), static_cast<float>(aoH), 0.0f, 1.0f};
+    const D3D12_RECT asc{0, 0, static_cast<LONG>(aoW), static_cast<LONG>(aoH)};
+    cmd->RSSetViewports(1, &avp);
+    cmd->RSSetScissorRects(1, &asc);
+    cmd->SetGraphicsRootSignature(rootSig_.Get());
+    ID3D12DescriptorHeap* aoHeaps[] = {srvHeap_.Get()};
+    cmd->SetDescriptorHeaps(1, aoHeaps);
+    cmd->SetGraphicsRootConstantBufferView(0, cbAddr);
+    cmd->SetGraphicsRootShaderResourceView(8, instanceAddr);
+    cmd->SetGraphicsRootDescriptorTable(12, extraSrvGpu(slot * kExtraSrvPerSlot));
+    cmd->SetPipelineState(ssaoPso_.Get());
+    cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    cmd->DrawInstanced(3, 1, 0, 0);
+    countDraw(1);
+    D3D12_RESOURCE_BARRIER b = makeTransition(aoTarget_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    cmd->ResourceBarrier(1, &b);
+    aoState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+  }
+  markTimestamp(5);
+  markTimestamp(6);
+
   // ------------------------------------------------------------ Main color pass (3D scene -> MSAA target or sceneColor_)
   if (msaaSamples_ > 1) {
     if (msaaState_ != D3D12_RESOURCE_STATE_RENDER_TARGET) {
@@ -2868,15 +3588,15 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   cmd->SetGraphicsRootConstantBufferView(0, cbAddr);
   cmd->SetGraphicsRootShaderResourceView(8, instanceAddr);  // Sprint 24: per-slot instance buffer (t6)
   cmd->SetGraphicsRootDescriptorTable(5, srvGpu(0));  // shadow map SRV (heap index 0)
+  cmd->SetGraphicsRootDescriptorTable(12, extraSrvGpu(slot * kExtraSrvPerSlot));  // Sprint 29: t7..t11 IBL/SSAO
   const UINT anisoIdx = static_cast<UINT>(std::clamp(rc.anisotropy, 1, 16) - 1);
   cmd->SetGraphicsRootDescriptorTable(10, samplerGpu(anisoIdx));  // Sprint 25: s0 sampler by anisotropy
   cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
   // Sky pass first (depth disabled). Inverse view-projection rides in the model-matrix root slot (b1).
   {
-    const XMMATRIX invVp = XMMatrixInverse(nullptr, vpM);
     XMFLOAT4X4 invF;
-    XMStoreFloat4x4(&invF, invVp);
+    XMStoreFloat4x4(&invF, invVpM);
     cmd->SetPipelineState(skyPso_.Get());
     cmd->SetGraphicsRoot32BitConstants(1, 16, &invF.m[0][0], 0);
     cmd->DrawInstanced(3, 1, 0, 0);
@@ -2930,7 +3650,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
                                    part.baseColor[2] * it.color.z, part.hasNormal ? 1.0f : 0.0f,
                                    part.metallic, part.roughness, part.hasNormal ? 1.0f : 0.0f,
                                    part.hasOrm ? (part.ormHasAo ? kOrmWithAo : kOrmNoAo) : 0.0f,
-                                   1.0f, it.emissiveIntensity, 0.0f, 0.0f};
+                                   1.0f, it.emissiveIntensity, 1.0f, 0.0f};  // gExtra.z = AO enabled
             cmd->SetGraphicsRoot32BitConstants(2, 12, col, 0);
             const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, 0.0f};
             cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);
@@ -2957,7 +3677,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
       const UINT ormSrv = cachedTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk, TextureKind::Orm);
       const float col[12] = {color.x, color.y, color.z, 0.0f, it.metallic, it.roughness,
                              normalOk ? 1.0f : 0.0f, ormOk ? kOrmWithAo : 0.0f,
-                             1.0f, it.emissiveIntensity, 0.0f, 0.0f};
+                             1.0f, it.emissiveIntensity, 1.0f, 0.0f};  // gExtra.z = AO enabled
       cmd->SetGraphicsRoot32BitConstants(2, 12, col, 0);
       const float flags = it.grid ? 1.0f : 0.0f;
       const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, flags};
@@ -2972,12 +3692,12 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
       countDraw(mesh.count / 3);
     }
   }
-  markTimestamp(3);
+  markTimestamp(7);
 
   // ------------------------------------------------------------ Alpha-blended transparent pass (Sprint 17)
   // Procedural meshes with opacity < 1 are blended back-to-front over the opaque scene (depth test on, write off).
   {
-    markTimestamp(4);
+    markTimestamp(8);
     struct TransItem {
       size_t index;
       float dist2;
@@ -3012,7 +3732,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
         const UINT ormSrv = cachedTextureId(it.ormTextureId, defaultOrmSrv_, &ormOk, TextureKind::Orm);
         const float col[12] = {it.color.x, it.color.y, it.color.z, 0.0f, it.metallic, it.roughness,
                                normalOk ? 1.0f : 0.0f, ormOk ? kOrmWithAo : 0.0f,
-                               std::clamp(it.opacity, 0.0f, 1.0f), it.emissiveIntensity, 0.0f, 0.0f};
+                               std::clamp(it.opacity, 0.0f, 1.0f), it.emissiveIntensity, 0.0f, 0.0f};  // transparent: no AO
         cmd->SetGraphicsRoot32BitConstants(2, 12, col, 0);
         const float flags = it.grid ? 1.0f : 0.0f;
         const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, flags};
@@ -3026,12 +3746,12 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
         countDraw(mesh.count / 3);
       }
     }
-    markTimestamp(5);
+    markTimestamp(9);
   }
 
   // ------------------------------------------------------------ Additive billboard particles (Sprint 16, instanced Sprint 24)
   {
-    markTimestamp(6);
+    markTimestamp(10);
     if (!spriteInstanceScratch_.empty()) {
       cmd->SetPipelineState(particlePso_.Get());  // same main root signature / srvHeap as the opaque pass
       cmd->SetGraphicsRootDescriptorTable(4, srvGpu(kDefaultWhiteSrv));
@@ -3054,7 +3774,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
           XMStoreFloat4x4(&mf, entityMatrix(it));
           cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
           const float col[12] = {it.color.x, it.color.y, it.color.z, 0.0f, 0.0f, 0.0f,
-                                 0.0f, 0.0f, 1.0f, it.emissiveIntensity, 0.0f, 0.0f};
+                                 0.0f, 0.0f, 1.0f, it.emissiveIntensity, 0.0f, 0.0f};  // particles: no AO
           cmd->SetGraphicsRoot32BitConstants(2, 12, col, 0);
           const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, 0.0f};
           cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);
@@ -3063,13 +3783,13 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
         }
       }
     }
-    markTimestamp(7);
+    markTimestamp(11);
   }
 
   // ------------------------------------------------------------ Resolve HDR scene -> bloom -> tone map -> FXAA (Sprint 26)
   // Final order: HDR scene -> HDR bloom pyramid -> exposure/ACES/gamma/saturation/contrast (only 8-bit conversion,
   // into ldrTarget_) -> FXAA (offscreen_) -> HUD (appended below).
-  markTimestamp(8);
+  markTimestamp(12);
   if (msaaSamples_ > 1) {
     if (msaaState_ != D3D12_RESOURCE_STATE_RESOLVE_SOURCE) {
       D3D12_RESOURCE_BARRIER msb = makeTransition(sceneColorMsaa_.Get(), msaaState_, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
@@ -3091,7 +3811,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     cmd->ResourceBarrier(1, &sb);
     sceneState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
   }
-  markTimestamp(9);
+  markTimestamp(13);
 
   // Sprint 27: 3D passes/bloom sample the internal-resolution HDR targets; tonemap/FXAA output to width_/height_.
   const float postTexelX = 1.0f / static_cast<float>(renderWidth_);
@@ -3133,7 +3853,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   };
 
   // HDR bloom: prefilter to half res, progressive 13-tap downsample, additive tent upsample.
-  markTimestamp(10);
+  markTimestamp(14);
   if (bloomStrength > 0.0f && bloomLevels_ > 0) {
     const int levels = std::clamp(bloomLevels_, 1, static_cast<int>(kBloomMips));
     cmd->SetGraphicsRootSignature(postRootSig_.Get());
@@ -3182,10 +3902,10 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     }
     transitionBloom(0, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
   }
-  markTimestamp(11);
+  markTimestamp(15);
 
   // Tone map / grade: HDR scene + HDR bloom -> 8-bit ldrTarget_ (the only HDR -> 8-bit conversion).
-  markTimestamp(12);
+  markTimestamp(16);
   transitionLdr(D3D12_RESOURCE_STATE_RENDER_TARGET);
   setPostTarget(kRtvLdr, static_cast<UINT>(width_), static_cast<UINT>(height_));
   cmd->SetGraphicsRootSignature(postRootSig_.Get());
@@ -3200,10 +3920,10 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   cmd->SetGraphicsRootDescriptorTable(2, postSrvGpu(kPostSrvBloom0));
   cmd->DrawInstanced(3, 1, 0, 0);
   countDraw(1);
-  markTimestamp(13);
+  markTimestamp(17);
 
   // FXAA on the tone-mapped LDR image -> final offscreen_ target (HUD is blended on top afterwards).
-  markTimestamp(14);
+  markTimestamp(18);
   transitionLdr(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
   if (state_ != D3D12_RESOURCE_STATE_RENDER_TARGET) {
     D3D12_RESOURCE_BARRIER b = makeTransition(offscreen_.Get(), state_, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -3216,10 +3936,10 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   cmd->SetGraphicsRootDescriptorTable(1, postSrvGpu(kPostSrvLdr));
   cmd->DrawInstanced(3, 1, 0, 0);
   countDraw(1);
-  markTimestamp(15);
+  markTimestamp(19);
 
   // ------------------------------------------------------------ HUD / 2D UI pass (alpha blended on top)
-  markTimestamp(16);
+  markTimestamp(20);
   const D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtvCpu(0);
   const bool hudHasWidgets = hud && ((hud->cfg && !hud->cfg->widgets.empty()) || (hud->debugLines && !hud->debugLines->empty()));
   if (hudHasWidgets && hudGpu_ && hudGpu_->initialized() && fontAtlas_) {
@@ -3229,7 +3949,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     frameDrawCalls += hudDraws;
     frameTriangles += hudTris;
   }
-  markTimestamp(17);
+  markTimestamp(21);
   slotDrawCalls_[slot] = frameDrawCalls;
   slotTriangles_[slot] = frameTriangles;
   slotCulledView_[slot] = frameCulledView;
@@ -3256,16 +3976,19 @@ bool SceneGpu::readSlotStats(UINT slot, FrameStats& out) const {
     return static_cast<float>(static_cast<double>(tb - ta) * 1000.0 / static_cast<double>(timestampFreq_));
   };
   out.gpu.shadowMs = ms(0, 1);
-  out.gpu.opaqueMs = ms(2, 3);
-  out.gpu.transparentMs = ms(4, 5);
-  out.gpu.particleMs = ms(6, 7);
-  out.gpu.resolveMs = ms(8, 9);
-  out.gpu.bloomMs = ms(10, 11);
-  out.gpu.tonemapMs = ms(12, 13);
-  out.gpu.fxaaMs = ms(14, 15);
-  out.gpu.hudMs = ms(16, 17);
-  out.gpu.totalMs = out.gpu.shadowMs + out.gpu.opaqueMs + out.gpu.transparentMs + out.gpu.particleMs +
-                    out.gpu.resolveMs + out.gpu.bloomMs + out.gpu.tonemapMs + out.gpu.fxaaMs + out.gpu.hudMs;
+  out.gpu.depthMs = ms(2, 3);
+  out.gpu.aoMs = ms(4, 5);
+  out.gpu.opaqueMs = ms(6, 7);
+  out.gpu.transparentMs = ms(8, 9);
+  out.gpu.particleMs = ms(10, 11);
+  out.gpu.resolveMs = ms(12, 13);
+  out.gpu.bloomMs = ms(14, 15);
+  out.gpu.tonemapMs = ms(16, 17);
+  out.gpu.fxaaMs = ms(18, 19);
+  out.gpu.hudMs = ms(20, 21);
+  out.gpu.totalMs = out.gpu.shadowMs + out.gpu.depthMs + out.gpu.aoMs + out.gpu.opaqueMs + out.gpu.transparentMs +
+                    out.gpu.particleMs + out.gpu.resolveMs + out.gpu.bloomMs + out.gpu.tonemapMs + out.gpu.fxaaMs +
+                    out.gpu.hudMs;
   out.gpu.valid = true;
   out.drawCalls = slotDrawCalls_[slot];
   out.triangles = slotTriangles_[slot];

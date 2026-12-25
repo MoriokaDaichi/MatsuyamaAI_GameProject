@@ -1525,6 +1525,14 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
     changed |= ImGui::SliderFloat("ブルームしきい値 (bloomThreshold)", &st.sceneDef.render.bloomThreshold, 0.0f, 1.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     ImGui::TextDisabled("HDR (R16G16B16A16_FLOAT) → ブルーム → 露出/トーンマップ/彩度/コントラスト → FXAA → HUD");
     ImGui::TextDisabled("bloomThreshold は露出前のリニア輝度に対するしきい値（soft knee）。");
+    ImGui::SeparatorText("環境光と遮蔽 (Sprint 29)");
+    changed |= ImGui::SliderFloat("AO 強度 (ao)", &st.sceneDef.render.ao, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    changed |= ImGui::SliderFloat("AO 半径 (aoRadius)", &st.sceneDef.render.aoRadius, 0.05f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    changed |= ImGui::Checkbox("HDR 環境マップ IBL (environmentMap)", &st.sceneDef.render.environmentMap);
+    changed |= ImGui::SliderFloat("環境マップ強度 (environmentIntensity)", &st.sceneDef.render.environmentIntensity, 0.0f, 4.0f, "%.2f",
+                                  ImGuiSliderFlags_AlwaysClamp);
+    ImGui::TextDisabled("AO は環境光・IBL のみ減衰（直接光・発光は対象外、半透明は AO なし）。");
+    ImGui::TextDisabled("環境マップは空の色・太陽の向き・太陽の色から実行時に生成（素材なし）。");
     ImGui::SeparatorText("テクスチャ (Sprint 25)");
     changed |= ImGui::SliderInt("異方性フィルタ (anisotropy)", &st.sceneDef.render.anisotropy, 1, 16, "%dx", ImGuiSliderFlags_AlwaysClamp);
     ImGui::TextDisabled("ミップは常に生成（ベース=リニア空間で縮小、法線=正規化、ORM=平均）。1 はトリリニア。");

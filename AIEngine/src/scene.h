@@ -70,6 +70,12 @@ struct RenderCfg {
   float bloom = 0.25f;           // Sprint 26: HDR linear bloom chain strength (0..3, 0 disables)
   float bloomThreshold = 0.85f;  // linear HDR luminance threshold before exposure/tone map (0..1.5)
   int anisotropy = 8;            // Sprint 25: max anisotropy 1..16 (1 = trilinear, default 8)
+  // Screen-space ambient occlusion (Sprint 29): attenuation of ambient / IBL light only (never direct or emissive).
+  float ao = 0.6f;               // 0..1 strength (0 disables); conservative default on
+  float aoRadius = 0.8f;         // 0.05..4 world-space sampling radius
+  // Procedural HDR environment map IBL (Sprint 29): opt-in, generated from sky/sun settings.
+  bool environmentMap = false;   // scenes without it keep the legacy procedural ambient IBL
+  float environmentIntensity = 1.0f;  // 0..4 multiplier for environment diffuse/specular
   std::vector<LightDef> lights;  // up to kMaxSceneLights point/spot lights
 };
 

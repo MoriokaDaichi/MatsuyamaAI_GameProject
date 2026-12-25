@@ -118,6 +118,10 @@ void saveScene(const SceneDef& s, const std::string& path) {
   if (s.render.bloom != 0.25f) rd.set("bloom", num(s.render.bloom));
   if (s.render.bloomThreshold != 0.85f) rd.set("bloomThreshold", num(s.render.bloomThreshold));
   if (s.render.anisotropy != 8) rd.set("anisotropy", Json::makeNumber(s.render.anisotropy));
+  if (s.render.ao != 0.6f) rd.set("ao", num(s.render.ao));
+  if (s.render.aoRadius != 0.8f) rd.set("aoRadius", num(s.render.aoRadius));
+  if (s.render.environmentMap) rd.set("environmentMap", Json::makeBool(true));
+  if (s.render.environmentIntensity != 1.0f) rd.set("environmentIntensity", num(s.render.environmentIntensity));
   if (!s.render.lights.empty()) {
     Json la = Json::makeArray();
     for (const LightDef& l : s.render.lights) {
@@ -473,6 +477,18 @@ SceneDef loadScene(const std::string& path) {
         throw std::runtime_error("scene: 'render.anisotropy' must be an integer in 1..16");
       s.render.anisotropy = static_cast<int>(an);
     }
+    s.render.ao = readNum(c, "ao", s.render.ao);
+    s.render.aoRadius = readNum(c, "aoRadius", s.render.aoRadius);
+    if (c.has("environmentMap")) {
+      if (!c.at("environmentMap").isBool()) throw std::runtime_error("scene: 'render.environmentMap' must be a boolean");
+      s.render.environmentMap = c.at("environmentMap").boolean(false);
+    }
+    s.render.environmentIntensity = readNum(c, "environmentIntensity", s.render.environmentIntensity);
+    if (s.render.ao < 0.0f || s.render.ao > 1.0f) throw std::runtime_error("scene: 'render.ao' must be in 0..1");
+    if (s.render.aoRadius < 0.05f || s.render.aoRadius > 4.0f)
+      throw std::runtime_error("scene: 'render.aoRadius' must be in 0.05..4");
+    if (s.render.environmentIntensity < 0.0f || s.render.environmentIntensity > 4.0f)
+      throw std::runtime_error("scene: 'render.environmentIntensity' must be in 0..4");
     if (c.has("lights")) {
       const Json& la = c.at("lights");
       if (!la.isArray()) throw std::runtime_error("scene: 'render.lights' must be an array");

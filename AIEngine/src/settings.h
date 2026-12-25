@@ -57,6 +57,8 @@ struct QualityProfile {
   int anisotropy = 8;
   int shadowMapSize = 2048;
   int shadowCascades = 4;  // Sprint 28: shadow map array slices (low 2, medium 3, high/ultra 4)
+  bool ao = true;             // Sprint 29: SSAO enabled (low has no AO)
+  bool environmentMap = true; // Sprint 29: allow scene render.environmentMap HDR IBL (low disables)
 };
 
 bool isValidQuality(const std::string& quality);

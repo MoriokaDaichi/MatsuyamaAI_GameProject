@@ -19,9 +19,11 @@ class FontAtlas;
 // normal maps re-normalized after each downsample, ORM channels averaged as-is).
 enum class TextureKind : uint32_t { BaseColor = 0, Normal = 1, Orm = 2 };
 
-// GPU timing for one rendered frame (Sprint 21b; Sprint 26 adds separate HDR post passes).
+// GPU timing for one rendered frame (Sprint 21b; Sprint 26 adds separate HDR post passes; Sprint 29 adds depth + SSAO).
 struct GpuPassTimes {
   float shadowMs = 0.0f;
+  float depthMs = 0.0f;      // Sprint 29: single-sample depth prepass
+  float aoMs = 0.0f;         // Sprint 29: SSAO fullscreen pass
   float opaqueMs = 0.0f;
   float transparentMs = 0.0f;
   float particleMs = 0.0f;
@@ -124,6 +126,10 @@ public:
   double lastPreloadMipMs() const { return lastPreloadMipMs_; }
   double totalMipGenMs() const { return totalMipGenMs_; }
   UINT mipTextureCount() const { return mipTextureCount_; }
+  // Sprint 29: CPU rebuilds of the procedural HDR environment map (only when sky/sun settings change).
+  UINT environmentBuildCount() const { return environmentBuildCount_; }
+  double lastEnvironmentBuildMs() const { return lastEnvironmentBuildMs_; }
+  UINT environmentUploadCount() const { return environmentUploadCount_; }
 
 private:
   struct MeshGPU {
@@ -210,6 +216,23 @@ private:
   // Descriptor / resource helpers
   D3D12_CPU_DESCRIPTOR_HANDLE srvCpu(UINT index) const;
   D3D12_GPU_DESCRIPTOR_HANDLE srvGpu(UINT index) const;
+  D3D12_CPU_DESCRIPTOR_HANDLE extraSrvCpu(UINT index) const;
+  D3D12_GPU_DESCRIPTOR_HANDLE extraSrvGpu(UINT index) const;
+
+  // Sprint 29: procedural HDR environment map (IBL) generated from sky color / sun direction / sun color.
+  static constexpr UINT kEnvCubeSize = 64;
+  static constexpr UINT kEnvCubeLevels = 5;
+  static constexpr UINT kIrrCubeSize = 16;
+  static constexpr UINT kBrdfLutSize = 64;
+  static constexpr UINT kExtraSrvPerSlot = 5;  // t7 env cube, t8 irradiance cube, t9 BRDF LUT, t10 depth, t11 AO
+  void createEnvironmentDefaults();
+  void updateEnvironmentDescriptors(UINT slot);
+  void buildEnvironmentCpu(const RenderCfg& rc);
+  bool uploadRgba16fTexture(UINT width, UINT height, UINT arraySize, UINT mipLevels,
+                            const std::vector<uint16_t>& data, Microsoft::WRL::ComPtr<ID3D12Resource>& out);
+  void ensureEnvironmentMap(UINT slot, const RenderCfg& rc);
+  void createBrdfLutCpu(std::vector<uint16_t>& out) const;
+  uint64_t environmentKey(const RenderCfg& rc) const;
 
   // Asset helpers (textures / models). Return SRV heap index (1 = default white) on success.
   // outCreated (optional) is set to true only when a new texture entry was appended.
@@ -260,6 +283,8 @@ private:
   Microsoft::WRL::ComPtr<ID3D12Resource> bloomMips_[kBloomMips];
   D3D12_RESOURCE_STATES bloomState_[kBloomMips]{};  D3D12_RESOURCE_STATES ldrState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   Microsoft::WRL::ComPtr<ID3D12Resource> depth_;
+  Microsoft::WRL::ComPtr<ID3D12Resource> depthLinear_;  // Sprint 29: single-sample depth prepass (SSAO input)
+  Microsoft::WRL::ComPtr<ID3D12Resource> aoTarget_;     // Sprint 29: half-resolution R8 SSAO visibility
   Microsoft::WRL::ComPtr<ID3D12Resource> shadowMap_;
   Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtvHeap_;
   Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> dsvHeap_;
@@ -276,6 +301,24 @@ private:
   D3D12_CPU_DESCRIPTOR_HANDLE rtvCpu(UINT index) const;
   D3D12_CPU_DESCRIPTOR_HANDLE postSrvCpu(UINT index) const;
   D3D12_GPU_DESCRIPTOR_HANDLE postSrvGpu(UINT index) const;
+  Microsoft::WRL::ComPtr<ID3D12Resource> envCube_[4];  // per-frame-slot procedural HDR cubemap
+  Microsoft::WRL::ComPtr<ID3D12Resource> irrCube_[4];  // per-frame-slot diffuse irradiance cubemap
+  Microsoft::WRL::ComPtr<ID3D12Resource> brdfLut_;
+  std::vector<uint16_t> envCpuData_;
+  std::vector<uint16_t> irrCpuData_;
+  uint64_t envCpuKey_ = 0;
+  bool envCpuValid_ = false;
+  uint64_t envSlotKey_[4] = {0, 0, 0, 0};
+  bool envSlotValid_[4] = {false, false, false, false};
+  UINT envSlotMips_[4] = {1, 1, 1, 1};
+  struct RetiredEnv {
+    Microsoft::WRL::ComPtr<ID3D12Resource> res;
+    UINT64 retireFence = 0;
+  };
+  std::vector<RetiredEnv> retiredEnv_;
+  UINT environmentBuildCount_ = 0;
+  UINT environmentUploadCount_ = 0;
+  double lastEnvironmentBuildMs_ = 0.0;
   UINT msaaSamples_ = 1;  // 4 when R16G16B16A16_FLOAT + D24_UNORM_S8_UINT support 4x MSAA, else 1
   Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSig_;
   Microsoft::WRL::ComPtr<ID3D12RootSignature> postRootSig_;
@@ -289,6 +332,8 @@ private:
   Microsoft::WRL::ComPtr<ID3D12PipelineState> particlePso_;      // additive billboard particles (Sprint 16)
   Microsoft::WRL::ComPtr<ID3D12PipelineState> transparentPso_;   // alpha-blended transparent meshes (Sprint 17)
   Microsoft::WRL::ComPtr<ID3D12PipelineState> shadowPso_;
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> depthPrepassPso_;  // Sprint 29: single-sample depth prepass
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> ssaoPso_;          // Sprint 29: SSAO fullscreen pass
   MeshGPU meshes_[4];
 
   // Per-frame constant buffer ring (root CBV).
@@ -296,8 +341,8 @@ private:
   float* frameCbMapped_ = nullptr;
   UINT frameSlot_ = 0;
 
-  // Sprint 21b: GPU timestamps (9 passes x 2 timestamps per frame slot, 4-slot ring, 256-byte aligned slots).
-  static constexpr UINT kTimestampCount = 18;
+  // Sprint 21b: GPU timestamps (11 passes x 2 timestamps per frame slot, 4-slot ring, 256-byte aligned slots).
+  static constexpr UINT kTimestampCount = 22;
   static constexpr UINT kTimestampSlotBytes = 256;
   Microsoft::WRL::ComPtr<ID3D12QueryHeap> timestampHeap_;
   Microsoft::WRL::ComPtr<ID3D12Resource> timestampReadback_;
@@ -368,6 +413,8 @@ private:
   D3D12_RESOURCE_STATES sceneState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   D3D12_RESOURCE_STATES msaaState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   D3D12_RESOURCE_STATES shadowState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+  D3D12_RESOURCE_STATES depthLinearState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+  D3D12_RESOURCE_STATES aoState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   bool initialized_ = false;
   std::vector<std::string> assetMessages_;
 };
