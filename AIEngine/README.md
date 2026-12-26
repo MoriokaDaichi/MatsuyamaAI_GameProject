@@ -387,6 +387,12 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - `solid` の箱コライダーは軸平行のままなので、`yawDeg` が 360 の倍数でない場合は `validate` が warning を出します（描画と衝突がずれるため）。`player` の `yawDeg` は無視され warning になります。
 - Studio インスペクターのトランスフォーム欄に「初期回転 (yawDeg)」スライダー（-180..180、AlwaysClamp）を追加。デモでは `robot` に `yawDeg: 24` を設定しています。
 
+### Studio 移動ギズモ（Sprint 31）
+
+- 停止中（編集モード）でエンティティを選択すると、ビューポート上に **X（赤）/ Y（緑）/ Z（青）の移動ギズモ** を表示します。軸ハンドルをマウスで左ドラッグすると、そのワールド軸に沿って選択エンティティの `transform.pos` を移動できます（ドラッグ量はカメラ距離に応じたスクリーン投影から換算）。
+- ギズモはエディタカメラ（停止中）のみ表示し、再生中は非表示です。ドラッグ中は `applySceneEdit` → `dirty` 更新され、保存でシーン JSON に反映されます。`showHud` の HUD プレビュー中もギズモは表示されます。
+- ビューポート下部の操作ヒントに「左ドラッグ: 軸ギズモで移動」を追加。回転・スケールギズモは未対応です。
+
 ### エディタ GUI（`AIEngineStudio.exe`）
 
 ```bat
