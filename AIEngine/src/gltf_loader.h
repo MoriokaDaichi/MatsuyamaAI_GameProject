@@ -4,13 +4,21 @@
 #include <string>
 #include <vector>
 
-// CPU-side glTF / GLB loader (static triangle meshes with POSITION / NORMAL / TEXCOORD_0 and
-// baseColor factor + baseColor texture). Skinning and morph targets are not applied yet.
+// CPU-side glTF / GLB loader (triangle meshes with POSITION / NORMAL / TEXCOORD_0 and
+// baseColor factor + baseColor texture; Sprint 32 adds JOINTS_0 / WEIGHTS_0 skin weights,
+// node hierarchy, skins and LINEAR / STEP animation clips).
 
 struct GltfVertex {
   float px, py, pz;
   float nx, ny, nz;
   float u, v;
+};
+
+// Sprint 32: per-vertex skinning influence (JOINTS_0 / WEIGHTS_0). Joint indices address the
+// owning GltfSkin::joints array (not global node indices). Weights are normalized to sum to 1.
+struct GltfVertexSkin {
+  uint16_t joints[4] = {0, 0, 0, 0};
+  float weights[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 };
 
 struct GltfTextureSource {
@@ -22,6 +30,7 @@ struct GltfTextureSource {
 struct GltfPrimitive {
   std::vector<GltfVertex> vertices;
   std::vector<uint32_t> indices;
+  std::vector<GltfVertexSkin> skin;  // empty when the primitive has no JOINTS_0 / WEIGHTS_0
   float baseColor[4] = {1.0f, 1.0f, 1.0f, 1.0f};
   float metallic = 0.0f;    // 0 if no material; pbrMetallicRoughness.metallicFactor otherwise
   float roughness = 0.5f;   // pbrMetallicRoughness.roughnessFactor (0.5 when no material)
@@ -34,15 +43,54 @@ struct GltfPrimitive {
   float boundRadius = 0.0f;
 };
 
+// Sprint 32: node base TRS in row-vector form (world = local * parentWorld; rotation is xyzw).
+struct GltfNode {
+  std::string name;
+  int parent = -1;
+  float translation[3] = {0.0f, 0.0f, 0.0f};
+  float rotation[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+  float scale[3] = {1.0f, 1.0f, 1.0f};
+};
+
+// Sprint 32: skin = joint node indices + inverse bind matrices (row-vector, DirectXMath-compatible
+// layout: the 16 column-major glTF floats copied as-is, same convention as GltfInstance::matrix).
+struct GltfSkin {
+  std::string name;
+  std::vector<int> joints;
+  std::vector<std::array<float, 16>> inverseBindMatrices;  // same size as joints; identity when missing
+};
+
+enum class GltfAnimPath : uint8_t { Translation = 0, Rotation = 1, Scale = 2 };
+
+// Sprint 32: one animation channel. values holds 3 floats per key (translation / scale) or
+// 4 floats per key (rotation xyzw). STEP channels hold the previous key; LINEAR interpolates.
+struct GltfAnimChannel {
+  int node = -1;
+  GltfAnimPath path = GltfAnimPath::Translation;
+  bool step = false;
+  std::vector<float> times;
+  std::vector<float> values;
+};
+
+struct GltfAnimation {
+  std::string name;
+  float duration = 0.0f;
+  std::vector<GltfAnimChannel> channels;
+};
+
 struct GltfInstance {
   int primitive = 0;
   std::array<float, 16> matrix{};  // row-major, row-vector convention (DirectXMath-compatible)
+  int skin = -1;                   // skin index; >= 0 = skinned (matrix is identity, mesh node transform ignored)
 };
 
 struct GltfModel {
   std::vector<GltfPrimitive> primitives;
   std::vector<GltfTextureSource> textures;
   std::vector<GltfInstance> instances;
+  std::vector<GltfNode> nodes;
+  std::vector<GltfSkin> skins;
+  std::vector<GltfAnimation> animations;
 };
 
 // Loads path (.gltf or .glb). Throws std::runtime_error with a readable message on failure.

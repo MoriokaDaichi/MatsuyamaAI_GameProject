@@ -137,6 +137,14 @@ struct EntityDef {
   float bobAmp = 0.0f;
   float bobFreq = 0.0f;
   float spinSpeed = 0.0f;
+
+  // Sprint 32: skinned glTF animation clip playback. Time is derived from the simulation clock
+  // (animStart + Game::time * animSpeed), so pause / reset / save-load stay deterministic.
+  bool anim = false;          // true when the entity has an "anim" object
+  std::string animClip;       // clip (animation) name from the glTF file
+  bool animLoop = true;       // wrap clip time at the clip duration (false = clamp to the last key)
+  float animSpeed = 1.0f;     // clip time scale (negative plays backwards)
+  float animStart = 0.0f;     // clip time offset in seconds at Game::time == 0
 };
 
 // Declarative game-flow event (Sprint 6): when a deterministic condition fires, run an action on an entity.
