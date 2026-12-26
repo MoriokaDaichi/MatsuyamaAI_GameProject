@@ -81,6 +81,7 @@ struct GltfAnimation {
 struct GltfInstance {
   int primitive = 0;
   std::array<float, 16> matrix{};  // row-major, row-vector convention (DirectXMath-compatible)
+  int node = -1;                   // GltfModel::nodes index that owns the mesh (static parts follow it when animated)
   int skin = -1;                   // skin index; >= 0 = skinned (matrix is identity, mesh node transform ignored)
 };
 

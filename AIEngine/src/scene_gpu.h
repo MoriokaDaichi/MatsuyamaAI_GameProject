@@ -177,6 +177,7 @@ private:
     float boundCenter[3] = {0.0f, 0.0f, 0.0f};  // model-space bounding sphere (Sprint 24 culling)
     float boundRadius = 0.0f;
     int skin = -1;  // Sprint 32: skin index (>= 0 = skinned instance; matrix is identity)
+    int node = -1;  // ModelEntry::nodes index; static parts of a skinned model follow this animated node
   };
 
   // Sprint 24: per-instance data for instanced draws (structured buffer t6, 112-byte stride;
@@ -377,16 +378,24 @@ private:
   std::vector<InstanceData> spriteInstanceScratch_;
   std::vector<InstanceData> instanceCompactScratch_;
   std::vector<UINT> instanceOwnerScratch_;
-  // Sprint 32: CPU-skinned vertex upload ring (one 1 MiB region per frame slot, persistent mapped)
-  // and the per-frame list of skinned part draws using it.
-  static constexpr UINT kSkinnedVbSlotBytes = 1024 * 1024;
-  Microsoft::WRL::ComPtr<ID3D12Resource> skinnedVb_;
-  uint8_t* skinnedVbMapped_ = nullptr;
+  // Sprint 32: CPU-skinned vertex upload buffers (one persistent-mapped buffer per frame slot, grown on demand)
+  // and the per-frame list of part draws for skinned models.
+  static constexpr UINT64 kSkinnedVbInitialBytes = 1024 * 1024;
+  static constexpr UINT64 kSkinnedVbMaxBytes = 64 * 1024 * 1024;  // per frame slot
+  struct SkinnedVb {
+    Microsoft::WRL::ComPtr<ID3D12Resource> buf;
+    uint8_t* mapped = nullptr;
+    UINT64 capacity = 0;
+  };
+  SkinnedVb skinnedVb_[4];
+  bool createSkinnedVb(UINT64 bytes, SkinnedVb& out);
+  void ensureSkinnedVbCapacity(UINT slot, UINT64 bytes);
   struct SkinnedPartDraw {
     const DrawItem* item = nullptr;
     int modelIndex = -1;
     int partIndex = -1;
     D3D12_VERTEX_BUFFER_VIEW vbv{};
+    DirectX::XMFLOAT4X4 world{};  // entity matrix, preceded by the animated node matrix for static parts
   };
   std::vector<SkinnedPartDraw> skinnedDraws_;
   std::unordered_set<std::string> warnedClipKeys_;  // avoid per-frame spam for missing clips
