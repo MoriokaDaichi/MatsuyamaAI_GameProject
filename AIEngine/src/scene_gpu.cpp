@@ -55,6 +55,9 @@ constexpr float kShadowCastNear = 0.1f;
 constexpr float kShadowLightEyeDistance = 300.0f;
 constexpr float kShadowCasterDepthMargin = 150.0f;  // include casters toward the sun outside the camera slice
 constexpr float kShadowFarMargin = 10.0f;
+// Sprint 34: round the bounding-sphere ortho extent up to an exact binary fraction so tiny float differences
+// cannot change the texel size between frames (the extent itself is orientation independent).
+constexpr float kShadowExtentQuantum = 1.0f / 16.0f;
 constexpr float kShadowWorldBias = 0.16f;  // world-space depth bias (comparable to Sprint 27: 0.0012 * 139)
 constexpr float kShadowNormalOffset = 0.04f;
 constexpr UINT kFrameSlots = 4;
@@ -3209,36 +3212,37 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   XMFLOAT4X4 cascadeVP[kMaxShadowCascades]{};
   float cascadeBias[kMaxShadowCascades]{};
   FrustumPlane cascadePlanes[kMaxShadowCascades][6]{};
+  // Sprint 34: derive each cascade's ortho extent from the frustum slice's enclosing sphere instead of the
+  // light-space AABB of its 8 corners. The AABB grows/shrinks with camera orientation (up to ~1.39x texel),
+  // which breaks texel snapping; the sphere radius depends only on fov/aspect/slice depth, so texel size is
+  // exactly constant for a given quality preset and resolution.
+  const float tanHalfFov = std::tan(fovRad * 0.5f);
+  const float tanHalfFovX = tanHalfFov * aspect;
+  const float frustumCornerScaleSq = tanHalfFov * tanHalfFov + tanHalfFovX * tanHalfFovX;
+  const XMVECTOR camFwd = XMVector3Normalize(XMVectorSet(cam.target.x - cam.eye.x, cam.target.y - cam.eye.y,
+                                                         cam.target.z - cam.eye.z, 0.0f));
+  const XMVECTOR camEye = XMVectorSet(cam.eye.x, cam.eye.y, cam.eye.z, 1.0f);
   for (int c = 0; c < cascadeCount; ++c) {
     const float prevFar = c > 0 ? cascadeSplitFar[c - 1] : kShadowCastNear;
     const float prevWidth = c > 0 ? (cascadeSplitFar[c - 1] - (c > 1 ? cascadeSplitFar[c - 2] : kShadowCastNear)) : 0.0f;
     // Overlap the next cascade slightly before the split so blending can sample both cascades.
     const float sliceNear = c == 0 ? kShadowCastNear : std::max(kShadowCastNear, prevFar - prevWidth * kShadowBlendFraction);
     const float sliceFar = cascadeSplitFar[c];
-    const XMMATRIX sliceProj = XMMatrixPerspectiveFovRH(fovRad, aspect, sliceNear, sliceFar);
-    const XMMATRIX invSliceVP = XMMatrixInverse(nullptr, view * sliceProj);
-    const XMMATRIX lightCombined = invSliceVP * lightView;
 
-    float minX = 1e30f, minY = 1e30f, minZ = 1e30f;
-    float maxX = -1e30f, maxY = -1e30f, maxZ = -1e30f;
-    for (int zi = 0; zi < 2; ++zi) {
-      for (int yi = -1; yi <= 1; yi += 2) {
-        for (int xi = -1; xi <= 1; xi += 2) {
-          const XMVECTOR ndc = XMVectorSet(static_cast<float>(xi), static_cast<float>(yi), zi == 0 ? 0.0f : 1.0f, 1.0f);
-          XMVECTOR lp = XMVector4Transform(ndc, lightCombined);
-          lp = XMVectorDivide(lp, XMVectorSplatW(lp));
-          const float lx = XMVectorGetX(lp), ly = XMVectorGetY(lp), lz = XMVectorGetZ(lp);
-          minX = std::min(minX, lx); maxX = std::max(maxX, lx);
-          minY = std::min(minY, ly); maxY = std::max(maxY, ly);
-          minZ = std::min(minZ, lz); maxZ = std::max(maxZ, lz);
-        }
-      }
-    }
-    // Square ortho extent aligned to the shadow texel grid (prevents edge shimmer when the camera translates).
-    const float extent = std::max(std::max(maxX - minX, maxY - minY), 0.25f);
+    // Minimal enclosing sphere of the truncated frustum slice: its centre lies on the camera forward axis,
+    // where the near-ring and far-ring corner distances are equal (both also include every side-face corner).
+    const float nearRadiusSq = sliceNear * sliceNear * frustumCornerScaleSq;
+    const float sphereCenterDist =
+        0.5f * (sliceNear + sliceFar) * (1.0f + frustumCornerScaleSq);
+    const float sphereRadius = std::sqrt(nearRadiusSq + (sliceNear - sphereCenterDist) * (sliceNear - sphereCenterDist));
+    const float rawExtent = 2.0f * sphereRadius;
+    const float extent = std::max(1.0f, std::ceil(rawExtent / kShadowExtentQuantum)) * kShadowExtentQuantum;
     const float texel = extent / static_cast<float>(shadowSize_);
-    const float centerX = (minX + maxX) * 0.5f;
-    const float centerY = (minY + maxY) * 0.5f;
+    const XMVECTOR sphereCenterWorld = camEye + XMVectorScale(camFwd, sphereCenterDist);
+    const XMVECTOR sphereCenterLight = XMVector4Transform(sphereCenterWorld, lightView);
+    const float centerX = XMVectorGetX(sphereCenterLight);
+    const float centerY = XMVectorGetY(sphereCenterLight);
+    const float centerZ = XMVectorGetZ(sphereCenterLight);
     const float snappedX = std::floor(centerX / texel + 0.5f) * texel;
     const float snappedY = std::floor(centerY / texel + 0.5f) * texel;
     const float left = snappedX - extent * 0.5f;
@@ -3246,8 +3250,8 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     const float bottom = snappedY - extent * 0.5f;
     const float top = snappedY + extent * 0.5f;
     // Light view z is negative in front of the fixed eye; extend toward the sun so off-screen casters stay in.
-    const float nearDist = std::max(0.5f, -maxZ - kShadowCasterDepthMargin);
-    const float farDist = std::max(nearDist + 1.0f, -minZ + kShadowFarMargin);
+    const float nearDist = std::max(0.5f, -(centerZ + sphereRadius) - kShadowCasterDepthMargin);
+    const float farDist = std::max(nearDist + 1.0f, -(centerZ - sphereRadius) + kShadowFarMargin);
     const XMMATRIX lightProj = XMMatrixOrthographicOffCenterRH(left, right, bottom, top, nearDist, farDist);
     const XMMATRIX lightVP = lightView * lightProj;
     XMStoreFloat4x4(&cascadeVP[c], lightVP);
