@@ -1653,7 +1653,7 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
     changed |= ImGui::SliderInt("異方性フィルタ (anisotropy)", &st.sceneDef.render.anisotropy, 1, 16, "%dx", ImGuiSliderFlags_AlwaysClamp);
     ImGui::TextDisabled("ミップは常に生成（ベース=リニア空間で縮小、法線=正規化、ORM=平均）。1 はトリリニア。");
     ImGui::TextDisabled("MSAA 4x は 4x 対応 GPU で自動適用 (Sprint 10)。変更は再生ビューに即時反映されます。");
-    ImGui::SeparatorText("ローカルライト (render.lights・Sprint 19)");
+    ImGui::SeparatorText("ローカルライト (render.lights・Sprint 19/35)");
     auto& lights = st.sceneDef.render.lights;
     if (ImGui::Button("＋ ポイントライトを追加")) {
       if (static_cast<int>(lights.size()) < kMaxSceneLights) {
@@ -1669,6 +1669,7 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
     if (static_cast<int>(lights.size()) > kMaxSceneLights)
       ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%d 灯を超えています（validate エラー・描画は先頭 %d 灯のみ）",
                          static_cast<int>(lights.size()), kMaxSceneLights);
+    ImGui::TextDisabled("Sprint 35: StructuredBuffer 化 + 画面タイルごとのライトカリング（128 灯以上対応）");
     for (int li = 0; li < static_cast<int>(lights.size()); ++li) {
       LightDef& l = lights[static_cast<size_t>(li)];
       ImGui::PushID(7000 + li);

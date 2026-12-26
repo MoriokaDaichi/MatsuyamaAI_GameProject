@@ -47,7 +47,9 @@ constexpr UINT kDsvDepthLinear = 1 + kMaxShadowCascades;  // Sprint 29: single-s
 constexpr UINT kDsvCount = kDsvDepthLinear + 1;  // slot 0 = main depth, slots 1..4 = per-cascade shadow slices, slot 5 = linear depth
 // Sprint 29: SSAO parameters and reserved SRV slots in srvHeap_ (4..23, after white/flat-normal/ORM defaults).
 constexpr float kAoBiasWorld = 0.035f;
-constexpr UINT kExtraSrvSlotCount = 6;  // t7 env cube, t8 irradiance, t9 BRDF LUT, t10 depth, t11 AO, t12 AO blur
+constexpr UINT kExtraSrvSlotCount = 9;  // t7 env cube, t8 irradiance, t9 BRDF LUT, t10 depth, t11 AO, t12 AO blur,
+                                        // t13 lights StructuredBuffer, t14 tile metadata, t15 tile light indices (Sprint 35)
+constexpr UINT kExtraSrvPerSlot = 9;
 constexpr UINT kExtraSrvBase = 4;
 constexpr float kShadowSplitLambda = 0.65f;
 constexpr float kShadowBlendFraction = 0.15f;
@@ -63,9 +65,9 @@ constexpr float kShadowWorldBias = 0.16f;  // world-space depth bias (comparable
 constexpr float kShadowNormalOffset = 0.04f;
 constexpr UINT kFrameSlots = 4;
 constexpr UINT kDynamicSrvStart = kExtraSrvBase + kFrameSlots * kExtraSrvSlotCount;
-// 320 floats = 1280 bytes per slot (Sprint 28 used 256; Sprint 29 adds inverse view-proj + AO/IBL/screen params,
-// padded to the next 64-float / 256-byte boundary); root CBV addresses must be 256-byte aligned.
-constexpr UINT kFrameCbFloats = 320;
+// 192 floats = 768 bytes per slot (Sprint 35 removed the four 8-light arrays from the CB and moved lights
+// to a StructuredBuffer; 160 floats used + 32 pad). Root CBV addresses must be 256-byte aligned.
+constexpr UINT kFrameCbFloats = 192;  // 160 used + 32 padding = 3 x 256-byte aligned slots
 constexpr UINT kTextureSrvStart = 1; // SRV index 0 = shadow map, 1 = default white texture
 constexpr UINT kDefaultWhiteSrv = 1;
 constexpr UINT kMaxImageDim = 4096;
@@ -440,11 +442,7 @@ struct FrameConstants {
   float ambient[4];
   float fogColor[4];
   float shadowParams[4]; // x: texel size, y: reserved, z: normal offset, w: enabled
-  // Local scene lights (Sprint 7). Unused slots have lightPos[i].w == 0.
-  float lightPos[8][4];   // xyz world position, w range
-  float lightColor[8][4]; // rgb authored color, w intensity
-  float lightDir[8][4];   // xyz spot direction, w type (0 point, 1 spot)
-  float lightCone[8][4];  // x cos(outer), y cos(inner)
+  // Sprint 35: local lights moved to StructuredBuffer t13; gLightParams only carries culling metadata.
   float grade[4];         // x exposure, y saturation, z contrast, w unused (Sprint 13)
   float camRight[4];      // xyz camera right vector (billboard particles, Sprint 16)
   float camUp[4];         // xyz camera up vector
@@ -456,7 +454,8 @@ struct FrameConstants {
   float screenParams[4];  // x/y: 1/internal W,H; z/w: internal W,H
   float aoParams[4];      // x: strength 0..1, y: radius, z: bias, w: reserved
   float envParams[4];     // x: environment map enabled, y: intensity, z/w reserved
-  float padding[36];      // pad to kFrameCbFloats (320)
+  float lightParams[4];   // Sprint 35: x active lights, y tile columns, z tile rows, w max lights per tile
+  float padding[32];      // pad to kFrameCbFloats (192)
 };
 static_assert(sizeof(FrameConstants) == kFrameCbFloats * sizeof(float), "FrameConstants must fill one CB slot exactly");
 static_assert(kFrameCbFloats * sizeof(float) % D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT == 0,
@@ -1372,6 +1371,27 @@ void SceneGpu::shutdown() {
     instanceMapped_ = nullptr;
   }
   instanceBuffer_.Reset();
+  if (lightMapped_ && lightBuffer_) {
+    lightBuffer_->Unmap(0, nullptr);
+    lightMapped_ = nullptr;
+  }
+  if (lightTileMapped_ && lightTileBuffer_) {
+    lightTileBuffer_->Unmap(0, nullptr);
+    lightTileMapped_ = nullptr;
+  }
+  if (lightIndexMapped_ && lightIndexBuffer_) {
+    lightIndexBuffer_->Unmap(0, nullptr);
+    lightIndexMapped_ = nullptr;
+  }
+  lightBuffer_.Reset();
+  lightTileBuffer_.Reset();
+  lightIndexBuffer_.Reset();
+  lastActiveLights_ = 0;
+  lastLightTileRefs_ = 0;
+  lastLightTileMax_ = 0;
+  lastLightTileOverflowTiles_ = 0;
+  lastLightTileOverflowCandidates_ = 0;
+  lastLightFallback_ = false;
   for (SkinnedVb& vb : skinnedVb_) {
     if (vb.mapped && vb.buf) vb.buf->Unmap(0, nullptr);
     vb = SkinnedVb{};
@@ -2218,6 +2238,18 @@ void SceneGpu::swapWith(SceneGpu& other) noexcept {
   swap(frameSlot_, other.frameSlot_);
   swap(instanceBuffer_, other.instanceBuffer_);
   swap(instanceMapped_, other.instanceMapped_);
+  swap(lightBuffer_, other.lightBuffer_);
+  swap(lightTileBuffer_, other.lightTileBuffer_);
+  swap(lightIndexBuffer_, other.lightIndexBuffer_);
+  swap(lightMapped_, other.lightMapped_);
+  swap(lightTileMapped_, other.lightTileMapped_);
+  swap(lightIndexMapped_, other.lightIndexMapped_);
+  swap(lastActiveLights_, other.lastActiveLights_);
+  swap(lastLightTileRefs_, other.lastLightTileRefs_);
+  swap(lastLightTileMax_, other.lastLightTileMax_);
+  swap(lastLightTileOverflowTiles_, other.lastLightTileOverflowTiles_);
+  swap(lastLightTileOverflowCandidates_, other.lastLightTileOverflowCandidates_);
+  swap(lastLightFallback_, other.lastLightFallback_);
   for (int i = 0; i < 4; ++i) swap(skinnedVb_[i], other.skinnedVb_[i]);
   swap(skinnedDraws_, other.skinnedDraws_);
   swap(warnedClipKeys_, other.warnedClipKeys_);
@@ -2596,9 +2628,9 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     check(device_->CreateDescriptorHeap(&postHd, IID_PPV_ARGS(postSrvHeap_.GetAddressOf())), "SceneGpu create post SRV heap");
     postSrvInc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
-    // Sprint 29/34: t7..t12 tables are reserved at srvHeap_ indices 4..27 (kExtraSrvBase + slot*6); the single
+    // Sprint 29/34/35: t7..t15 tables are reserved at srvHeap_ indices 4..39 (kExtraSrvBase + slot*9); the single
     // CBV_SRV_UAV heap limit means they must live in srvHeap_, not a second heap. Dynamic textures start at
-    // kDynamicSrvStart (28) so they never collide with the reserved table.
+    // kDynamicSrvStart (40) so they never collide with the reserved table.
 
     // Sprint 25: sampler heap holds one sampler per anisotropy level 1..16 (slot 0 = trilinear).
     D3D12_DESCRIPTOR_HEAP_DESC smpHd{};
@@ -2720,6 +2752,62 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     instanceMapped_ = static_cast<uint8_t*>(ptr);
   }
 
+  // ----- Sprint 35: per-frame-slot local-light buffer (t13), tile metadata (t14) and tile light indices (t15).
+  // Three contiguous upload rings; per-slot SRVs pick their slice with Buffer.FirstElement.
+  {
+    auto createRing = [&](UINT64 slotBytes, ComPtr<ID3D12Resource>& out, uint8_t*& mapped, const char* what) {
+      D3D12_RESOURCE_DESC lbd = bufferDesc(slotBytes * kFrameSlots);
+      check(device_->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &lbd, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                             nullptr, IID_PPV_ARGS(out.GetAddressOf())),
+            what);
+      void* ptr = nullptr;
+      D3D12_RANGE rr{0, 0};
+      check(out->Map(0, &rr, &ptr), "SceneGpu map light buffer");
+      mapped = static_cast<uint8_t*>(ptr);
+      std::memset(mapped, 0, static_cast<size_t>(slotBytes * kFrameSlots));
+    };
+    createRing(SceneGpu::kLightDataSlotBytes, lightBuffer_, lightMapped_, "SceneGpu create light buffer");
+    createRing(SceneGpu::kLightTileMetaSlotBytes, lightTileBuffer_, lightTileMapped_, "SceneGpu create light tile buffer");
+    createRing(SceneGpu::kLightTileIndexSlotBytes, lightIndexBuffer_, lightIndexMapped_, "SceneGpu create light index buffer");
+    lastActiveLights_ = 0;
+    lastLightTileRefs_ = 0;
+    lastLightTileMax_ = 0;
+    lastLightTileOverflowTiles_ = 0;
+    lastLightTileOverflowCandidates_ = 0;
+    lastLightFallback_ = false;
+    for (UINT slot = 0; slot < kFrameSlots; ++slot) {
+      D3D12_SHADER_RESOURCE_VIEW_DESC lightsSrv{};
+      lightsSrv.Format = DXGI_FORMAT_UNKNOWN;
+      lightsSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+      lightsSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+      lightsSrv.Buffer.FirstElement = slot * static_cast<UINT>(kMaxLights);
+      lightsSrv.Buffer.NumElements = static_cast<UINT>(kMaxLights);
+      lightsSrv.Buffer.StructureByteStride = static_cast<UINT>(sizeof(LightBufferEntry));
+      lightsSrv.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_NONE;
+      device_->CreateShaderResourceView(lightBuffer_.Get(), &lightsSrv, extraSrvCpu(slot * kExtraSrvPerSlot + 6));
+
+      D3D12_SHADER_RESOURCE_VIEW_DESC tilesSrv{};
+      tilesSrv.Format = DXGI_FORMAT_UNKNOWN;
+      tilesSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+      tilesSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+      tilesSrv.Buffer.FirstElement = slot * SceneGpu::kLightTileCount;
+      tilesSrv.Buffer.NumElements = SceneGpu::kLightTileCount;
+      tilesSrv.Buffer.StructureByteStride = static_cast<UINT>(sizeof(LightTileEntry));
+      tilesSrv.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_NONE;
+      device_->CreateShaderResourceView(lightTileBuffer_.Get(), &tilesSrv, extraSrvCpu(slot * kExtraSrvPerSlot + 7));
+
+      D3D12_SHADER_RESOURCE_VIEW_DESC indicesSrv{};
+      indicesSrv.Format = DXGI_FORMAT_UNKNOWN;
+      indicesSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+      indicesSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+      indicesSrv.Buffer.FirstElement = slot * SceneGpu::kLightTileCount * SceneGpu::kMaxLightsPerTile;
+      indicesSrv.Buffer.NumElements = SceneGpu::kLightTileCount * SceneGpu::kMaxLightsPerTile;
+      indicesSrv.Buffer.StructureByteStride = static_cast<UINT>(sizeof(uint32_t));
+      indicesSrv.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_NONE;
+      device_->CreateShaderResourceView(lightIndexBuffer_.Get(), &indicesSrv, extraSrvCpu(slot * kExtraSrvPerSlot + 8));
+    }
+  }
+
   // ----- Sprint 32: CPU-skinned vertex upload buffers (one per frame slot; grown on demand in record()).
   static_assert(kFrameSlots == 4, "skinnedVb_ holds one buffer per frame slot");
   skinnedDraws_.clear();
@@ -2768,21 +2856,22 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     defaultOrmSrv_ = uploadTextureFromBgra(neutralOrm, 1, 1, &created, TextureKind::Orm);
     if (created) textures_.back().key = "<neutral_orm>";
   }
-  // Sprint 29/34: indices 4..27 are reserved for the per-slot t7..t12 tables (see kExtraSrvBase).
+  // Sprint 29/34/35: indices 4..39 are reserved for the per-slot t7..t15 tables (see kExtraSrvBase).
   nextSrvIndex_ = kDynamicSrvStart;
 
-  // ----- Root signature (v6, Sprint 28 adds the cascade slice index b7; Sprint 25 added the anisotropy sampler table):
-  //   param0: root CBV b0 (Frame constants)
+  // ----- Root signature (v8 = Sprint 35: t13..t15 lights/tiles join the param12 table; total still 50 DWORDs):
+  //   param0: root CBV b0 (Frame constants, 192 floats)
   //   param1..3: root constants b1 (16) / b2 (12: color + material + opacity/emissiveIntensity) / b3 (4: emissive + flags)
   //   param4..7: descriptor tables t0 (base texture), t1 (shadow map), t3 (normal map), t4 (ORM map)
   //   param8: root SRV t6 (instance data structured buffer; 112-byte stride)
   //   param9: root constants b6 (4 dwords: instance start index, instance mode 0/1, padding)
   //   param10: descriptor table sampler s0 (selected from samplerHeap_ by render.anisotropy)
   //   param11: root constants b7 (4 dwords: Sprint 28 active shadow cascade slice index, padding)
-  //   param12: descriptor table t7..t12 (6 contiguous SRVs in extraSrvHeap_: env cube, irradiance cube, BRDF LUT,
-  //            single-sample depth, SSAO visibility, SSAO blur scratch; Sprint 29/34)
+  //   param12: descriptor table t7..t15 (9 contiguous SRVs in extraSrvHeap per slot: env cube, irradiance cube,
+  //            BRDF LUT, single-sample depth, SSAO visibility, SSAO blur scratch, lights, tile metadata,
+  //            tile light indices; Sprint 29/34/35)
   //   static sampler s1 (shadow comparison, border white) + static sampler s2 (IBL/SSAO linear clamp; Sprint 29)
-  //   Root DWORD cost: 2 (CBV) + 16+12+4+4+4 (constants) + 4+1+1 (tables) + 2 (SRV) = 50 <= 64.
+  //   Root DWORD cost: 2 (CBV) + 16+12+4+4+4 (root constants) + 4+1+1 (tables) + 2 (root SRV t6) = 50 <= 64.
   //   (Changing NumDescriptors of the param12 range does not add root DWORDs.)
   {
     D3D12_DESCRIPTOR_RANGE ranges[4]{};
@@ -3072,7 +3161,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     makePostPso(tonemapPs, kColorFormat, false, tonemapPso_, "SceneGpu CreateGraphicsPipelineState (tonemap)");
     makePostPso(fxaaPs, kColorFormat, false, fxaaPso_, "SceneGpu CreateGraphicsPipelineState (fxaa)");
 
-    // Sprint 29: SSAO fullscreen pass using the main root signature (b0 Frame + t7..t12 table), R8_UNORM output.
+    // Sprint 29: SSAO fullscreen pass using the main root signature (b0 Frame + t7..t15 table), R8_UNORM output.
     // Sprint 34 adds depth-aware horizontal / vertical blur passes using the same signature and target format.
     ComPtr<ID3DBlob> ssaoPs = compileShader(src, shaderPath, "SsaoPSMain", "ps_5_0");
     ComPtr<ID3DBlob> aoBlurHPs = compileShader(src, shaderPath, "AoBlurHPSMain", "ps_5_0");
@@ -3282,6 +3371,142 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     extractFrustumPlanes(cascadeVP[c], cascadePlanes[c]);
   }
 
+  // ------------------------------------------------------------ Sprint 35: local lights -> StructuredBuffer + tile culling
+  // Lights are compacted (zero-intensity/range skipped) into this frame slot's upload ring, then each
+  // screen tile receives the conservative list of lights whose sphere intersects its view frustum.
+  const XMVECTOR lightFwdRaw = XMVectorSet(cam.target.x - cam.eye.x, cam.target.y - cam.eye.y,
+                                           cam.target.z - cam.eye.z, 0.0f);
+  const float lightFwdLen = XMVectorGetX(XMVector3Length(lightFwdRaw));
+  const XMVECTOR lightFwdVec = lightFwdLen > 1e-6f ? XMVectorScale(lightFwdRaw, 1.0f / lightFwdLen)
+                                                   : XMVectorSet(0.0f, 0.0f, -1.0f, 0.0f);
+  XMVECTOR lightRightVec = XMVector3Cross(lightFwdVec, XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f));
+  const float lightRightLen = XMVectorGetX(XMVector3Length(lightRightVec));
+  lightRightVec = lightRightLen > 1e-4f ? XMVectorScale(lightRightVec, 1.0f / lightRightLen)
+                                        : XMVectorSet(1.0f, 0.0f, 0.0f, 0.0f);
+  const XMVECTOR lightUpVec = XMVector3Cross(lightRightVec, lightFwdVec);
+  XMFLOAT4 camRightF{}, camUpF{};
+  XMStoreFloat4(&camRightF, XMVectorSetW(lightRightVec, 0.0f));
+  XMStoreFloat4(&camUpF, XMVectorSetW(lightUpVec, 0.0f));
+  const float camRightArr[3] = {camRightF.x, camRightF.y, camRightF.z};
+  const float camUpArr[3] = {camUpF.x, camUpF.y, camUpF.z};
+  const float camFwdArr[3] = {XMVectorGetX(lightFwdVec), XMVectorGetY(lightFwdVec), XMVectorGetZ(lightFwdVec)};
+
+  constexpr UINT tileCols = SceneGpu::kLightTileColumns;
+  constexpr UINT tileRows = SceneGpu::kLightTileRows;
+  constexpr UINT tileCap = SceneGpu::kMaxLightsPerTile;
+  LightBufferEntry* const gpuLights =
+      reinterpret_cast<LightBufferEntry*>(lightMapped_ + static_cast<size_t>(slot) * SceneGpu::kLightDataSlotBytes);
+  LightTileEntry* const gpuTiles =
+      reinterpret_cast<LightTileEntry*>(lightTileMapped_ + static_cast<size_t>(slot) * SceneGpu::kLightTileMetaSlotBytes);
+  uint32_t* const gpuIndices =
+      reinterpret_cast<uint32_t*>(lightIndexMapped_ + static_cast<size_t>(slot) * SceneGpu::kLightTileIndexSlotBytes);
+
+  UINT activeLights = 0;
+  const int sceneLightCount = std::min(static_cast<int>(rc.lights.size()), static_cast<int>(kMaxLights));
+  std::array<float, kMaxSceneLights> lightViewX{};
+  std::array<float, kMaxSceneLights> lightViewY{};
+  std::array<float, kMaxSceneLights> lightViewZ{};
+  std::array<float, kMaxSceneLights> lightCullRadius{};
+  {
+    constexpr float kConeDegToRad = 3.14159265358979323846f / 180.0f;
+    for (int i = 0; i < sceneLightCount; ++i) {
+      const LightDef& l = rc.lights[static_cast<size_t>(i)];
+      if (!(l.intensity > 0.0f) || !(l.range > 0.0f)) continue;
+      LightBufferEntry& e = gpuLights[activeLights];
+      e.posRange[0] = l.pos.x;
+      e.posRange[1] = l.pos.y;
+      e.posRange[2] = l.pos.z;
+      e.posRange[3] = l.range;
+      e.colorIntensity[0] = l.color.x;
+      e.colorIntensity[1] = l.color.y;
+      e.colorIntensity[2] = l.color.z;
+      e.colorIntensity[3] = l.intensity;
+      const bool spot = l.type == "spot";
+      const float dl = std::sqrt(l.dir.x * l.dir.x + l.dir.y * l.dir.y + l.dir.z * l.dir.z);
+      const float inv = dl > 1e-6f ? 1.0f / dl : 0.0f;
+      e.dirType[0] = l.dir.x * inv;
+      e.dirType[1] = l.dir.y * inv;
+      e.dirType[2] = l.dir.z * inv;
+      e.dirType[3] = spot ? 1.0f : 0.0f;
+      e.cone[0] = std::cos(l.outerConeDeg * kConeDegToRad);
+      e.cone[1] = std::cos(l.innerConeDeg * kConeDegToRad);
+      e.cone[2] = 0.0f;
+      e.cone[3] = 0.0f;
+      const float relX = l.pos.x - cam.eye.x;
+      const float relY = l.pos.y - cam.eye.y;
+      const float relZ = l.pos.z - cam.eye.z;
+      lightViewX[activeLights] = relX * camRightArr[0] + relY * camRightArr[1] + relZ * camRightArr[2];
+      lightViewY[activeLights] = relX * camUpArr[0] + relY * camUpArr[1] + relZ * camUpArr[2];
+      lightViewZ[activeLights] = relX * camFwdArr[0] + relY * camFwdArr[1] + relZ * camFwdArr[2];
+      // Conservative sphere radius so lights crossing a tile boundary are never missed by culling.
+      lightCullRadius[activeLights] = l.range * 1.001f + 0.01f;
+      ++activeLights;
+    }
+  }
+
+  UINT tileRefs = 0;
+  UINT tileMax = 0;
+  UINT overflowTiles = 0;
+  UINT overCapCandidates = 0;
+  bool tileFallback = false;
+  UINT indexCursor = 0;
+  {
+    const float invCols = 1.0f / static_cast<float>(tileCols);
+    const float invRows = 1.0f / static_cast<float>(tileRows);
+    std::array<uint32_t, kMaxSceneLights> candidates{};
+    for (UINT ty = 0; ty < tileRows; ++ty) {
+      const float nyTop = 1.0f - 2.0f * static_cast<float>(ty) * invRows;
+      const float nyBottom = nyTop - 2.0f * invRows;
+      const float planeTop = tanHalfFov * nyTop;
+      const float planeBottom = tanHalfFov * nyBottom;
+      const float lenTop = std::sqrt(1.0f + planeTop * planeTop);
+      const float lenBottom = std::sqrt(1.0f + planeBottom * planeBottom);
+      for (UINT tx = 0; tx < tileCols; ++tx) {
+        const UINT tileIndex = ty * tileCols + tx;
+        const float nxLeft = -1.0f + 2.0f * static_cast<float>(tx) * invCols;
+        const float nxRight = nxLeft + 2.0f * invCols;
+        const float planeLeft = tanHalfFovX * nxLeft;
+        const float planeRight = tanHalfFovX * nxRight;
+        const float lenLeft = std::sqrt(1.0f + planeLeft * planeLeft);
+        const float lenRight = std::sqrt(1.0f + planeRight * planeRight);
+        UINT candidateCount = 0;
+        for (UINT i = 0; i < activeLights; ++i) {
+          const float x = lightViewX[i];
+          const float y = lightViewY[i];
+          const float z = lightViewZ[i];
+          const float r = lightCullRadius[i];
+          // Tile frustum: 4 side planes through the camera eye (view basis: x right, y up, z forward).
+          if (x - planeLeft * z < -r * lenLeft) continue;
+          if (-x + planeRight * z < -r * lenRight) continue;
+          if (y - planeBottom * z < -r * lenBottom) continue;
+          if (-y + planeTop * z < -r * lenTop) continue;
+          candidates[candidateCount++] = i;
+        }
+        UINT storeCount = candidateCount;
+        if (candidateCount > tileCap) {
+          // Deterministic overflow policy: mark the frame for the shader's all-lights fallback (brute force over
+          // up to kMaxSceneLights). Tile lists stay in bounds and the rendered result stays identical to no culling.
+          ++overflowTiles;
+          overCapCandidates += candidateCount - tileCap;
+          tileFallback = true;
+          storeCount = tileCap;
+        }
+        gpuTiles[tileIndex].offset = indexCursor;
+        gpuTiles[tileIndex].count = storeCount;
+        for (UINT ci = 0; ci < storeCount; ++ci) gpuIndices[indexCursor + ci] = candidates[ci];
+        indexCursor += storeCount;
+        tileRefs += storeCount;
+        if (storeCount > tileMax) tileMax = storeCount;
+      }
+    }
+  }
+  lastActiveLights_ = activeLights;
+  lastLightTileRefs_ = tileRefs;
+  lastLightTileMax_ = tileMax;
+  lastLightTileOverflowTiles_ = overflowTiles;
+  lastLightTileOverflowCandidates_ = overCapCandidates;
+  lastLightFallback_ = tileFallback;
+
   // ------------------------------------------------------------ Frame constants -> ring slot
   {
     frameSlot_++;
@@ -3317,29 +3542,11 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     fc.shadowParams[1] = 0.0f;
     fc.shadowParams[2] = kShadowNormalOffset;
     fc.shadowParams[3] = 1.0f;
-    const float degToRad = 3.14159265358979323846f / 180.0f;
-    const int lightCount = std::min(static_cast<int>(rc.lights.size()), kMaxLights);
-    for (int i = 0; i < lightCount; ++i) {
-      const LightDef& l = rc.lights[static_cast<size_t>(i)];
-      if (l.intensity <= 0.0f || l.range <= 0.0f) continue;
-      fc.lightPos[i][0] = l.pos.x;
-      fc.lightPos[i][1] = l.pos.y;
-      fc.lightPos[i][2] = l.pos.z;
-      fc.lightPos[i][3] = l.range;
-      fc.lightColor[i][0] = l.color.x;
-      fc.lightColor[i][1] = l.color.y;
-      fc.lightColor[i][2] = l.color.z;
-      fc.lightColor[i][3] = l.intensity;
-      const bool spot = l.type == "spot";
-      const float dl = std::sqrt(l.dir.x * l.dir.x + l.dir.y * l.dir.y + l.dir.z * l.dir.z);
-      const float inv = dl > 1e-6f ? 1.0f / dl : 0.0f;
-      fc.lightDir[i][0] = l.dir.x * inv;
-      fc.lightDir[i][1] = l.dir.y * inv;
-      fc.lightDir[i][2] = l.dir.z * inv;
-      fc.lightDir[i][3] = spot ? 1.0f : 0.0f;
-      fc.lightCone[i][0] = std::cos(l.outerConeDeg * degToRad);
-      fc.lightCone[i][1] = std::cos(l.innerConeDeg * degToRad);
-    }
+    fc.lightParams[0] = static_cast<float>(activeLights);
+    fc.lightParams[1] = static_cast<float>(tileCols);
+    fc.lightParams[2] = static_cast<float>(tileRows);
+    // w == 0 signals the shader's all-lights fallback (some tile exceeded kMaxLightsPerTile).
+    fc.lightParams[3] = tileFallback ? 0.0f : static_cast<float>(tileCap);
     fc.grade[0] = std::clamp(rc.exposure, 0.1f, 4.0f);
     fc.grade[1] = std::clamp(rc.saturation, 0.0f, 2.0f);
     fc.grade[2] = std::clamp(rc.contrast, 0.5f, 2.0f);
@@ -3358,18 +3565,15 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     fc.envParams[1] = envIntensity;
     fc.envParams[2] = 0.0f;
     fc.envParams[3] = 0.0f;
-    // Camera right/up for billboard particles (horizontal right from forward x worldUp).
-    {
-      const XMVECTOR fwdRaw = XMVectorSet(cam.target.x - cam.eye.x, cam.target.y - cam.eye.y, cam.target.z - cam.eye.z, 0.0f);
-      const float fl = XMVectorGetX(XMVector3Length(fwdRaw));
-      const XMVECTOR fwd = fl > 1e-6f ? XMVectorScale(fwdRaw, 1.0f / fl) : XMVectorSet(0.0f, 0.0f, -1.0f, 0.0f);
-      XMVECTOR right = XMVector3Cross(fwd, XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f));
-      const float rl = XMVectorGetX(XMVector3Length(right));
-      right = rl > 1e-4f ? XMVectorScale(right, 1.0f / rl) : XMVectorSet(1.0f, 0.0f, 0.0f, 0.0f);
-      XMVECTOR upv = XMVector3Cross(right, fwd);
-      XMStoreFloat4(reinterpret_cast<XMFLOAT4*>(fc.camRight), XMVectorSetW(right, 0.0f));
-      XMStoreFloat4(reinterpret_cast<XMFLOAT4*>(fc.camUp), XMVectorSetW(upv, 0.0f));
-    }
+    // Camera right/up for billboard particles and light tile basis (computed once above).
+    fc.camRight[0] = camRightF.x;
+    fc.camRight[1] = camRightF.y;
+    fc.camRight[2] = camRightF.z;
+    fc.camRight[3] = 0.0f;
+    fc.camUp[0] = camUpF.x;
+    fc.camUp[1] = camUpF.y;
+    fc.camUp[2] = camUpF.z;
+    fc.camUp[3] = 0.0f;
     fc.sunColor[0] = rc.sunColor.x;
     fc.sunColor[1] = rc.sunColor.y;
     fc.sunColor[2] = rc.sunColor.z;
@@ -4090,7 +4294,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   cmd->SetGraphicsRootConstantBufferView(0, cbAddr);
   cmd->SetGraphicsRootShaderResourceView(8, instanceAddr);  // Sprint 24: per-slot instance buffer (t6)
   cmd->SetGraphicsRootDescriptorTable(5, srvGpu(0));  // shadow map SRV (heap index 0)
-  cmd->SetGraphicsRootDescriptorTable(12, extraSrvGpu(slot * kExtraSrvPerSlot));  // Sprint 29: t7..t11 IBL/SSAO
+  cmd->SetGraphicsRootDescriptorTable(12, extraSrvGpu(slot * kExtraSrvPerSlot));  // Sprint 35: t7..t15 (IBL/SSAO/lights)
   const UINT anisoIdx = static_cast<UINT>(std::clamp(rc.anisotropy, 1, 16) - 1);
   cmd->SetGraphicsRootDescriptorTable(10, samplerGpu(anisoIdx));  // Sprint 25: s0 sampler by anisotropy
   cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);

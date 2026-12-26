@@ -1501,6 +1501,15 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   const unsigned long long resolutionCreates = rend.resolutionCreates();
   const unsigned long long resolutionReleases = rend.resolutionReleases();
   const unsigned long long resizeCount = rend.resizeCount();
+  const UINT activeLights = rend.activeLightCount();
+  const UINT lightTileCols = rend.lightTileColumns();
+  const UINT lightTileRows = rend.lightTileRows();
+  const UINT maxLightsPerTile = rend.maxLightsPerTile();
+  const UINT lightTileRefs = rend.lightTileReferences();
+  const UINT maxTileLights = rend.maxTileLightCount();
+  const UINT lightOverflowTiles = rend.lightTileOverflowTiles();
+  const UINT lightOverflowCandidates = rend.lightTileOverflowCandidates();
+  const bool lightFallback = rend.lightFallbackUsed();
   rend.pollGpuErrors();
   rend.shutdown();
   win.destroy();
@@ -1544,6 +1553,20 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   rep.set("environmentBuilds", Json::makeNumber(environmentBuilds));
   rep.set("environmentUploads", Json::makeNumber(environmentUploads));
   rep.set("environmentBuildMs", Json::makeNumber(environmentBuildMs));
+  {
+    Json lighting = Json::makeObject();
+    lighting.set("maxSceneLights", Json::makeNumber(static_cast<double>(kMaxSceneLights)));
+    lighting.set("activeLights", Json::makeNumber(static_cast<double>(activeLights)));
+    lighting.set("tileColumns", Json::makeNumber(static_cast<double>(lightTileCols)));
+    lighting.set("tileRows", Json::makeNumber(static_cast<double>(lightTileRows)));
+    lighting.set("maxLightsPerTile", Json::makeNumber(static_cast<double>(maxLightsPerTile)));
+    lighting.set("tileReferences", Json::makeNumber(static_cast<double>(lightTileRefs)));
+    lighting.set("maxLightsInTile", Json::makeNumber(static_cast<double>(maxTileLights)));
+    lighting.set("overflowTiles", Json::makeNumber(static_cast<double>(lightOverflowTiles)));
+    lighting.set("overflowCandidates", Json::makeNumber(static_cast<double>(lightOverflowCandidates)));
+    lighting.set("fallbackUsed", Json::makeBool(lightFallback));
+    rep.set("lighting", lighting);
+  }
   rep.set("windowWidth", Json::makeNumber(windowW));
   rep.set("windowHeight", Json::makeNumber(windowH));
   rep.set("vsync", Json::makeBool(false));
@@ -1616,10 +1639,12 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   char line[512];
   std::snprintf(line, sizeof(line),
                 "[bench] %s frames=%d warmup=%d render=%dx%d  frameMs p50=%.3f p95=%.3f max=%.3f  "
-                "cpuWork p50=%.3f  gpuWait p50=%.3f  present p50=%.3f  gpuMs p50=%.3f p95=%.3f  draws=%.0f tris=%.0f  gpuErrors=%zu",
+                "cpuWork p50=%.3f  gpuWait p50=%.3f  present p50=%.3f  gpuMs p50=%.3f p95=%.3f  draws=%.0f tris=%.0f  "
+                "lights=%u tileRefs=%u tileMax=%u overflowTiles=%u fallback=%s gpuErrors=%zu",
                 def.name.c_str(), measuredCount, warmup, renderW, renderH, frameSummary.p50, frameSummary.p95,
                 frameSummary.max, cpuSummary.p50, waitSummary.p50, presentSummary.p50, gpuSummary.p50, gpuSummary.p95,
-                rep.at("drawCalls").at("mean").number(0.0), rep.at("triangles").at("mean").number(0.0), gpuErrors);
+                rep.at("drawCalls").at("mean").number(0.0), rep.at("triangles").at("mean").number(0.0), activeLights,
+                lightTileRefs, maxTileLights, lightOverflowTiles, lightFallback ? "on" : "off", gpuErrors);
   std::cout << line << "\n";
   if (!opt.report.empty()) std::cout << "[report] " << opt.report << "\n";
 
