@@ -87,6 +87,17 @@ public:
   UINT environmentUploadCount() const { return scene_.environmentUploadCount(); }
   double lastEnvironmentBuildMs() const { return scene_.lastEnvironmentBuildMs(); }
   void setCullingEnabled(bool enabled) { scene_.setCullingEnabled(enabled); }
+  // Sprint 36: GPU skeletal skinning (default) vs CPU skinning (--cpu-skin comparison path).
+  void setGpuSkinningEnabled(bool enabled) { gpuSkinningEnabled_ = enabled; scene_.setGpuSkinningEnabled(enabled); }
+  bool gpuSkinningEnabled() const { return gpuSkinningEnabled_; }
+  UINT skinnedCharacters() const { return scene_.lastSkinnedCharacters(); }
+  UINT gpuSkinDispatches() const { return scene_.lastGpuSkinDispatches(); }
+  UINT skinVertexCapSkips() const { return scene_.lastSkinVertexCapSkips(); }
+  UINT skinBoneCapSkips() const { return scene_.lastSkinBoneCapSkips(); }
+  UINT skinVertexCap() const { return SceneGpu::kMaxSkinnedVerticesPerSlot; }
+  UINT skinBoneCap() const { return SceneGpu::kMaxSkinnedBonesPerSlot; }
+  double lastSkinPrepareCpuMs() const { return scene_.lastSkinPrepareCpuMs(); }
+  double lastSkinDispatchRecordMs() const { return scene_.lastSkinDispatchRecordMs(); }
   bool hasCompletedStats() const { return hasCompletedStats_; }
   const FrameStats& lastCompletedStats() const { return lastCompletedStats_; }
   unsigned long long lastCompletedFrameIndex() const { return lastCompletedFrameIndex_; }
@@ -127,6 +138,7 @@ private:
 
   // Sprint 21b timing / stats state.
   bool vsyncEnabled_ = true;
+  bool gpuSkinningEnabled_ = true;
   bool tearingSupported_ = false;
   bool tearingEnabled_ = false;
   double lastGpuWaitMs_ = 0.0;

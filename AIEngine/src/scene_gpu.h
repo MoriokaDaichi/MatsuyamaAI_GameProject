@@ -120,6 +120,17 @@ public:
   UINT lastLightTileOverflowTiles() const { return lastLightTileOverflowTiles_; }
   UINT lastLightTileOverflowCandidates() const { return lastLightTileOverflowCandidates_; }
   bool lastLightFallback() const { return lastLightFallback_; }
+  // Sprint 36: GPU skeletal skinning (compute shader) vs CPU skinning (--cpu-skin for comparisons).
+  void setGpuSkinningEnabled(bool enabled) { gpuSkinEnabled_ = enabled; }
+  bool gpuSkinningEnabled() const { return gpuSkinEnabled_; }
+  static constexpr UINT kMaxSkinnedVerticesPerSlot = 524288;  // deformed vertices per frame slot (16 MiB output)
+  static constexpr UINT kMaxSkinnedBonesPerSlot = 8192;       // bone palette matrices per frame slot (512 KiB)
+  UINT lastSkinnedCharacters() const { return lastSkinnedChars_; }
+  UINT lastGpuSkinDispatches() const { return lastGpuSkinDispatches_; }
+  UINT lastSkinVertexCapSkips() const { return lastSkinVertexCapSkips_; }
+  UINT lastSkinBoneCapSkips() const { return lastSkinBoneCapSkips_; }
+  double lastSkinPrepareCpuMs() const { return lastSkinPrepareCpuMs_; }
+  double lastSkinDispatchRecordMs() const { return lastSkinDispatchRecordMs_; }
   // Sprint 24: culling toggle (--no-cull for ON/OFF image comparisons). Instancing stays active.
   void setCullingEnabled(bool enabled) { cullingEnabled_ = enabled; }
   bool cullingEnabled() const { return cullingEnabled_; }
@@ -182,8 +193,34 @@ private:
     std::vector<GltfVertexSkin> cpuSkin;
   };
 
+  // Sprint 36: GPU skinning source vertex (64 bytes) and GPU-deformed vertex (32 bytes, matching GltfVertex).
+  struct SkinSourceVertex {
+    float px, py, pz;
+    float nx, ny, nz;
+    float u, v;
+    uint32_t joints[4];
+    float weights[4];
+  };
+  struct SkinVertexOut {
+    float px, py, pz;
+    float nx, ny, nz;
+    float u, v;
+  };
+  static_assert(sizeof(SkinVertexOut) == sizeof(GltfVertex), "SkinVertexOut must match GltfVertex layout");
+  // One skinned draw piece (one skinned primitive instance of a model). Vertices are packed contiguously
+  // in the model's source/output region in this order.
+  struct SkinPiece {
+    int partIndex = -1;
+    int skinIndex = -1;
+    int instanceIndex = -1;
+    UINT vertexCount = 0;
+    UINT sourceOffset = 0;
+    UINT outputOffset = 0;
+  };
+
   struct ModelInstance {
     int part = 0;
+    int primitive = -1;  // Sprint 36: source glTF primitive index (for static attached part bounds)
     DirectX::XMFLOAT4X4 matrix{};
     float boundCenter[3] = {0.0f, 0.0f, 0.0f};  // model-space bounding sphere (Sprint 24 culling)
     float boundRadius = 0.0f;
@@ -222,11 +259,20 @@ private:
     std::vector<ModelPart> parts;
     std::vector<ModelInstance> instances;
     bool failed = false;
-    // Sprint 32: skeleton / clip data for CPU skinning (empty for static models).
+    // Sprint 32: skeleton / clip data for CPU/GPU skinning (empty for static models).
     bool hasSkin = false;
     std::vector<GltfNode> nodes;
     std::vector<GltfSkin> skins;
     std::vector<GltfAnimation> animations;
+    // Sprint 36: GPU skinning data (source pack, per-skin flattened palette offsets, conservative bounds).
+    std::vector<SkinPiece> skinPieces;
+    std::vector<int> skinStaticInstances;       // ModelInstance indices with skin < 0 (fixed parts following nodes)
+    std::vector<int> skinJointBase;             // per-skin base offset into the flattened palette
+    UINT skinVertexCount = 0;
+    UINT paletteSize = 0;
+    Microsoft::WRL::ComPtr<ID3D12Resource> skinSourceBuf;
+    float skinBoundCenter[3] = {0.0f, 0.0f, 0.0f};
+    float skinBoundRadius = 0.0f;
   };
 
   // Builds all shaders/pipelines/resources into a fresh instance; init() only swaps them in after
@@ -263,8 +309,9 @@ private:
   static constexpr UINT kEnvCubeLevels = 5;
   static constexpr UINT kIrrCubeSize = 16;
   static constexpr UINT kBrdfLutSize = 64;
-  static constexpr UINT kExtraSrvPerSlot = 9;  // t7 env cube, t8 irradiance cube, t9 BRDF LUT, t10 depth, t11 AO,
-                                               // t12 AO blur, t13 lights, t14 tile metadata, t15 tile light indices (Sprint 35)
+  static constexpr UINT kExtraSrvPerSlot = 10;  // t7 env cube, t8 irradiance cube, t9 BRDF LUT, t10 depth, t11 AO,
+                                                // t12 AO blur, t13 lights, t14 tile metadata, t15 tile light indices,
+                                                // t18 GPU-skinned vertices (Sprint 36)
   void createEnvironmentDefaults();
   void updateEnvironmentDescriptors(UINT slot);
   void buildEnvironmentCpu(const RenderCfg& rc);
@@ -283,6 +330,7 @@ private:
   UINT ensureTexture(const std::string& relPath, UINT fallbackSrv = 1, bool* outOk = nullptr,
                      double* outNextCheck = nullptr, TextureKind kind = TextureKind::BaseColor);
   int ensureModel(const std::string& relPath, double* outNextCheck = nullptr);
+  void buildSkinnedModelData(ModelEntry& entry, const GltfModel& gm);  // Sprint 36: GPU source + bounds
   // Sprint 23 (E): integer-handle fast paths (avoid per-draw string comparisons on cache hits).
   UINT ensureTextureId(int id, UINT fallbackSrv = 1, bool* outOk = nullptr, TextureKind kind = TextureKind::BaseColor);
   int ensureModelId(int id);
@@ -362,6 +410,7 @@ private:
   double lastEnvironmentBuildMs_ = 0.0;
   UINT msaaSamples_ = 1;  // 4 when R16G16B16A16_FLOAT + D24_UNORM_S8_UINT support 4x MSAA, else 1
   Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSig_;
+  Microsoft::WRL::ComPtr<ID3D12RootSignature> skinRootSig_;  // Sprint 36: compute-only (t16/u0/t17/b8)
   Microsoft::WRL::ComPtr<ID3D12RootSignature> postRootSig_;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> pso_;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> skyPso_;
@@ -430,10 +479,11 @@ private:
   std::vector<InstanceData> spriteInstanceScratch_;
   std::vector<InstanceData> instanceCompactScratch_;
   std::vector<UINT> instanceOwnerScratch_;
-  // Sprint 32: CPU-skinned vertex upload buffers (one persistent-mapped buffer per frame slot, grown on demand)
-  // and the per-frame list of part draws for skinned models.
+  // Sprint 22/36: per-slot CPU-skinned vertex upload buffers (grows on demand) and GPU skinning buffers.
   static constexpr UINT64 kSkinnedVbInitialBytes = 1024 * 1024;
   static constexpr UINT64 kSkinnedVbMaxBytes = 64 * 1024 * 1024;  // per frame slot
+  static constexpr UINT64 kSkinOutSlotBytes = static_cast<UINT64>(kMaxSkinnedVerticesPerSlot) * sizeof(SkinVertexOut);
+  static constexpr UINT64 kSkinPaletteSlotBytes = static_cast<UINT64>(kMaxSkinnedBonesPerSlot) * 16 * sizeof(float);
   struct SkinnedVb {
     Microsoft::WRL::ComPtr<ID3D12Resource> buf;
     uint8_t* mapped = nullptr;
@@ -442,12 +492,31 @@ private:
   SkinnedVb skinnedVb_[4];
   bool createSkinnedVb(UINT64 bytes, SkinnedVb& out);
   void ensureSkinnedVbCapacity(UINT slot, UINT64 bytes);
+  // Sprint 36: per-frame-slot GPU skinning output (UAV write -> SRV read) and uploaded bone palette ring.
+  Microsoft::WRL::ComPtr<ID3D12Resource> skinOutBuf_[4];
+  D3D12_RESOURCE_STATES skinOutState_[4]{};
+  Microsoft::WRL::ComPtr<ID3D12Resource> skinPaletteBuf_;
+  uint8_t* skinPaletteMapped_ = nullptr;
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> skinComputePso_;   // Sprint 36: GPU skinning compute pipeline
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> psoSkin_;          // Sprint 36: GPU-skinned main pass (SkinVSMain)
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> shadowSkinPso_;    // Sprint 36: GPU-skinned shadow pass
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> depthPrepassSkinPso_;  // Sprint 36: GPU-skinned depth prepass
+  bool gpuSkinEnabled_ = true;
+  bool hasSkinnedModels_ = false;  // Sprint 36: skip per-frame skinning prepare entirely in scenes without skinned models
+  UINT lastSkinnedChars_ = 0;
+  UINT lastGpuSkinDispatches_ = 0;
+  UINT lastSkinVertexCapSkips_ = 0;
+  UINT lastSkinBoneCapSkips_ = 0;
+  double lastSkinPrepareCpuMs_ = 0.0;    // per-frame CPU time: culling + clip resolve/pose + palette + gather lists
+  double lastSkinDispatchRecordMs_ = 0.0; // per-frame CPU time recording compute dispatches
   struct SkinnedPartDraw {
     const DrawItem* item = nullptr;
     int modelIndex = -1;
     int partIndex = -1;
     D3D12_VERTEX_BUFFER_VIEW vbv{};
     DirectX::XMFLOAT4X4 world{};  // entity matrix, preceded by the animated node matrix for static parts
+    UINT cascadeMask = 0;         // Sprint 36: per-cascade shadow visibility bits
+    bool cameraVisible = false;   // Sprint 36: main/depth visibility
   };
   std::vector<SkinnedPartDraw> skinnedDraws_;
   std::unordered_set<std::string> warnedClipKeys_;  // avoid per-frame spam for missing clips

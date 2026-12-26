@@ -47,9 +47,9 @@ constexpr UINT kDsvDepthLinear = 1 + kMaxShadowCascades;  // Sprint 29: single-s
 constexpr UINT kDsvCount = kDsvDepthLinear + 1;  // slot 0 = main depth, slots 1..4 = per-cascade shadow slices, slot 5 = linear depth
 // Sprint 29: SSAO parameters and reserved SRV slots in srvHeap_ (4..23, after white/flat-normal/ORM defaults).
 constexpr float kAoBiasWorld = 0.035f;
-constexpr UINT kExtraSrvSlotCount = 9;  // t7 env cube, t8 irradiance, t9 BRDF LUT, t10 depth, t11 AO, t12 AO blur,
-                                        // t13 lights StructuredBuffer, t14 tile metadata, t15 tile light indices (Sprint 35)
-constexpr UINT kExtraSrvPerSlot = 9;
+constexpr UINT kExtraSrvSlotCount = 10;  // t7 env cube, t8 irradiance, t9 BRDF LUT, t10 depth, t11 AO, t12 AO blur,
+                                         // t13 lights, t14 tile metadata, t15 tile light indices, t18 skinned vertices
+constexpr UINT kExtraSrvPerSlot = 10;
 constexpr UINT kExtraSrvBase = 4;
 constexpr float kShadowSplitLambda = 0.65f;
 constexpr float kShadowBlendFraction = 0.15f;
@@ -364,6 +364,205 @@ void skinGltfVertices(const std::vector<GltfVertex>& src, const std::vector<Gltf
   }
 }
 
+}  // namespace
+
+// Sprint 36: builds the GPU skinning source pack (uint32 joint indices already flattened into the model's
+// palette layout), piece table and a conservative model-space bounding sphere for all clips and crossfades.
+// The bound allows arbitrary local rotation and uses per-node max |translation| / |scale| across every key
+// of every clip (plus bind pose), so any slerp/lerp blend of any clips stays inside it; fixed attached
+// parts (instances without a skin) are included through the same node bounds.
+void SceneGpu::buildSkinnedModelData(ModelEntry& entry, const GltfModel& gm) {
+  entry.skinPieces.clear();
+  entry.skinStaticInstances.clear();
+  entry.skinJointBase.assign(entry.skins.size(), 0);
+  entry.skinVertexCount = 0;
+  entry.paletteSize = 0;
+  entry.skinSourceBuf.Reset();
+  entry.skinBoundCenter[0] = entry.skinBoundCenter[1] = entry.skinBoundCenter[2] = 0.0f;
+  entry.skinBoundRadius = 0.0f;
+
+  UINT paletteTotal = 0;
+  for (size_t s = 0; s < entry.skins.size(); ++s) {
+    entry.skinJointBase[s] = static_cast<int>(paletteTotal);
+    paletteTotal += static_cast<UINT>(entry.skins[s].joints.size());
+  }
+  entry.paletteSize = paletteTotal;
+
+  std::vector<SkinSourceVertex> source;
+  UINT vertexCursor = 0;
+  for (size_t ii = 0; ii < entry.instances.size(); ++ii) {
+    const ModelInstance& inst = entry.instances[ii];
+    if (inst.skin < 0) {
+      entry.skinStaticInstances.push_back(static_cast<int>(ii));
+      continue;
+    }
+    if (static_cast<size_t>(inst.skin) >= entry.skins.size()) continue;
+    if (inst.part < 0 || inst.part >= static_cast<int>(entry.parts.size())) continue;
+    const ModelPart& part = entry.parts[static_cast<size_t>(inst.part)];
+    if (!part.skinned || part.cpuVertices.size() != part.cpuSkin.size() || part.cpuVertices.empty()) continue;
+    const GltfSkin& skin = entry.skins[static_cast<size_t>(inst.skin)];
+    const UINT jointBase = static_cast<UINT>(entry.skinJointBase[static_cast<size_t>(inst.skin)]);
+    SkinPiece piece;
+    piece.partIndex = inst.part;
+    piece.skinIndex = inst.skin;
+    piece.instanceIndex = static_cast<int>(ii);
+    piece.vertexCount = static_cast<UINT>(part.cpuVertices.size());
+    piece.sourceOffset = vertexCursor;
+    piece.outputOffset = vertexCursor;
+    for (size_t vi = 0; vi < part.cpuVertices.size(); ++vi) {
+      const GltfVertex& v = part.cpuVertices[vi];
+      const GltfVertexSkin& vs = part.cpuSkin[vi];
+      SkinSourceVertex sv{};
+      sv.px = v.px; sv.py = v.py; sv.pz = v.pz;
+      sv.nx = v.nx; sv.ny = v.ny; sv.nz = v.nz;
+      sv.u = v.u; sv.v = v.v;
+      for (int k = 0; k < 4; ++k) {
+        sv.joints[k] = 0xFFFFFFFFu;
+        sv.weights[k] = vs.weights[k];
+        const uint16_t lj = vs.joints[k];
+        if (vs.weights[k] > 0.0f && lj < skin.joints.size()) {
+          const int node = skin.joints[lj];
+          if (node >= 0 && static_cast<size_t>(node) < entry.nodes.size())
+            sv.joints[k] = jointBase + static_cast<UINT>(lj);
+        }
+      }
+      source.push_back(sv);
+    }
+    vertexCursor += piece.vertexCount;
+    entry.skinPieces.push_back(piece);
+  }
+  entry.skinVertexCount = vertexCursor;
+
+  if (!source.empty()) {
+    uploadBufferToDefault(source.data(), static_cast<UINT64>(source.size()) * sizeof(SkinSourceVertex), entry.skinSourceBuf,
+                          D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  } else {
+    entry.hasSkin = false;
+  }
+
+  // Conservative per-node translation / scale extents across the bind pose and every key of every clip.
+  const size_t nodeCount = entry.nodes.size();
+  std::vector<XMFLOAT3> tMaxAbs(nodeCount, XMFLOAT3(0.0f, 0.0f, 0.0f));
+  std::vector<float> sMaxAbs(nodeCount, 0.0f);
+  auto touchNode = [&](size_t n) {
+    if (n >= nodeCount) return;
+    const GltfNode& node = entry.nodes[n];
+    tMaxAbs[n].x = std::max(tMaxAbs[n].x, std::fabs(node.translation[0]));
+    tMaxAbs[n].y = std::max(tMaxAbs[n].y, std::fabs(node.translation[1]));
+    tMaxAbs[n].z = std::max(tMaxAbs[n].z, std::fabs(node.translation[2]));
+    sMaxAbs[n] = std::max(sMaxAbs[n], std::max(std::fabs(node.scale[0]), std::max(std::fabs(node.scale[1]), std::fabs(node.scale[2]))));
+  };
+  for (size_t n = 0; n < nodeCount; ++n) touchNode(n);
+  for (const GltfAnimation& anim : entry.animations) {
+    for (const GltfAnimChannel& ch : anim.channels) {
+      if (ch.node < 0 || static_cast<size_t>(ch.node) >= nodeCount) continue;
+      if (ch.path == GltfAnimPath::Translation) {
+        const size_t keys = ch.values.size() / 3;
+        for (size_t k = 0; k < keys; ++k) {
+          tMaxAbs[static_cast<size_t>(ch.node)].x = std::max(tMaxAbs[static_cast<size_t>(ch.node)].x, std::fabs(ch.values[k * 3 + 0]));
+          tMaxAbs[static_cast<size_t>(ch.node)].y = std::max(tMaxAbs[static_cast<size_t>(ch.node)].y, std::fabs(ch.values[k * 3 + 1]));
+          tMaxAbs[static_cast<size_t>(ch.node)].z = std::max(tMaxAbs[static_cast<size_t>(ch.node)].z, std::fabs(ch.values[k * 3 + 2]));
+        }
+      } else if (ch.path == GltfAnimPath::Scale) {
+        const size_t keys = ch.values.size() / 3;
+        for (size_t k = 0; k < keys; ++k) {
+          const float m = std::max(std::fabs(ch.values[k * 3 + 0]), std::max(std::fabs(ch.values[k * 3 + 1]), std::fabs(ch.values[k * 3 + 2])));
+          sMaxAbs[static_cast<size_t>(ch.node)] = std::max(sMaxAbs[static_cast<size_t>(ch.node)], m);
+        }
+      }
+    }
+  }
+  // Topological propagation: world = local * parentWorld; node origin = t_local * parentWorld.
+  // scaleBound bounds the spectral norm of the node's world orientation/scale; transBound bounds |origin|.
+  std::vector<float> scaleBound(nodeCount, 1.0f);
+  std::vector<float> transBound(nodeCount, 0.0f);
+  std::vector<uint8_t> state(nodeCount, 0);
+  std::vector<int> chain;
+  chain.reserve(32);
+  for (size_t i = 0; i < nodeCount; ++i) {
+    if (state[i] == 2) continue;
+    chain.clear();
+    int cur = static_cast<int>(i);
+    while (cur >= 0 && static_cast<size_t>(cur) < nodeCount && state[static_cast<size_t>(cur)] == 0) {
+      state[static_cast<size_t>(cur)] = 1;
+      chain.push_back(cur);
+      cur = entry.nodes[static_cast<size_t>(cur)].parent;
+    }
+    for (size_t k = chain.size(); k-- > 0;) {
+      const size_t ni = static_cast<size_t>(chain[k]);
+      const int parent = entry.nodes[ni].parent;
+      const bool hasParent = parent >= 0 && static_cast<size_t>(parent) < nodeCount && state[static_cast<size_t>(parent)] == 2;
+      const float parentScale = hasParent ? scaleBound[static_cast<size_t>(parent)] : 1.0f;
+      const float parentTrans = hasParent ? transBound[static_cast<size_t>(parent)] : 0.0f;
+      scaleBound[ni] = sMaxAbs[ni] * parentScale;
+      const float tLen = std::sqrt(tMaxAbs[ni].x * tMaxAbs[ni].x + tMaxAbs[ni].y * tMaxAbs[ni].y + tMaxAbs[ni].z * tMaxAbs[ni].z);
+      transBound[ni] = tLen * parentScale + parentTrans;
+      state[ni] = 2;
+    }
+  }
+
+  float maxRadius = 0.0f;
+  auto grow = [&](const float bound) {
+    if (std::isfinite(bound) && bound > maxRadius) maxRadius = bound;
+  };
+  // Skinned vertices: p' = normalize(sum w * (p * inverseBind) * jointWorld).
+  // |q * jointWorld| <= |q| * scaleBound + transBound for any rotation inside the bounds.
+  for (const SkinPiece& piece : entry.skinPieces) {
+    const ModelPart& part = entry.parts[static_cast<size_t>(piece.partIndex)];
+    const GltfSkin& skin = entry.skins[static_cast<size_t>(piece.skinIndex)];
+    for (size_t vi = 0; vi < part.cpuVertices.size(); ++vi) {
+      const GltfVertex& v = part.cpuVertices[vi];
+      const GltfVertexSkin& vs = part.cpuSkin[vi];
+      float acc = 0.0f;
+      float wsum = 0.0f;
+      for (int k = 0; k < 4; ++k) {
+        const float w = vs.weights[k];
+        if (!(w > 0.0f)) continue;
+        const uint16_t lj = vs.joints[k];
+        if (lj >= skin.joints.size()) continue;
+        const int node = skin.joints[lj];
+        if (node < 0 || static_cast<size_t>(node) >= nodeCount) continue;
+        XMFLOAT4X4 ibm{};
+        std::memcpy(&ibm, skin.inverseBindMatrices[lj].data(), 16 * sizeof(float));
+        const XMVECTOR q = XMVector4Transform(XMVectorSet(v.px, v.py, v.pz, 1.0f), XMLoadFloat4x4(&ibm));
+        const float qLen = std::sqrt(XMVectorGetX(q) * XMVectorGetX(q) + XMVectorGetY(q) * XMVectorGetY(q) +
+                                     XMVectorGetZ(q) * XMVectorGetZ(q));
+        const float bound = qLen * scaleBound[static_cast<size_t>(node)] + transBound[static_cast<size_t>(node)];
+        acc += w * bound;
+        wsum += w;
+      }
+      if (wsum > 1e-6f) grow(acc / wsum);
+    }
+  }
+  // Fixed parts of the skinned model follow their animated node.
+  for (const int ii : entry.skinStaticInstances) {
+    const ModelInstance& inst = entry.instances[static_cast<size_t>(ii)];
+    if (inst.part < 0 || inst.part >= static_cast<int>(entry.parts.size())) continue;
+    const int prim = inst.primitive;
+    if (prim < 0 || static_cast<size_t>(prim) >= gm.primitives.size()) continue;
+    const GltfPrimitive& gp = gm.primitives[static_cast<size_t>(prim)];
+    const float clen = std::sqrt(gp.boundCenter[0] * gp.boundCenter[0] + gp.boundCenter[1] * gp.boundCenter[1] +
+                                 gp.boundCenter[2] * gp.boundCenter[2]);
+    if (inst.node >= 0 && static_cast<size_t>(inst.node) < nodeCount) {
+      const float sb = scaleBound[static_cast<size_t>(inst.node)];
+      const float tb = transBound[static_cast<size_t>(inst.node)];
+      grow(clen * sb + tb + gp.boundRadius * sb);
+    } else {
+      const XMMATRIX m = XMLoadFloat4x4(&inst.matrix);
+      float frob2 = 0.0f;
+      for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) frob2 += inst.matrix.m[r][c] * inst.matrix.m[r][c];
+      const XMVECTOR cw = XMVector3Transform(XMVectorSet(gp.boundCenter[0], gp.boundCenter[1], gp.boundCenter[2], 1.0f), m);
+      const float cwLen = std::sqrt(XMVectorGetX(cw) * XMVectorGetX(cw) + XMVectorGetY(cw) * XMVectorGetY(cw) +
+                                   XMVectorGetZ(cw) * XMVectorGetZ(cw));
+      grow(cwLen + gp.boundRadius * std::sqrt(frob2));
+    }
+  }
+  entry.skinBoundRadius = maxRadius + 0.02f;  // float rounding safety; culling margins cover normal pushout
+}
+
+namespace {
+
 uint32_t floatBits(float v) {
   uint32_t u = 0;
   std::memcpy(&u, &v, sizeof(u));
@@ -414,6 +613,8 @@ struct ModelPartKeyHash {
 
 struct OpaqueGroup {
   bool isModel = false;
+  bool gpuSkinned = false;  // Sprint 36: instanced GPU-skinned parts (gInstanceMode == 2)
+  int skinPiece = -1;       // Sprint 36: entry->skinPieces index when gpuSkinned
   MeshKind mesh = MeshKind::Cube;
   int modelIndex = -1;
   int partIndex = -1;
@@ -427,6 +628,8 @@ struct OpaqueGroup {
 
 struct ShadowGroup {
   bool isModel = false;
+  bool gpuSkinned = false;  // Sprint 36: instanced GPU-skinned parts (gInstanceMode == 2)
+  int skinPiece = -1;
   MeshKind mesh = MeshKind::Cube;
   int modelIndex = -1;
   int partIndex = -1;
@@ -1396,6 +1599,27 @@ void SceneGpu::shutdown() {
     if (vb.mapped && vb.buf) vb.buf->Unmap(0, nullptr);
     vb = SkinnedVb{};
   }
+  for (int i = 0; i < 4; ++i) {
+    skinOutBuf_[i].Reset();
+    skinOutState_[i] = D3D12_RESOURCE_STATE_COMMON;
+  }
+  if (skinPaletteMapped_ && skinPaletteBuf_) {
+    skinPaletteBuf_->Unmap(0, nullptr);
+    skinPaletteMapped_ = nullptr;
+  }
+  skinPaletteBuf_.Reset();
+  skinComputePso_.Reset();
+  psoSkin_.Reset();
+  shadowSkinPso_.Reset();
+  depthPrepassSkinPso_.Reset();
+  skinRootSig_.Reset();
+  lastSkinnedChars_ = 0;
+  lastGpuSkinDispatches_ = 0;
+  lastSkinVertexCapSkips_ = 0;
+  lastSkinBoneCapSkips_ = 0;
+  lastSkinPrepareCpuMs_ = 0.0;
+  lastSkinDispatchRecordMs_ = 0.0;
+  hasSkinnedModels_ = false;
   skinnedDraws_.clear();
   warnedClipKeys_.clear();
   mainInstanceScratch_.clear();
@@ -2125,6 +2349,7 @@ int SceneGpu::ensureModel(const std::string& relPath, double* outNextCheck) {
     if (partIndex < 0) continue;
     ModelInstance mi;
     mi.part = partIndex;
+    mi.primitive = gi.primitive;
     mi.node = gi.node;
     // Sprint 32: skinned instances use the skin's joint palette in model space (identity matrix).
     if (gi.skin >= 0 && static_cast<size_t>(gi.skin) < entry->skins.size() &&
@@ -2146,6 +2371,19 @@ int SceneGpu::ensureModel(const std::string& relPath, double* outNextCheck) {
       for (int c = 0; c < 3; ++c) frob2 += mi.matrix.m[r][c] * mi.matrix.m[r][c];
     mi.boundRadius = gp.boundRadius * std::sqrt(frob2);
     entry->instances.push_back(mi);
+  }
+  if (entry->hasSkin) {
+    try {
+      buildSkinnedModelData(*entry, gm);
+    } catch (const std::exception& e) {
+      return markFailed(std::string("skinned data: ") + e.what());
+    }
+    if (!entry->hasSkin) {
+      // No usable skinned pieces (e.g. empty/degenerate skin): drop skin flag so it draws as a static model.
+      entry->hasSkin = false;
+    } else {
+      hasSkinnedModels_ = true;
+    }
   }
   const int idx = static_cast<int>(models_.size());
   models_.push_back(std::move(entry));
@@ -2250,7 +2488,25 @@ void SceneGpu::swapWith(SceneGpu& other) noexcept {
   swap(lastLightTileOverflowTiles_, other.lastLightTileOverflowTiles_);
   swap(lastLightTileOverflowCandidates_, other.lastLightTileOverflowCandidates_);
   swap(lastLightFallback_, other.lastLightFallback_);
-  for (int i = 0; i < 4; ++i) swap(skinnedVb_[i], other.skinnedVb_[i]);
+  for (int i = 0; i < 4; ++i) {
+    swap(skinnedVb_[i], other.skinnedVb_[i]);
+    swap(skinOutBuf_[i], other.skinOutBuf_[i]);
+    swap(skinOutState_[i], other.skinOutState_[i]);
+  }
+  swap(skinPaletteBuf_, other.skinPaletteBuf_);
+  swap(skinPaletteMapped_, other.skinPaletteMapped_);
+  swap(skinComputePso_, other.skinComputePso_);
+  swap(psoSkin_, other.psoSkin_);
+  swap(shadowSkinPso_, other.shadowSkinPso_);
+  swap(depthPrepassSkinPso_, other.depthPrepassSkinPso_);
+  swap(skinRootSig_, other.skinRootSig_);
+  swap(lastSkinnedChars_, other.lastSkinnedChars_);
+  swap(lastGpuSkinDispatches_, other.lastGpuSkinDispatches_);
+  swap(lastSkinVertexCapSkips_, other.lastSkinVertexCapSkips_);
+  swap(lastSkinBoneCapSkips_, other.lastSkinBoneCapSkips_);
+  swap(lastSkinPrepareCpuMs_, other.lastSkinPrepareCpuMs_);
+  swap(lastSkinDispatchRecordMs_, other.lastSkinDispatchRecordMs_);
+  swap(hasSkinnedModels_, other.hasSkinnedModels_);
   swap(skinnedDraws_, other.skinnedDraws_);
   swap(warnedClipKeys_, other.warnedClipKeys_);
   swap(mainInstanceScratch_, other.mainInstanceScratch_);
@@ -2317,10 +2573,12 @@ void SceneGpu::init(ID3D12Device* device, ID3D12CommandQueue* queue, int width, 
   // On failure the candidate is destroyed and the current shaders/resources keep rendering.
   // cullingEnabled_ is runtime state (set by Renderer::setCullingEnabled for --no-cull), so keep it across re-init.
   const bool keepCulling = cullingEnabled_;
+  const bool keepGpuSkin = gpuSkinEnabled_;
   SceneGpu candidate;
   candidate.initFresh(device, queue, width, height, shaderPath, srvCpu, options);
   swapWith(candidate);
   cullingEnabled_ = keepCulling;
+  gpuSkinEnabled_ = keepGpuSkin;
   candidate.shutdown();
 }
 
@@ -2628,7 +2886,8 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     check(device_->CreateDescriptorHeap(&postHd, IID_PPV_ARGS(postSrvHeap_.GetAddressOf())), "SceneGpu create post SRV heap");
     postSrvInc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
-    // Sprint 29/34/35: t7..t15 tables are reserved at srvHeap_ indices 4..39 (kExtraSrvBase + slot*9); the single
+    // Sprint 29/34/35/36: t7..t15 + t18 descriptors are reserved at srvHeap_ indices 4..43
+    // (kExtraSrvBase + slot*kExtraSrvPerSlot, 10 per slot); the single
     // CBV_SRV_UAV heap limit means they must live in srvHeap_, not a second heap. Dynamic textures start at
     // kDynamicSrvStart (40) so they never collide with the reserved table.
 
@@ -2816,6 +3075,48 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     if (!createSkinnedVb(kSkinnedVbInitialBytes, vb)) throw std::runtime_error("SceneGpu create skinned vertex buffer failed");
   }
 
+  // ----- Sprint 36: GPU skinning resources (per-frame-slot deformed output buffers + bone palette upload ring).
+  gpuSkinEnabled_ = true;
+  hasSkinnedModels_ = false;
+  lastSkinnedChars_ = 0;
+  lastGpuSkinDispatches_ = 0;
+  lastSkinVertexCapSkips_ = 0;
+  lastSkinBoneCapSkips_ = 0;
+  lastSkinPrepareCpuMs_ = 0.0;
+  lastSkinDispatchRecordMs_ = 0.0;
+  hasSkinnedModels_ = false;
+  for (UINT slot = 0; slot < kFrameSlots; ++slot) {
+    D3D12_RESOURCE_DESC sdo = bufferDesc(static_cast<UINT64>(kMaxSkinnedVerticesPerSlot) * sizeof(SkinVertexOut));
+    sdo.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    check(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &sdo, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                           IID_PPV_ARGS(skinOutBuf_[slot].GetAddressOf())),
+          "SceneGpu create skinned vertex output buffer");
+    skinOutState_[slot] = D3D12_RESOURCE_STATE_COMMON;
+    // The deformed vertex buffer is read by VS through the per-slot t18 descriptor (param12 table offset +9).
+    D3D12_SHADER_RESOURCE_VIEW_DESC skinSrv{};
+    skinSrv.Format = DXGI_FORMAT_UNKNOWN;
+    skinSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+    skinSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    skinSrv.Buffer.FirstElement = 0;
+    skinSrv.Buffer.NumElements = kMaxSkinnedVerticesPerSlot;
+    skinSrv.Buffer.StructureByteStride = sizeof(SkinVertexOut);
+    skinSrv.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_NONE;
+    device_->CreateShaderResourceView(skinOutBuf_[slot].Get(), &skinSrv,
+                                      extraSrvCpu(slot * kExtraSrvPerSlot + 9));
+  }
+  {
+    const UINT64 palBytes = static_cast<UINT64>(kFrameSlots) * kSkinPaletteSlotBytes;
+    D3D12_RESOURCE_DESC pbd = bufferDesc(palBytes);
+    check(device_->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &pbd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                                           IID_PPV_ARGS(skinPaletteBuf_.GetAddressOf())),
+          "SceneGpu create skinned bone palette buffer");
+    void* ptr = nullptr;
+    D3D12_RANGE rr{0, 0};
+    check(skinPaletteBuf_->Map(0, &rr, &ptr), "SceneGpu map skinned bone palette buffer");
+    skinPaletteMapped_ = static_cast<uint8_t*>(ptr);
+    std::memset(skinPaletteMapped_, 0, static_cast<size_t>(palBytes));
+  }
+
   // ----- GPU timestamp query ring (Sprint 21b): 18 timestamps x 4 slots, 256-byte aligned readback slots.
   timingEnabled_ = false;
   timestampFreq_ = 0;
@@ -2856,10 +3157,11 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     defaultOrmSrv_ = uploadTextureFromBgra(neutralOrm, 1, 1, &created, TextureKind::Orm);
     if (created) textures_.back().key = "<neutral_orm>";
   }
-  // Sprint 29/34/35: indices 4..39 are reserved for the per-slot t7..t15 tables (see kExtraSrvBase).
+  // Sprint 29/34/35/36: indices 4..43 are reserved for the per-slot t7..t15 + t18 descriptors (see kExtraSrvBase).
   nextSrvIndex_ = kDynamicSrvStart;
 
-  // ----- Root signature (v8 = Sprint 35: t13..t15 lights/tiles join the param12 table; total still 50 DWORDs):
+  // ----- Root signature (v8 = Sprint 35/36: t13..t15 lights/tiles and t18 GPU-skinned vertices join the param12
+  //       table; total still 50 DWORDs):
   //   param0: root CBV b0 (Frame constants, 192 floats)
   //   param1..3: root constants b1 (16) / b2 (12: color + material + opacity/emissiveIntensity) / b3 (4: emissive + flags)
   //   param4..7: descriptor tables t0 (base texture), t1 (shadow map), t3 (normal map), t4 (ORM map)
@@ -2867,12 +3169,13 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
   //   param9: root constants b6 (4 dwords: instance start index, instance mode 0/1, padding)
   //   param10: descriptor table sampler s0 (selected from samplerHeap_ by render.anisotropy)
   //   param11: root constants b7 (4 dwords: Sprint 28 active shadow cascade slice index, padding)
-  //   param12: descriptor table t7..t15 (9 contiguous SRVs in extraSrvHeap per slot: env cube, irradiance cube,
+  //   param12: descriptor table (2 ranges, 10 descriptors/slot in extraSrvHeap): t7..t15 (env cube, irradiance cube,
   //            BRDF LUT, single-sample depth, SSAO visibility, SSAO blur scratch, lights, tile metadata,
-  //            tile light indices; Sprint 29/34/35)
+  //            tile light indices) then t18 (Sprint 36 GPU-skinned vertex StructuredBuffer for VS/shadow/depth;
+  //            Sprint 29/34/35/36)
   //   static sampler s1 (shadow comparison, border white) + static sampler s2 (IBL/SSAO linear clamp; Sprint 29)
   //   Root DWORD cost: 2 (CBV) + 16+12+4+4+4 (root constants) + 4+1+1 (tables) + 2 (root SRV t6) = 50 <= 64.
-  //   (Changing NumDescriptors of the param12 range does not add root DWORDs.)
+  //   (Changing NumDescriptors/ranges of the param12 table does not add root DWORDs.)
   {
     D3D12_DESCRIPTOR_RANGE ranges[4]{};
     const UINT tableRegs[4] = {0, 1, 3, 4};
@@ -2889,12 +3192,17 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     samplerRange.BaseShaderRegister = 0;
     samplerRange.RegisterSpace = 0;
     samplerRange.OffsetInDescriptorsFromTableStart = 0;
-    D3D12_DESCRIPTOR_RANGE extraRange{};
-    extraRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    extraRange.NumDescriptors = kExtraSrvSlotCount;
-    extraRange.BaseShaderRegister = 7;
-    extraRange.RegisterSpace = 0;
-    extraRange.OffsetInDescriptorsFromTableStart = 0;
+    D3D12_DESCRIPTOR_RANGE extraRanges[2]{};
+    extraRanges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    extraRanges[0].NumDescriptors = kExtraSrvSlotCount - 1;  // t7..t15
+    extraRanges[0].BaseShaderRegister = 7;
+    extraRanges[0].RegisterSpace = 0;
+    extraRanges[0].OffsetInDescriptorsFromTableStart = 0;
+    extraRanges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    extraRanges[1].NumDescriptors = 1;  // t18 skinned vertices
+    extraRanges[1].BaseShaderRegister = 18;
+    extraRanges[1].RegisterSpace = 0;
+    extraRanges[1].OffsetInDescriptorsFromTableStart = kExtraSrvSlotCount - 1;
 
     D3D12_ROOT_PARAMETER params[13]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
@@ -2934,8 +3242,8 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     params[11].Constants.Num32BitValues = 4;
     params[11].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     params[12].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[12].DescriptorTable.NumDescriptorRanges = 1;
-    params[12].DescriptorTable.pDescriptorRanges = &extraRange;
+    params[12].DescriptorTable.NumDescriptorRanges = 2;
+    params[12].DescriptorTable.pDescriptorRanges = extraRanges;
     params[12].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     D3D12_STATIC_SAMPLER_DESC staticSamplers[2]{};
@@ -2974,6 +3282,45 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     }
     check(device_->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(rootSig_.GetAddressOf())),
           "SceneGpu CreateRootSignature");
+  }
+
+  // ----- Sprint 36: compute-only root signature for GPU skinning (t16 source, u0 output, t17 palette, b8 params).
+  // Keeping it separate lets the graphics root signature stay at 13 params / 50 DWORDs (no-op cost for no-skin scenes).
+  {
+    D3D12_ROOT_PARAMETER cparams[4]{};
+    cparams[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    cparams[0].Descriptor.ShaderRegister = 16;
+    cparams[0].Descriptor.RegisterSpace = 0;
+    cparams[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    cparams[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    cparams[1].Descriptor.ShaderRegister = 0;
+    cparams[1].Descriptor.RegisterSpace = 0;
+    cparams[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    cparams[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    cparams[2].Descriptor.ShaderRegister = 17;
+    cparams[2].Descriptor.RegisterSpace = 0;
+    cparams[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    cparams[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    cparams[3].Constants.ShaderRegister = 8;
+    cparams[3].Constants.RegisterSpace = 0;
+    cparams[3].Constants.Num32BitValues = 4;
+    cparams[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    D3D12_ROOT_SIGNATURE_DESC crsd{};
+    crsd.NumParameters = 4;
+    crsd.pParameters = cparams;
+    crsd.NumStaticSamplers = 0;
+    crsd.pStaticSamplers = nullptr;
+    crsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+    ComPtr<ID3DBlob> sigBlob, errBlob;
+    HRESULT hr = D3D12SerializeRootSignature(&crsd, D3D_ROOT_SIGNATURE_VERSION_1, sigBlob.GetAddressOf(), errBlob.GetAddressOf());
+    if (FAILED(hr)) {
+      std::string msg = "D3D12SerializeRootSignature (skin) failed (" + hrText(hr) + ")";
+      if (errBlob) msg.append((const char*)errBlob->GetBufferPointer(), errBlob->GetBufferSize());
+      throw std::runtime_error(msg);
+    }
+    check(device_->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(),
+                                       IID_PPV_ARGS(skinRootSig_.GetAddressOf())),
+          "SceneGpu CreateRootSignature (skin)");
   }
 
   // ----- Post-process root signature (Sprint 26:
@@ -3046,6 +3393,10 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     ComPtr<ID3DBlob> skyPs = compileShader(src, shaderPath, "SkyPSMain", "ps_5_0");
     ComPtr<ID3DBlob> shadowVs = compileShader(src, shaderPath, "ShadowVSMain", "vs_5_0");
     ComPtr<ID3DBlob> depthVs = compileShader(src, shaderPath, "DepthVSMain", "vs_5_0");
+    // Sprint 36: GPU-skinned VS variants (same input layouts; read deformed vertices from t18).
+    ComPtr<ID3DBlob> skinVs = compileShader(src, shaderPath, "SkinVSMain", "vs_5_0");
+    ComPtr<ID3DBlob> skinShadowVs = compileShader(src, shaderPath, "SkinShadowVSMain", "vs_5_0");
+    ComPtr<ID3DBlob> skinDepthVs = compileShader(src, shaderPath, "SkinDepthVSMain", "vs_5_0");
 
     const D3D12_INPUT_ELEMENT_DESC layout[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
@@ -3118,6 +3469,20 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     check(device_->CreateGraphicsPipelineState(&dpp, IID_PPV_ARGS(depthPrepassPso_.GetAddressOf())),
           "SceneGpu CreateGraphicsPipelineState (depth prepass)");
 
+    // Sprint 36: GPU-skinned pipeline variants (same states/layouts as pd/shd/dpp, only the VS changes).
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pds = pd;
+    pds.VS = {skinVs->GetBufferPointer(), skinVs->GetBufferSize()};
+    check(device_->CreateGraphicsPipelineState(&pds, IID_PPV_ARGS(psoSkin_.GetAddressOf())),
+          "SceneGpu CreateGraphicsPipelineState (skin main)");
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC shds = shd;
+    shds.VS = {skinShadowVs->GetBufferPointer(), skinShadowVs->GetBufferSize()};
+    check(device_->CreateGraphicsPipelineState(&shds, IID_PPV_ARGS(shadowSkinPso_.GetAddressOf())),
+          "SceneGpu CreateGraphicsPipelineState (skin shadow)");
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC dpps = dpp;
+    dpps.VS = {skinDepthVs->GetBufferPointer(), skinDepthVs->GetBufferSize()};
+    check(device_->CreateGraphicsPipelineState(&dpps, IID_PPV_ARGS(depthPrepassSkinPso_.GetAddressOf())),
+          "SceneGpu CreateGraphicsPipelineState (skin depth prepass)");
+
     // Post FX (Sprint 26): separate fullscreen passes for the HDR bloom chain, tone map, and FXAA.
     ComPtr<ID3DBlob> postVs = compileShader(src, shaderPath, "PostVSMain", "vs_5_0");
     ComPtr<ID3DBlob> bloomPrePs = compileShader(src, shaderPath, "BloomPrefilterPSMain", "ps_5_0");
@@ -3189,6 +3554,15 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     makeAoPso(ssaoPs, ssaoPso_, "SceneGpu CreateGraphicsPipelineState (ssao)");
     makeAoPso(aoBlurHPs, aoBlurHPso_, "SceneGpu CreateGraphicsPipelineState (ao blur H)");
     makeAoPso(aoBlurVPs, aoBlurVPso_, "SceneGpu CreateGraphicsPipelineState (ao blur V)");
+
+    // Sprint 36: GPU skinning compute pipeline (uses the main root signature; root SRV t16, root UAV u0,
+    // root SRV t17 and root constants b8 are bound with SetComputeRoot*).
+    ComPtr<ID3DBlob> skinCs = compileShader(src, shaderPath, "SkinCS", "cs_5_0");
+    D3D12_COMPUTE_PIPELINE_STATE_DESC cpso{};
+    cpso.pRootSignature = skinRootSig_.Get();
+    cpso.CS = {skinCs->GetBufferPointer(), skinCs->GetBufferSize()};
+    check(device_->CreateComputePipelineState(&cpso, IID_PPV_ARGS(skinComputePso_.GetAddressOf())),
+          "SceneGpu CreateComputePipelineState (skin)");
 
     // Additive billboard particles (Sprint 16): main root signature + additive blend, depth test on, depth write off.
     ComPtr<ID3DBlob> particleVs = compileShader(src, shaderPath, "ParticleVSMain", "vs_5_0");
@@ -3591,117 +3965,10 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   auto entityMaxScale = [](const DrawItem& it) {
     return std::max(std::fabs(it.scale.x), std::max(std::fabs(it.scale.y), std::fabs(it.scale.z)));
   };
-  auto setInstanceArgs = [&](const UINT start, const UINT mode) {
-    const UINT args[4] = {start, mode, 0u, 0u};
+  auto setInstanceArgs = [&](const UINT start, const UINT mode, const UINT pad0 = 0u, const UINT pad1 = 0u) {
+    const UINT args[4] = {start, mode, pad0, pad1};
     cmd->SetGraphicsRoot32BitConstants(9, 4, args, 0);
   };
-
-  // ------------------------------------------------------------ Sprint 32: CPU skinning -> per-frame upload ring
-  // Skinned glTF models are posed on the CPU into the slot's mapped vertex region; they are drawn
-  // through the legacy (gInstanceMode == 0) path below so static instancing / shaders stay untouched.
-  skinnedDraws_.clear();
-  {
-    UINT64 requiredBytes = 0;
-    for (const DrawItem& it : items) {
-      const int mi = cachedModelId(it.modelId);
-      if (mi < 0 || !models_[mi]->hasSkin) continue;
-      for (const ModelInstance& inst : models_[mi]->instances) {
-        if (inst.skin < 0) continue;
-        const UINT64 bytes = models_[mi]->parts[static_cast<size_t>(inst.part)].cpuVertices.size() * sizeof(GltfVertex);
-        requiredBytes += (bytes + 15u) & ~static_cast<UINT64>(15u);
-      }
-    }
-    ensureSkinnedVbCapacity(slot, requiredBytes);
-    const SkinnedVb& skVb = skinnedVb_[slot];
-    const D3D12_GPU_VIRTUAL_ADDRESS skGpuBase = skVb.buf->GetGPUVirtualAddress();
-    UINT64 skCursor = 0;
-    for (const DrawItem& it : items) {
-      if (it.modelId < 0) continue;
-      const int mi = cachedModelId(it.modelId);
-      if (mi < 0) continue;
-      const ModelEntry& me = *models_[mi];
-      if (!me.hasSkin) continue;
-      // Resolve the requested clip once per entity; unknown clips fall back to the bind pose (warn once).
-      auto resolveClip = [&](const std::string& name, float clock, bool loop, float& outTime) -> const GltfAnimation* {
-        for (const GltfAnimation& a : me.animations) {
-          if (a.name != name) continue;
-          outTime = clock;
-          if (a.duration > 1e-6f) {
-            if (loop) {
-              outTime = std::fmod(clock, a.duration);
-              if (outTime < 0.0f) outTime += a.duration;
-            } else {
-              outTime = std::clamp(clock, 0.0f, a.duration);
-            }
-          } else {
-            outTime = 0.0f;
-          }
-          return &a;
-        }
-        const std::string key = me.path + "|" + name;
-        if (warnedClipKeys_.insert(key).second)
-          addAssetMessage("model animation clip not found ('" + name + "'): " + me.path);
-        return nullptr;
-      };
-      std::vector<GltfClipLayer> layers;
-      if (it.anim && !it.animClip.empty()) {
-        // Sprint 33: outgoing clips of running crossfades first, then the current clip on top.
-        for (const AnimPoseLayer& l : it.animOutgoing) {
-          GltfClipLayer layer;
-          layer.anim = resolveClip(l.clip, l.clock, it.animLoop, layer.time);
-          layer.blend = l.blend;
-          layers.push_back(layer);
-        }
-        GltfClipLayer current;
-        current.anim = resolveClip(it.animClip, it.animClock, it.animLoop, current.time);
-        current.blend = it.animBlend;
-        layers.push_back(current);
-      }
-      const std::vector<XMMATRIX> nodeWorlds = evaluateNodeWorlds(me.nodes, layers);
-      const XMMATRIX entM = entityMatrix(it);
-      int cachedSkin = -2;
-      std::vector<XMFLOAT4X4> palette;
-      for (const ModelInstance& inst : me.instances) {
-        if (inst.part < 0 || inst.part >= static_cast<int>(me.parts.size())) continue;
-        const ModelPart& part = me.parts[static_cast<size_t>(inst.part)];
-        SkinnedPartDraw sd;
-        sd.item = &it;
-        sd.modelIndex = mi;
-        sd.partIndex = inst.part;
-        if (inst.skin < 0) {
-          // Static part of a skinned model (e.g. a weapon parented to a hand joint): follow the animated node.
-          const bool animated = !layers.empty() && inst.node >= 0 && static_cast<size_t>(inst.node) < nodeWorlds.size();
-          const XMMATRIX partM = animated ? nodeWorlds[static_cast<size_t>(inst.node)] : XMLoadFloat4x4(&inst.matrix);
-          XMStoreFloat4x4(&sd.world, partM * entM);
-          sd.vbv = part.vbv;
-          skinnedDraws_.push_back(sd);
-          continue;
-        }
-        if (!part.skinned || part.cpuVertices.size() != part.cpuSkin.size()) continue;
-        if (inst.skin != cachedSkin) {
-          palette = buildSkinPalette(me.skins, inst.skin, nodeWorlds);
-          cachedSkin = inst.skin;
-        }
-        if (palette.empty()) continue;
-        const UINT vertexCount = static_cast<UINT>(part.cpuVertices.size());
-        const UINT64 bytes = static_cast<UINT64>(vertexCount) * sizeof(GltfVertex);
-        skCursor = (skCursor + 15u) & ~static_cast<UINT64>(15u);
-        if (skCursor + bytes > skVb.capacity) {
-          const std::string key = me.path + "|<skinned-buffer-full>";
-          if (warnedClipKeys_.insert(key).second)
-            addAssetMessage("skinned vertex buffer full; extra skinned parts skipped: " + me.path);
-          continue;
-        }
-        skinGltfVertices(part.cpuVertices, part.cpuSkin, palette, reinterpret_cast<GltfVertex*>(skVb.mapped + skCursor));
-        XMStoreFloat4x4(&sd.world, entM);
-        sd.vbv.BufferLocation = skGpuBase + skCursor;
-        sd.vbv.SizeInBytes = static_cast<UINT>(bytes);
-        sd.vbv.StrideInBytes = sizeof(GltfVertex);
-        skinnedDraws_.push_back(sd);
-        skCursor += bytes;
-      }
-    }
-  }
 
   // ------------------------------------------------------------ Sprint 24: culling + instancing setup
   XMFLOAT4X4 vpMf{};
@@ -3722,6 +3989,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
       reinterpret_cast<InstanceData*>(instanceMapped_ + static_cast<size_t>(slot) * slotInstanceBytes);
   const D3D12_GPU_VIRTUAL_ADDRESS instanceAddr =
       instanceBuffer_->GetGPUVirtualAddress() + static_cast<UINT64>(slot) * slotInstanceBytes;
+  const D3D12_GPU_VIRTUAL_ADDRESS skinOutBaseVA = skinOutBuf_[slot]->GetGPUVirtualAddress();
 
   UINT frameCulledView = 0;
   UINT frameCulledShadow = 0;
@@ -3742,11 +4010,299 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     }
   };
 
+  // ------------------------------------------------------------ Sprint 36: skeletal animation prepare
+  // One character = one DrawItem with a skinned model. Characters outside the camera AND every shadow
+  // cascade are skipped before pose evaluation/deformation. Accepted characters are posed once and either
+  // dispatched to the compute skinning shader (GPU path) or deformed into the CPU vertex ring (--cpu-skin).
+  struct GpuSkinInstance {
+    int modelIndex = -1;
+    int pieceIndex = -1;
+    int partIndex = -1;
+    XMFLOAT4X4 model{};
+    XMFLOAT4 color{};
+    XMFLOAT4 emissive{};
+    XMFLOAT4 extra{};
+    bool cameraVisible = false;
+    UINT cascadeMask = 0;
+    UINT outputBase = 0;
+  };
+  struct GpuSkinChar {
+    int modelIndex = -1;
+    UINT outputBase = 0;
+    UINT paletteBase = 0;
+    UINT vertexCount = 0;
+    UINT paletteSize = 0;
+  };
+  skinnedDraws_.clear();
+  lastSkinnedChars_ = 0;
+  lastGpuSkinDispatches_ = 0;
+  lastSkinVertexCapSkips_ = 0;
+  lastSkinBoneCapSkips_ = 0;
+  lastSkinPrepareCpuMs_ = 0.0;
+  lastSkinDispatchRecordMs_ = 0.0;
+  std::vector<GpuSkinInstance> gpuSkinInstances;
+  std::vector<GpuSkinChar> gpuSkinChars;
+  if (hasSkinnedModels_) {
+  const auto skinPrepStart = std::chrono::steady_clock::now();
+
+  if (!gpuSkinEnabled_) {
+    UINT64 requiredBytes = 0;
+    for (const DrawItem& it : items) {
+      if (it.modelId < 0) continue;
+      const int mi = cachedModelId(it.modelId);
+      if (mi < 0) continue;
+      const ModelEntry& me = *models_[mi];
+      if (!me.hasSkin) continue;
+      for (const SkinPiece& piece : me.skinPieces) {
+        const UINT64 bytes = static_cast<UINT64>(piece.vertexCount) * sizeof(GltfVertex);
+        requiredBytes += (bytes + 15u) & ~static_cast<UINT64>(15u);
+      }
+    }
+    ensureSkinnedVbCapacity(slot, requiredBytes);
+  }
+  const SkinnedVb& skVb = skinnedVb_[slot];
+  const D3D12_GPU_VIRTUAL_ADDRESS skGpuBase = skVb.buf ? skVb.buf->GetGPUVirtualAddress() : 0;
+  UINT64 skCursor = 0;
+  UINT gpuVertexCursor = 0;
+  UINT gpuPaletteCursor = 0;
+  XMFLOAT4X4* const paletteSlotBase =
+      skinPaletteMapped_ ? reinterpret_cast<XMFLOAT4X4*>(skinPaletteMapped_ + static_cast<size_t>(slot) * kSkinPaletteSlotBytes)
+                         : nullptr;
+
+  for (const DrawItem& it : items) {
+    if (it.modelId < 0) continue;
+    const int mi = cachedModelId(it.modelId);
+    if (mi < 0) continue;
+    const ModelEntry& me = *models_[mi];
+    if (!me.hasSkin) continue;
+    const XMMATRIX entMX = entityMatrix(it);
+    XMFLOAT4X4 entM{};
+    XMStoreFloat4x4(&entM, entMX);
+    const float ms = entityMaxScale(it);
+    const XMVECTOR cw = XMVector3Transform(
+        XMVectorSet(me.skinBoundCenter[0], me.skinBoundCenter[1], me.skinBoundCenter[2], 1.0f), entMX);
+    const float cx = XMVectorGetX(cw), cy = XMVectorGetY(cw), cz = XMVectorGetZ(cw);
+    const float radius = me.skinBoundRadius * ms;
+    const bool cameraVisible = sphereVisible(viewPlanes, cx, cy, cz, radius, kViewCullMargin);
+    if (!cameraVisible) ++frameCulledView;
+    UINT cascadeMask = 0;
+    for (int c = 0; c < cascadeCount; ++c) {
+      if (sphereVisible(cascadePlanes[c], cx, cy, cz, radius, kShadowCullMargin))
+        cascadeMask |= (1u << static_cast<UINT>(c));
+      else
+        ++frameCulledShadow;
+    }
+    if (!cameraVisible && cascadeMask == 0) continue;
+
+    // Resolve the requested clip once per entity; unknown clips fall back to the bind pose (warn once).
+    auto resolveClip = [&](const std::string& name, float clock, bool loop, float& outTime) -> const GltfAnimation* {
+      for (const GltfAnimation& a : me.animations) {
+        if (a.name != name) continue;
+        outTime = clock;
+        if (a.duration > 1e-6f) {
+          if (loop) {
+            outTime = std::fmod(clock, a.duration);
+            if (outTime < 0.0f) outTime += a.duration;
+          } else {
+            outTime = std::clamp(clock, 0.0f, a.duration);
+          }
+        } else {
+          outTime = 0.0f;
+        }
+        return &a;
+      }
+      const std::string key = me.path + "|" + name;
+      if (warnedClipKeys_.insert(key).second)
+        addAssetMessage("model animation clip not found ('" + name + "'): " + me.path);
+      return nullptr;
+    };
+    std::vector<GltfClipLayer> layers;
+    if (it.anim && !it.animClip.empty()) {
+      // Sprint 33: outgoing clips of running crossfades first, then the current clip on top.
+      for (const AnimPoseLayer& l : it.animOutgoing) {
+        GltfClipLayer layer;
+        layer.anim = resolveClip(l.clip, l.clock, it.animLoop, layer.time);
+        layer.blend = l.blend;
+        layers.push_back(layer);
+      }
+      GltfClipLayer current;
+      current.anim = resolveClip(it.animClip, it.animClock, it.animLoop, current.time);
+      current.blend = it.animBlend;
+      layers.push_back(current);
+    }
+    const std::vector<XMMATRIX> nodeWorlds = evaluateNodeWorlds(me.nodes, layers);
+
+    auto pushStaticParts = [&]() {
+      for (const int ii : me.skinStaticInstances) {
+        const ModelInstance& inst = me.instances[static_cast<size_t>(ii)];
+        if (inst.part < 0 || inst.part >= static_cast<int>(me.parts.size())) continue;
+        const ModelPart& part = me.parts[static_cast<size_t>(inst.part)];
+        const bool animated = !layers.empty() && inst.node >= 0 && static_cast<size_t>(inst.node) < nodeWorlds.size();
+        const XMMATRIX partM = animated ? nodeWorlds[static_cast<size_t>(inst.node)] : XMLoadFloat4x4(&inst.matrix);
+        SkinnedPartDraw sd;
+        sd.item = &it;
+        sd.modelIndex = mi;
+        sd.partIndex = inst.part;
+        sd.vbv = part.vbv;
+        XMStoreFloat4x4(&sd.world, partM * entMX);
+        sd.cascadeMask = cascadeMask;
+        sd.cameraVisible = cameraVisible;
+        skinnedDraws_.push_back(sd);
+      }
+    };
+
+    if (gpuSkinEnabled_) {
+      bool skip = false;
+      if (me.paletteSize == 0 || gpuPaletteCursor + me.paletteSize > kMaxSkinnedBonesPerSlot) {
+        ++lastSkinBoneCapSkips_;
+        skip = true;
+        const std::string key = me.path + "|<skin-bones-full>";
+        if (warnedClipKeys_.insert(key).second)
+          addAssetMessage("skinned bone palette full (cap " + std::to_string(kMaxSkinnedBonesPerSlot) +
+                          " bones per frame slot); character skipped: " + me.path);
+      }
+      const UINT alignedVertexBase = (gpuVertexCursor + 15u) & ~15u;
+      if (me.skinVertexCount == 0 || alignedVertexBase + me.skinVertexCount > kMaxSkinnedVerticesPerSlot) {
+        ++lastSkinVertexCapSkips_;
+        skip = true;
+        const std::string key = me.path + "|<skin-vertices-full>";
+        if (warnedClipKeys_.insert(key).second)
+          addAssetMessage("skinned vertex buffer full (cap " + std::to_string(kMaxSkinnedVerticesPerSlot) +
+                          " vertices per frame slot); character skipped: " + me.path);
+      }
+      if (skip) continue;
+      const UINT outputBase = alignedVertexBase;
+      const UINT paletteBase = gpuPaletteCursor;
+      gpuVertexCursor = outputBase + me.skinVertexCount;
+      gpuPaletteCursor = paletteBase + me.paletteSize;
+      // Upload the character's palette matrices (inverseBind * jointWorld) into the frame slot's ring.
+      for (size_t s = 0; s < me.skins.size(); ++s) {
+        const GltfSkin& skin = me.skins[s];
+        const UINT base = paletteBase + static_cast<UINT>(me.skinJointBase[s]);
+        for (size_t j = 0; j < skin.joints.size(); ++j) {
+          XMMATRIX m = XMMatrixIdentity();
+          const int jointNode = skin.joints[j];
+          if (jointNode >= 0 && static_cast<size_t>(jointNode) < nodeWorlds.size()) {
+            XMFLOAT4X4 ibmF{};
+            std::memcpy(&ibmF, skin.inverseBindMatrices[j].data(), 16 * sizeof(float));
+            m = XMLoadFloat4x4(&ibmF) * nodeWorlds[static_cast<size_t>(jointNode)];
+          }
+          XMStoreFloat4x4(&paletteSlotBase[base + j], m);
+        }
+      }
+      ++lastSkinnedChars_;
+      GpuSkinChar gc;
+      gc.modelIndex = mi;
+      gc.outputBase = outputBase;
+      gc.paletteBase = paletteBase;
+      gc.vertexCount = me.skinVertexCount;
+      gc.paletteSize = me.paletteSize;
+      gpuSkinChars.push_back(gc);
+      pushStaticParts();
+      for (size_t pi = 0; pi < me.skinPieces.size(); ++pi) {
+        const SkinPiece& piece = me.skinPieces[pi];
+        if (piece.partIndex < 0 || piece.partIndex >= static_cast<int>(me.parts.size())) continue;
+        const ModelPart& part = me.parts[static_cast<size_t>(piece.partIndex)];
+        GpuSkinInstance gi;
+        gi.modelIndex = mi;
+        gi.pieceIndex = static_cast<int>(pi);
+        gi.partIndex = piece.partIndex;
+        gi.model = entM;
+        gi.color = XMFLOAT4(part.baseColor[0] * it.color.x, part.baseColor[1] * it.color.y,
+                            part.baseColor[2] * it.color.z, part.hasNormal ? 1.0f : 0.0f);
+        gi.emissive = XMFLOAT4(it.emissive.x, it.emissive.y, it.emissive.z, 0.0f);
+        gi.extra = XMFLOAT4(it.emissiveIntensity, 1.0f, static_cast<float>(outputBase), 0.0f);
+        gi.cameraVisible = cameraVisible;
+        gi.cascadeMask = cascadeMask;
+        gi.outputBase = outputBase;
+        gpuSkinInstances.push_back(gi);
+      }
+    } else {
+      ++lastSkinnedChars_;
+      pushStaticParts();
+      int cachedSkin = -2;
+      std::vector<XMFLOAT4X4> palette;
+      for (const SkinPiece& piece : me.skinPieces) {
+        if (piece.partIndex < 0 || piece.partIndex >= static_cast<int>(me.parts.size())) continue;
+        const ModelPart& part = me.parts[static_cast<size_t>(piece.partIndex)];
+        if (!part.skinned || part.cpuVertices.size() != part.cpuSkin.size()) continue;
+        if (piece.skinIndex != cachedSkin) {
+          palette = buildSkinPalette(me.skins, piece.skinIndex, nodeWorlds);
+          cachedSkin = piece.skinIndex;
+        }
+        if (palette.empty()) continue;
+        const UINT vertexCount = static_cast<UINT>(part.cpuVertices.size());
+        const UINT64 bytes = static_cast<UINT64>(vertexCount) * sizeof(GltfVertex);
+        skCursor = (skCursor + 15u) & ~static_cast<UINT64>(15u);
+        if (skCursor + bytes > skVb.capacity) {
+          const std::string key = me.path + "|<skinned-buffer-full>";
+          if (warnedClipKeys_.insert(key).second)
+            addAssetMessage("skinned vertex buffer full; extra skinned parts skipped: " + me.path);
+          continue;
+        }
+        skinGltfVertices(part.cpuVertices, part.cpuSkin, palette, reinterpret_cast<GltfVertex*>(skVb.mapped + skCursor));
+        SkinnedPartDraw sd;
+        sd.item = &it;
+        sd.modelIndex = mi;
+        sd.partIndex = piece.partIndex;
+        sd.world = entM;
+        sd.vbv.BufferLocation = skGpuBase + skCursor;
+        sd.vbv.SizeInBytes = static_cast<UINT>(bytes);
+        sd.vbv.StrideInBytes = sizeof(GltfVertex);
+        sd.cascadeMask = cascadeMask;
+        sd.cameraVisible = cameraVisible;
+        skinnedDraws_.push_back(sd);
+        skCursor += bytes;
+      }
+    }
+  }
+
+  lastSkinPrepareCpuMs_ =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - skinPrepStart).count();
+  const auto skinDispatchStart = std::chrono::steady_clock::now();
+  // Record one compute dispatch per accepted character (deform once, reuse in shadow/depth/main).
+  if (!gpuSkinChars.empty()) {
+    if (skinOutState_[slot] != D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
+      D3D12_RESOURCE_BARRIER b = makeTransition(skinOutBuf_[slot].Get(), skinOutState_[slot],
+                                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      cmd->ResourceBarrier(1, &b);
+      skinOutState_[slot] = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    }
+    cmd->SetComputeRootSignature(skinRootSig_.Get());
+    cmd->SetPipelineState(skinComputePso_.Get());
+    const D3D12_GPU_VIRTUAL_ADDRESS palSlotBaseVA =
+        skinPaletteBuf_->GetGPUVirtualAddress() + static_cast<UINT64>(slot) * kSkinPaletteSlotBytes;
+    for (const GpuSkinChar& gc : gpuSkinChars) {
+      const ModelEntry& me = *models_[gc.modelIndex];
+      const D3D12_GPU_VIRTUAL_ADDRESS srcVA = me.skinSourceBuf->GetGPUVirtualAddress();
+      const D3D12_GPU_VIRTUAL_ADDRESS palVA = palSlotBaseVA + static_cast<UINT64>(gc.paletteBase) * 16u * sizeof(float);
+      const D3D12_GPU_VIRTUAL_ADDRESS outVA = skinOutBaseVA + static_cast<UINT64>(gc.outputBase) * sizeof(SkinVertexOut);
+      cmd->SetComputeRootShaderResourceView(0, srcVA);
+      cmd->SetComputeRootUnorderedAccessView(1, outVA);
+      cmd->SetComputeRootShaderResourceView(2, palVA);
+      const UINT params[4] = {gc.vertexCount, gc.paletteSize, 0u, 0u};
+      cmd->SetComputeRoot32BitConstants(3, 4, params, 0);
+      cmd->Dispatch((gc.vertexCount + 63u) / 64u, 1, 1);
+      ++lastGpuSkinDispatches_;
+    }
+    D3D12_RESOURCE_BARRIER b = makeTransition(skinOutBuf_[slot].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                              D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    cmd->ResourceBarrier(1, &b);
+    skinOutState_[slot] = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+  }
+  lastSkinDispatchRecordMs_ =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - skinDispatchStart).count();
+  }  // hasSkinnedModels_
+
   // ------------------------------------------------------------ Gather shadow casters per cascade (light-space culling)
   struct ShadowCaster {
     XMFLOAT4X4 model{};
     float cx = 0.0f, cy = 0.0f, cz = 0.0f, radius = 0.0f;
     bool isModel = false;
+    bool gpuSkinned = false;  // Sprint 36: per-cascade mask already culled during skin prep
+    int skinPiece = -1;
+    UINT cascadeMask = 0;
+    UINT skinOutputBase = 0;
     MeshKind mesh = MeshKind::Cube;
     int modelIndex = -1;
     int partIndex = -1;
@@ -3791,6 +4347,21 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     XMStoreFloat4x4(&sc.model, entityMatrix(it));
     shadowCasters.push_back(sc);
   }
+  // Sprint 36: GPU-skinned character pieces are casters per cascade from the precomputed cascade mask.
+  if (!gpuSkinInstances.empty()) {
+    for (const GpuSkinInstance& si : gpuSkinInstances) {
+      ShadowCaster sc;
+      sc.isModel = true;
+      sc.gpuSkinned = true;
+      sc.skinPiece = si.pieceIndex;
+      sc.modelIndex = si.modelIndex;
+      sc.partIndex = si.partIndex;
+      sc.model = si.model;
+      sc.cascadeMask = si.cascadeMask;
+      sc.skinOutputBase = si.outputBase;
+      shadowCasters.push_back(sc);
+    }
+  }
 
   std::vector<ShadowCascadeDraw> shadowCascadeDraws(static_cast<size_t>(cascadeCount));
   std::unordered_map<ModelPartKey, int, ModelPartKeyHash> shadowModelMap;
@@ -3805,18 +4376,23 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     shadowModelMap.clear();
     int shadowProcSlot[4] = {-1, -1, -1, -1};
     for (const ShadowCaster& sc : shadowCasters) {
-      if (!sphereVisible(cascadePlanes[c], sc.cx, sc.cy, sc.cz, sc.radius, kShadowCullMargin)) {
+      if (sc.gpuSkinned) {
+        if ((sc.cascadeMask & (1u << static_cast<UINT>(c))) == 0) continue;  // already counted per cascade
+      } else if (!sphereVisible(cascadePlanes[c], sc.cx, sc.cy, sc.cz, sc.radius, kShadowCullMargin)) {
         ++frameCulledShadow;
         continue;
       }
       int gi = -1;
       if (sc.isModel) {
-        const ModelPartKey key{sc.modelIndex, sc.partIndex};
+        const int keyPart = sc.gpuSkinned ? (-1 - sc.skinPiece) : sc.partIndex;
+        const ModelPartKey key{sc.modelIndex, keyPart};
         const auto fit = shadowModelMap.find(key);
         if (fit == shadowModelMap.end()) {
           gi = static_cast<int>(cd.groups.size());
           ShadowGroup g;
           g.isModel = true;
+          g.gpuSkinned = sc.gpuSkinned;
+          g.skinPiece = sc.skinPiece;
           g.modelIndex = sc.modelIndex;
           g.partIndex = sc.partIndex;
           cd.groups.push_back(g);
@@ -3839,6 +4415,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
       cd.groups[static_cast<size_t>(gi)].count++;
       InstanceData data{};
       data.model = sc.model;
+      if (sc.gpuSkinned) data.extra.z = static_cast<float>(sc.skinOutputBase);
       shadowInstanceScratch_.push_back(data);
       instanceOwnerScratch_.push_back(static_cast<UINT>(gi));
     }
@@ -3974,6 +4551,50 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     instanceOwnerScratch_.push_back(static_cast<UINT>(gi));
   }
 
+  // Sprint 36: GPU-skinned character parts (camera-visible) join the opaque instance groups.
+  if (!gpuSkinInstances.empty()) {
+    std::unordered_map<ModelPartKey, int, ModelPartKeyHash> skinGroupMap;
+    skinGroupMap.reserve(64);
+    for (const GpuSkinInstance& si : gpuSkinInstances) {
+      if (!si.cameraVisible) continue;
+      const ModelEntry& me = *models_[si.modelIndex];
+      const SkinPiece& piece = me.skinPieces[static_cast<size_t>(si.pieceIndex)];
+      const ModelPart& part = me.parts[static_cast<size_t>(piece.partIndex)];
+      const ModelPartKey key{si.modelIndex, -1 - si.pieceIndex};
+      int gi = -1;
+      const auto fit = skinGroupMap.find(key);
+      if (fit == skinGroupMap.end()) {
+        gi = static_cast<int>(mainGroups.size());
+        OpaqueGroup g;
+        g.isModel = true;
+        g.gpuSkinned = true;
+        g.skinPiece = si.pieceIndex;
+        g.modelIndex = si.modelIndex;
+        g.partIndex = si.partIndex;
+        g.b2[0] = 0.0f; g.b2[1] = 0.0f; g.b2[2] = 0.0f; g.b2[3] = part.hasNormal ? 1.0f : 0.0f;
+        g.b2[4] = part.metallic; g.b2[5] = part.roughness;
+        g.b2[6] = part.hasNormal ? 1.0f : 0.0f;
+        g.b2[7] = part.hasOrm ? (part.ormHasAo ? kOrmWithAo : kOrmNoAo) : 0.0f;
+        g.b2[8] = 1.0f;
+        g.b2[9] = 1.0f;
+        g.b2[10] = 1.0f;
+        g.b2[11] = 0.0f;
+        mainGroups.push_back(g);
+        skinGroupMap.emplace(key, gi);
+      } else {
+        gi = fit->second;
+      }
+      mainGroups[static_cast<size_t>(gi)].count++;
+      InstanceData data{};
+      data.model = si.model;
+      data.color = si.color;
+      data.emissive = si.emissive;
+      data.extra = si.extra;
+      mainInstanceScratch_.push_back(data);
+      instanceOwnerScratch_.push_back(static_cast<UINT>(gi));
+    }
+  }
+
   // Additive billboard particles share the same per-slot instance buffer.
   spriteInstanceScratch_.clear();
   for (const DrawItem& it : items) {
@@ -4020,6 +4641,13 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     cmd->SetGraphicsRootShaderResourceView(8, instanceAddr);
     cmd->SetPipelineState(shadowPso_.Get());
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    bool curSkinPso = false;
+    auto useSkinPso = [&](const bool skin) {
+      if (skin != curSkinPso) {
+        cmd->SetPipelineState(skin ? shadowSkinPso_.Get() : shadowPso_.Get());
+        curSkinPso = skin;
+      }
+    };
     auto setShadowCascade = [&](int cascade) {
       D3D12_CPU_DESCRIPTOR_HANDLE dsv = dsvHeap_->GetCPUDescriptorHandleForHeapStart();
       dsv.ptr += static_cast<SIZE_T>(1 + cascade) * dsvInc_;
@@ -4028,14 +4656,32 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
       const UINT args[4] = {static_cast<UINT>(cascade), 0u, 0u, 0u};
       cmd->SetGraphicsRoot32BitConstants(11, 4, args, 0);  // b7: active cascade slice index
     };
-    // Sprint 32: CPU-skinned parts per cascade (legacy b1 model matrix path, mode 0).
-    auto drawSkinnedShadow = [&]() {
+    // Sprint 32/36: CPU-skinned parts and fixed attached parts per cascade (legacy b1 model matrix path, mode 0).
+    auto drawSkinnedShadow = [&](int cascade) {
+      useSkinPso(false);
       for (const SkinnedPartDraw& sd : skinnedDraws_) {
+        if ((sd.cascadeMask & (1u << static_cast<UINT>(cascade))) == 0) continue;
         setInstanceArgs(0, 0);
         cmd->SetGraphicsRoot32BitConstants(1, 16, &sd.world.m[0][0], 0);
         const ModelPart& part =
             models_[static_cast<size_t>(sd.modelIndex)]->parts[static_cast<size_t>(sd.partIndex)];
         cmd->IASetVertexBuffers(0, 1, &sd.vbv);
+        cmd->IASetIndexBuffer(&part.ibv);
+        cmd->DrawIndexedInstanced(part.indexCount, 1, 0, 0, 0);
+        countDraw(part.indexCount / 3);
+      }
+    };
+    // Sprint 36: overflow fallback for GPU-skinned parts (mode 3: b1 model + output base in b6 pads).
+    auto drawGpuSkinnedShadow = [&](int cascade) {
+      useSkinPso(true);
+      for (const GpuSkinInstance& si : gpuSkinInstances) {
+        if ((si.cascadeMask & (1u << static_cast<UINT>(cascade))) == 0) continue;
+        const ModelEntry& me = *models_[si.modelIndex];
+        const SkinPiece& piece = me.skinPieces[static_cast<size_t>(si.pieceIndex)];
+        const ModelPart& part = me.parts[static_cast<size_t>(piece.partIndex)];
+        setInstanceArgs(0, 3, piece.outputOffset, si.outputBase);
+        cmd->SetGraphicsRoot32BitConstants(1, 16, &si.model.m[0][0], 0);
+        cmd->IASetVertexBuffers(0, 1, &part.vbv);
         cmd->IASetIndexBuffer(&part.ibv);
         cmd->DrawIndexedInstanced(part.indexCount, 1, 0, 0, 0);
         countDraw(part.indexCount / 3);
@@ -4048,6 +4694,19 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
         setShadowCascade(c);
         for (const ShadowGroup& g : cd.groups) {
           if (g.count == 0) continue;
+          if (g.gpuSkinned) {
+            const ModelEntry& me = *models_[static_cast<size_t>(g.modelIndex)];
+            const SkinPiece& piece = me.skinPieces[static_cast<size_t>(g.skinPiece)];
+            const ModelPart& part = me.parts[static_cast<size_t>(piece.partIndex)];
+            useSkinPso(true);
+            setInstanceArgs(cd.instanceBase + g.first, 2, piece.outputOffset);
+            cmd->IASetVertexBuffers(0, 1, &part.vbv);
+            cmd->IASetIndexBuffer(&part.ibv);
+            cmd->DrawIndexedInstanced(part.indexCount, g.count, 0, 0, 0);
+            countDraw((part.indexCount / 3) * g.count);
+            continue;
+          }
+          useSkinPso(false);
           setInstanceArgs(cd.instanceBase + g.first, 1);
           if (g.isModel) {
             const ModelPart& part = models_[static_cast<size_t>(g.modelIndex)]->parts[static_cast<size_t>(g.partIndex)];
@@ -4062,12 +4721,13 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
             countDraw((mesh.count / 3) * g.count);
           }
         }
-        drawSkinnedShadow();
+        drawSkinnedShadow(c);
       }
     } else {
       // Instance pool overflow: legacy per-item path for every cascade.
       for (int c = 0; c < cascadeCount; ++c) {
         setShadowCascade(c);
+        useSkinPso(false);
         for (const DrawItem& it : items) {
           if (it.grid || it.sprite || it.opacity < 0.999f) continue;
           setInstanceArgs(0, 0);
@@ -4075,7 +4735,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
             const int mi = cachedModelId(it.modelId);
             if (mi < 0) continue;
             const ModelEntry& me = *models_[mi];
-            if (me.hasSkin) continue;  // Sprint 32: drawn by the dedicated CPU-skinned block
+            if (me.hasSkin) continue;  // Sprint 32: drawn by the dedicated skinning block
             const XMMATRIX entM = entityMatrix(it);
             for (const ModelInstance& inst : me.instances) {
               if (inst.part < 0 || inst.part >= static_cast<int>(me.parts.size())) continue;
@@ -4098,7 +4758,8 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
             countDraw(mesh.count / 3);
           }
         }
-        drawSkinnedShadow();
+        drawSkinnedShadow(c);
+        drawGpuSkinnedShadow(c);
       }
     }
     D3D12_RESOURCE_BARRIER b = makeTransition(shadowMap_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE,
@@ -4129,10 +4790,30 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     cmd->SetGraphicsRootConstantBufferView(0, cbAddr);
     cmd->SetGraphicsRootShaderResourceView(8, instanceAddr);
     cmd->SetPipelineState(depthPrepassPso_.Get());
+    bool curSkinPso = false;
+    auto useSkinPso = [&](const bool skin) {
+      if (skin != curSkinPso) {
+        cmd->SetPipelineState(skin ? depthPrepassSkinPso_.Get() : depthPrepassPso_.Get());
+        curSkinPso = skin;
+      }
+    };
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     if (mainInstanced) {
       for (const OpaqueGroup& g : mainGroups) {
         if (g.count == 0) continue;
+        if (g.gpuSkinned) {
+          const ModelEntry& me = *models_[static_cast<size_t>(g.modelIndex)];
+          const SkinPiece& piece = me.skinPieces[static_cast<size_t>(g.skinPiece)];
+          const ModelPart& part = me.parts[static_cast<size_t>(piece.partIndex)];
+          useSkinPso(true);
+          setInstanceArgs(shadowRegionCapacity + g.first, 2, piece.outputOffset);
+          cmd->IASetVertexBuffers(0, 1, &part.vbv);
+          cmd->IASetIndexBuffer(&part.ibv);
+          cmd->DrawIndexedInstanced(part.indexCount, g.count, 0, 0, 0);
+          countDraw((part.indexCount / 3) * g.count);
+          continue;
+        }
+        useSkinPso(false);
         setInstanceArgs(shadowRegionCapacity + g.first, 1);
         if (g.isModel) {
           const ModelPart& part = models_[static_cast<size_t>(g.modelIndex)]->parts[static_cast<size_t>(g.partIndex)];
@@ -4156,7 +4837,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
           const int mi = cachedModelId(it.modelId);
           if (mi >= 0) {
             const ModelEntry& me = *models_[mi];
-            if (me.hasSkin) continue;  // Sprint 32: drawn by the dedicated CPU-skinned block
+            if (me.hasSkin) continue;  // Sprint 32: drawn by the dedicated skinning block
             const XMMATRIX entM = entityMatrix(it);
             for (const ModelInstance& inst : me.instances) {
               if (inst.part < 0 || inst.part >= static_cast<int>(me.parts.size())) continue;
@@ -4181,9 +4862,25 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
         cmd->DrawInstanced(mesh.count, 1, 0, 0);
         countDraw(mesh.count / 3);
       }
+      // Sprint 36: overflow fallback for GPU-skinned parts (mode 3).
+      useSkinPso(true);
+      for (const GpuSkinInstance& si : gpuSkinInstances) {
+        if (!si.cameraVisible) continue;
+        const ModelEntry& me = *models_[si.modelIndex];
+        const SkinPiece& piece = me.skinPieces[static_cast<size_t>(si.pieceIndex)];
+        const ModelPart& part = me.parts[static_cast<size_t>(piece.partIndex)];
+        setInstanceArgs(0, 3, piece.outputOffset, si.outputBase);
+        cmd->SetGraphicsRoot32BitConstants(1, 16, &si.model.m[0][0], 0);
+        cmd->IASetVertexBuffers(0, 1, &part.vbv);
+        cmd->IASetIndexBuffer(&part.ibv);
+        cmd->DrawIndexedInstanced(part.indexCount, 1, 0, 0, 0);
+        countDraw(part.indexCount / 3);
+      }
     }
-    // Sprint 32: CPU-skinned parts (single-sample depth prepass, mode 0).
+    // Sprint 32/36: CPU-skinned parts + fixed attached parts (single-sample depth prepass, mode 0).
+    useSkinPso(false);
     for (const SkinnedPartDraw& sd : skinnedDraws_) {
+      if (!sd.cameraVisible) continue;
       setInstanceArgs(0, 0);
       cmd->SetGraphicsRoot32BitConstants(1, 16, &sd.world.m[0][0], 0);
       const ModelPart& part = models_[static_cast<size_t>(sd.modelIndex)]->parts[static_cast<size_t>(sd.partIndex)];
@@ -4310,9 +5007,33 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   }
 
   cmd->SetPipelineState(pso_.Get());
+  bool curSkinPso = false;
+  auto useSkinPso = [&](const bool skin) {
+    if (skin != curSkinPso) {
+      cmd->SetPipelineState(skin ? psoSkin_.Get() : pso_.Get());
+      curSkinPso = skin;
+    }
+  };
   if (mainInstanced) {
     for (const OpaqueGroup& g : mainGroups) {
       if (g.count == 0) continue;
+      if (g.gpuSkinned) {
+        const ModelEntry& me = *models_[static_cast<size_t>(g.modelIndex)];
+        const SkinPiece& piece = me.skinPieces[static_cast<size_t>(g.skinPiece)];
+        const ModelPart& part = me.parts[static_cast<size_t>(piece.partIndex)];
+        useSkinPso(true);
+        setInstanceArgs(shadowRegionCapacity + g.first, 2, piece.outputOffset);
+        cmd->SetGraphicsRoot32BitConstants(2, 12, g.b2, 0);
+        cmd->SetGraphicsRootDescriptorTable(4, srvGpu(part.texSrvIndex));
+        cmd->SetGraphicsRootDescriptorTable(6, srvGpu(part.hasNormal ? part.normalSrvIndex : flatNormalSrv_));
+        cmd->SetGraphicsRootDescriptorTable(7, srvGpu(part.hasOrm ? part.ormSrvIndex : defaultOrmSrv_));
+        cmd->IASetVertexBuffers(0, 1, &part.vbv);
+        cmd->IASetIndexBuffer(&part.ibv);
+        cmd->DrawIndexedInstanced(part.indexCount, g.count, 0, 0, 0);
+        countDraw((part.indexCount / 3) * g.count);
+        continue;
+      }
+      useSkinPso(false);
       setInstanceArgs(shadowRegionCapacity + g.first, 1);
       cmd->SetGraphicsRoot32BitConstants(2, 12, g.b2, 0);
       if (g.isModel) {
@@ -4345,7 +5066,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
         const int mi = cachedModelId(it.modelId);
         if (mi >= 0) {
           const ModelEntry& me = *models_[mi];
-          if (me.hasSkin) continue;  // Sprint 32: drawn by the dedicated CPU-skinned block
+          if (me.hasSkin) continue;  // Sprint 32: drawn by the dedicated skinning block
           const XMMATRIX entM = entityMatrix(it);
           for (const ModelInstance& inst : me.instances) {
             if (inst.part < 0 || inst.part >= static_cast<int>(me.parts.size())) continue;
@@ -4398,9 +5119,35 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
       cmd->DrawInstanced(mesh.count, 1, 0, 0);
       countDraw(mesh.count / 3);
     }
+    // Sprint 36: overflow fallback for GPU-skinned parts (legacy constants, mode 3).
+    useSkinPso(true);
+    for (const GpuSkinInstance& si : gpuSkinInstances) {
+      if (!si.cameraVisible) continue;
+      const ModelEntry& me = *models_[si.modelIndex];
+      const SkinPiece& piece = me.skinPieces[static_cast<size_t>(si.pieceIndex)];
+      const ModelPart& part = me.parts[static_cast<size_t>(piece.partIndex)];
+      setInstanceArgs(0, 3, piece.outputOffset, si.outputBase);
+      cmd->SetGraphicsRoot32BitConstants(1, 16, &si.model.m[0][0], 0);
+      const float col[12] = {si.color.x, si.color.y, si.color.z, si.color.w,
+                             part.metallic, part.roughness, part.hasNormal ? 1.0f : 0.0f,
+                             part.hasOrm ? (part.ormHasAo ? kOrmWithAo : kOrmNoAo) : 0.0f,
+                             1.0f, si.extra.x, 1.0f, 0.0f};
+      cmd->SetGraphicsRoot32BitConstants(2, 12, col, 0);
+      const float em[4] = {si.emissive.x, si.emissive.y, si.emissive.z, 0.0f};
+      cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);
+      cmd->SetGraphicsRootDescriptorTable(4, srvGpu(part.texSrvIndex));
+      cmd->SetGraphicsRootDescriptorTable(6, srvGpu(part.hasNormal ? part.normalSrvIndex : flatNormalSrv_));
+      cmd->SetGraphicsRootDescriptorTable(7, srvGpu(part.hasOrm ? part.ormSrvIndex : defaultOrmSrv_));
+      cmd->IASetVertexBuffers(0, 1, &part.vbv);
+      cmd->IASetIndexBuffer(&part.ibv);
+      cmd->DrawIndexedInstanced(part.indexCount, 1, 0, 0, 0);
+      countDraw(part.indexCount / 3);
+    }
   }
-  // Sprint 32: CPU-skinned model parts (main pass, legacy constants: b1 model, b2 material, b3 emissive).
+  // Sprint 32/36: CPU-skinned model parts + fixed parts (main pass, legacy constants: b1 model, b2 material, b3 emissive).
+  useSkinPso(false);
   for (const SkinnedPartDraw& sd : skinnedDraws_) {
+    if (!sd.cameraVisible) continue;
     const DrawItem& it = *sd.item;
     const ModelPart& part = models_[static_cast<size_t>(sd.modelIndex)]->parts[static_cast<size_t>(sd.partIndex)];
     setInstanceArgs(0, 0);
@@ -4725,3 +5472,4 @@ bool SceneGpu::readSlotStats(UINT slot, FrameStats& out) const {
   out.culledShadow = slotCulledShadow_[slot];
   return true;
 }
+

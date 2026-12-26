@@ -195,6 +195,7 @@ void Renderer::init(HWND hwnd, int width, int height, const std::string& shaderP
 
   // --- Scene pass (shaders, pipeline state, meshes, offscreen color/depth targets)
   scene_.init(device_.Get(), queue_.Get(), width_, height_, shaderPath, nullptr, sceneOptions_);
+  scene_.setGpuSkinningEnabled(gpuSkinningEnabled_);
   shaderPath_ = shaderPath;
   shaderMtime_ = shaderFileMtime(shaderPath_);
   shaderCheckNext_ = std::chrono::duration<double>(SteadyClock::now().time_since_epoch()).count() + 0.5;
@@ -310,6 +311,7 @@ void Renderer::render(const CameraState& cam, const RenderCfg& rc, const std::ve
         }
         try {
           scene_.init(device_.Get(), queue_.Get(), width_, height_, shaderPath_, nullptr, sceneOptions_);
+          scene_.setGpuSkinningEnabled(gpuSkinningEnabled_);
           ++shaderReloadCount_;
           std::cout << "[shader] シェーダを再読み込みしました: " << shaderPath_ << "\n";
         } catch (const std::exception& e) {

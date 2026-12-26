@@ -64,6 +64,7 @@ struct Options {
   bool gpuDebug = false;         // enable the D3D12 debug layer and fail on ERROR/CORRUPTION messages
   bool warp = false;             // use the WARP software adapter
   bool noCull = false;           // Sprint 24: disable camera/shadow frustum culling (ON/OFF image checks)
+  bool cpuSkin = false;          // Sprint 36: force CPU skeletal skinning (comparison path; default = GPU compute)
   // bench options (Sprint 21b)
   int warmup = 120;              // warmup frames excluded from bench stats
   int width = 0;                 // output/render width (0 = default 1280; play/watch: client size, bench: render size)
@@ -94,6 +95,7 @@ static const char* usageText() {
       "      --gpu-debug                  enable the D3D12 debug layer (needs Windows Graphics Tools)\n"
       "      --warp                       use the WARP software GPU\n"
       "      --no-cull                    disable frustum culling (camera + shadow) for image comparisons\n"
+      "      --cpu-skin                   use the CPU skeletal skinning path instead of GPU compute (comparison)\n"
       "      Gamepad: left stick move, right stick camera, A jump, Start reset\n"
       "      Key bindings and volumes are read from settings.json (cwd / exe folder), editable in Studio.\n"
       "\n"
@@ -121,6 +123,7 @@ static const char* usageText() {
       "      --gpu-debug                  enable the D3D12 debug layer and exit 1 on GPU ERROR/CORRUPTION messages\n"
       "      --warp                       use the WARP software GPU\n"
       "      --no-cull                    disable frustum culling (camera + shadow) for image comparisons\n"
+      "      --cpu-skin                   use the CPU skeletal skinning path instead of GPU compute (comparison)\n"
       "\n"
       "  AIEngine.exe sim [options]\n"
       "      Headless deterministic playtest (no window, no GPU). Same options as watch,\n"
@@ -149,7 +152,7 @@ static const char* usageText() {
       "      --quality <low|medium|high|ultra>  quality preset (default: high; independent of settings.json)\n"
       "      --internal-res <50..100>  3D internal resolution percent (default: preset value, 100 for high)\n"
       "      --report <file>  write JSON bench report\n"
-      "      --gpu-debug / --warp / --no-cull  same as play/watch\n"
+      "      --gpu-debug / --warp / --no-cull / --cpu-skin  same as play/watch\n"
       "      Exit code: 0 = measured normally, 1 = GPU debug error or exception (clear result does not affect it).\n"
       "\n"
       "  AIEngine.exe --help\n"
@@ -266,6 +269,8 @@ static Options parseArgs(int argc, char** argv, std::string& err, bool& hasErr) 
         o.warp = true;
       } else if (a == "--no-cull") {
         o.noCull = true;
+      } else if (a == "--cpu-skin") {
+        o.cpuSkin = true;
       } else if (a == "--warmup") {
         if (o.cmd != "bench") throw std::runtime_error("--warmup is only valid for bench");
         if (!parseIntArg(need("--warmup"), o.warmup) || o.warmup < 0)
@@ -319,6 +324,10 @@ static Options parseArgs(int argc, char** argv, std::string& err, bool& hasErr) 
   }
   if (o.noCull && o.cmd != "play" && o.cmd != "watch" && o.cmd != "bench") {
     err = "--no-cull requires a GPU command (play, watch or bench)";
+    hasErr = true;
+  }
+  if (o.cpuSkin && o.cmd != "play" && o.cmd != "watch" && o.cmd != "bench") {
+    err = "--cpu-skin requires a GPU command (play, watch or bench)";
     hasErr = true;
   }
   if (o.cmd == "bench" || o.cmd == "play" || o.cmd == "watch") {
@@ -544,6 +553,7 @@ static int runPlay(const Options& opt, const SceneDef& def) {
   rend.init(win.hwnd(), win.width(), win.height(), resolveAsset("shaders/basic.hlsl"), gpuOpts, true, sgOpts);
   rend.setVsyncEnabled(settings.vsync);
   rend.setCullingEnabled(!opt.noCull);
+  rend.setGpuSkinningEnabled(!opt.cpuSkin);
   std::cout << "[gpu] " << rend.adapterName() << (opt.warp ? " (WARP)" : "")
             << "  debugLayer=" << (rend.debugLayerActive() ? "on" : "off") << "  vsync=" << (settings.vsync ? "on" : "off")
             << "  fpsLimit=" << settings.fpsLimit << "\n";
@@ -1006,6 +1016,7 @@ static int runWatch(const Options& opt, const SceneDef& def, const std::string& 
             << "  output=" << rend.width() << "x" << rend.height() << "  internal=" << rend.internalWidth() << "x"
             << rend.internalHeight() << "\n";
   rend.setCullingEnabled(!opt.noCull);
+  rend.setGpuSkinningEnabled(!opt.cpuSkin);
   rend.pollGpuErrors();
   rend.preloadScene(game.scene);
   std::cout << "[assets] preload " << rend.lastPreloadMs() << " ms (mip generation " << rend.lastPreloadMipMs()
@@ -1357,6 +1368,7 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   rend.init(win.hwnd(), renderW, renderH, resolveAsset("shaders/basic.hlsl"), gpuOpts, true, sgOpts);
   rend.setVsyncEnabled(false);
   rend.setCullingEnabled(!opt.noCull);
+  rend.setGpuSkinningEnabled(!opt.cpuSkin);
   const std::string gpuName = rend.adapterName();
   const bool debugActive = rend.debugLayerActive();
   const bool tearingSupported = rend.tearingSupported();
@@ -1409,6 +1421,8 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   std::vector<double> tonemapMs;
   std::vector<double> fxaaMs;
   std::vector<double> hudMs;
+  std::vector<double> skinPrepareMs;
+  std::vector<double> skinDispatchMs;
   std::vector<unsigned int> drawCalls;
   std::vector<unsigned int> triangles;
   std::vector<unsigned int> culledView;
@@ -1457,6 +1471,8 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
       otherRecordMsVec.push_back(otherRecordMs);
       gpuWaitMs.push_back(rend.lastGpuWaitMs());
       presentMs.push_back(rend.lastPresentMs());
+      skinPrepareMs.push_back(rend.lastSkinPrepareCpuMs());
+      skinDispatchMs.push_back(rend.lastSkinDispatchRecordMs());
     }
   }
   if (!aborted && prevIndex >= warmup) {
@@ -1510,6 +1526,13 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   const UINT lightOverflowTiles = rend.lightTileOverflowTiles();
   const UINT lightOverflowCandidates = rend.lightTileOverflowCandidates();
   const bool lightFallback = rend.lightFallbackUsed();
+  const bool gpuSkin = rend.gpuSkinningEnabled();
+  const UINT skinnedCharacters = rend.skinnedCharacters();
+  const UINT gpuSkinDispatches = rend.gpuSkinDispatches();
+  const UINT skinVertexSkips = rend.skinVertexCapSkips();
+  const UINT skinBoneSkips = rend.skinBoneCapSkips();
+  const UINT skinVertexCap = rend.skinVertexCap();
+  const UINT skinBoneCap = rend.skinBoneCap();
   rend.pollGpuErrors();
   rend.shutdown();
   win.destroy();
@@ -1566,6 +1589,19 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
     lighting.set("overflowCandidates", Json::makeNumber(static_cast<double>(lightOverflowCandidates)));
     lighting.set("fallbackUsed", Json::makeBool(lightFallback));
     rep.set("lighting", lighting);
+  }
+  {
+    Json skin = Json::makeObject();
+    skin.set("mode", Json::makeString(gpuSkin ? "gpu" : "cpu"));
+    skin.set("skinnedCharacters", Json::makeNumber(static_cast<double>(skinnedCharacters)));
+    skin.set("gpuDispatches", Json::makeNumber(static_cast<double>(gpuSkinDispatches)));
+    skin.set("vertexCap", Json::makeNumber(static_cast<double>(skinVertexCap)));
+    skin.set("boneCap", Json::makeNumber(static_cast<double>(skinBoneCap)));
+    skin.set("skippedVertexCap", Json::makeNumber(static_cast<double>(skinVertexSkips)));
+    skin.set("skippedBoneCap", Json::makeNumber(static_cast<double>(skinBoneSkips)));
+    skin.set("cpuPrepareMs", timingSummaryJson(summarizeTimings(skinPrepareMs)));
+    skin.set("dispatchRecordMs", timingSummaryJson(summarizeTimings(skinDispatchMs)));
+    rep.set("skinning", skin);
   }
   rep.set("windowWidth", Json::makeNumber(windowW));
   rep.set("windowHeight", Json::makeNumber(windowH));
@@ -1640,11 +1676,12 @@ static int runBench(const Options& opt, const SceneDef& def, const std::string& 
   std::snprintf(line, sizeof(line),
                 "[bench] %s frames=%d warmup=%d render=%dx%d  frameMs p50=%.3f p95=%.3f max=%.3f  "
                 "cpuWork p50=%.3f  gpuWait p50=%.3f  present p50=%.3f  gpuMs p50=%.3f p95=%.3f  draws=%.0f tris=%.0f  "
-                "lights=%u tileRefs=%u tileMax=%u overflowTiles=%u fallback=%s gpuErrors=%zu",
+                "lights=%u tileRefs=%u tileMax=%u overflowTiles=%u fallback=%s skin=%s chars=%u gpuErrors=%zu",
                 def.name.c_str(), measuredCount, warmup, renderW, renderH, frameSummary.p50, frameSummary.p95,
                 frameSummary.max, cpuSummary.p50, waitSummary.p50, presentSummary.p50, gpuSummary.p50, gpuSummary.p95,
                 rep.at("drawCalls").at("mean").number(0.0), rep.at("triangles").at("mean").number(0.0), activeLights,
-                lightTileRefs, maxTileLights, lightOverflowTiles, lightFallback ? "on" : "off", gpuErrors);
+                lightTileRefs, maxTileLights, lightOverflowTiles, lightFallback ? "on" : "off", gpuSkin ? "gpu" : "cpu",
+                skinnedCharacters, gpuErrors);
   std::cout << line << "\n";
   if (!opt.report.empty()) std::cout << "[report] " << opt.report << "\n";
 

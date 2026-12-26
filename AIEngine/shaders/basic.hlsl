@@ -66,9 +66,39 @@ StructuredBuffer<InstanceData> gInstances : register(t6);
 cbuffer DrawParams : register(b6)
 {
     uint gInstanceStart;
-    uint gInstanceMode;
+    uint gInstanceMode;   // 0 = legacy b1/b2/b3, 1 = gInstances, 2 = gInstances + GPU-skinned vertex, 3 = legacy model + GPU-skinned vertex
     uint gDrawPad0;
     uint gDrawPad1;
+};
+
+// Sprint 36: GPU skeletal skinning. The compute shader deforms one character's vertices once into the
+// frame slot's output StructuredBuffer (u0, bound via the compute-only skin root signature); shadow / depth / main
+// passes read the same result through t18. gDrawPad0 = part vertex base in the character region; mode 3 also uses
+// gDrawPad1 = character output base.
+struct SkinSourceVertex
+{
+    float3 pos;
+    float3 nrm;
+    float2 uv;
+    uint4 joints;
+    float4 weights;
+};
+struct SkinVertex
+{
+    float3 pos;
+    float3 nrm;
+    float2 uv;
+};
+StructuredBuffer<SkinSourceVertex> gSkinSource : register(t16);
+RWStructuredBuffer<SkinVertex> gSkinOutput : register(u0);
+StructuredBuffer<float4x4> gSkinBones : register(t17);
+StructuredBuffer<SkinVertex> gSkinnedVertices : register(t18);
+cbuffer SkinParams : register(b8)
+{
+    uint gSkinParam0;  // compute: vertex count of this character's skin source slice
+    uint gSkinParam1;  // compute: palette size (number of bone matrices bound for this character)
+    uint gSkinParam2;
+    uint gSkinParam3;
 };
 
 Texture2D gTexture : register(t0);
@@ -426,6 +456,44 @@ PSInput VSMain(VSInput input, uint instId : SV_InstanceID)
     return o;
 }
 
+// Sprint 36: GPU-skinned variant used only by psoSkin_ (gInstanceMode 2 = instanced, 3 = legacy fallback).
+// Reads the already deformed vertex from t18; the non-skinned VSMain above stays byte-for-byte equivalent.
+PSInput SkinVSMain(VSInput input, uint instId : SV_InstanceID, uint vertId : SV_VertexID)
+{
+    float4x4 model = gModel;
+    float4 color = gColor;
+    float4 emissive = gEmissive;
+    float emissiveIntensity = gExtra.y;
+    float aoEnable = gExtra.z;
+    uint skinIndex;
+    if (gInstanceMode == 2)
+    {
+        InstanceData inst = gInstances[gInstanceStart + instId];
+        model = inst.model;
+        color = inst.color;
+        emissive = inst.emissive;
+        emissiveIntensity = inst.extra.x;
+        aoEnable = inst.extra.y;
+        skinIndex = (uint)(inst.extra.z + 0.5) + gDrawPad0 + vertId;
+    }
+    else
+    {
+        skinIndex = gDrawPad1 + gDrawPad0 + vertId;
+    }
+    SkinVertex sv = gSkinnedVertices[skinIndex];
+    PSInput o;
+    float4 world = mul(float4(sv.pos, 1.0), model);
+    o.worldPos = world.xyz;
+    o.nrm = transformNormal(sv.nrm, model);
+    o.sv = mul(float4(world.xyz, 1.0), gViewProj);
+    o.uv = sv.uv;
+    o.color = color;
+    o.emissive = emissive;
+    o.emissiveIntensity = max(emissiveIntensity, 0.0);
+    o.aoEnable = saturate(aoEnable);
+    return o;
+}
+
 float4 PSMain(PSInput input) : SV_TARGET
 {
     float3 texRgb = gTexture.Sample(gSampler, input.uv).rgb;
@@ -590,12 +658,95 @@ float4 ShadowVSMain(ShadowVSInput input, uint instId : SV_InstanceID) : SV_POSIT
     return mul(float4(world.xyz, 1.0), gLightViewProj[gShadowCascade]);
 }
 
+// Sprint 36: GPU-skinned shadow variant (used only by shadowSkinPso_).
+float4 SkinShadowVSMain(ShadowVSInput input, uint instId : SV_InstanceID, uint vertId : SV_VertexID) : SV_POSITION
+{
+    float4x4 model = gModel;
+    uint skinIndex;
+    if (gInstanceMode == 2)
+    {
+        InstanceData inst = gInstances[gInstanceStart + instId];
+        model = inst.model;
+        skinIndex = (uint)(inst.extra.z + 0.5) + gDrawPad0 + vertId;
+    }
+    else
+    {
+        skinIndex = gDrawPad1 + gDrawPad0 + vertId;
+    }
+    SkinVertex sv = gSkinnedVertices[skinIndex];
+    float4 world = mul(float4(sv.pos, 1.0), model);
+    world.xyz += transformNormal(sv.nrm, model) * (gShadowParams.z * 0.6);
+    return mul(float4(world.xyz, 1.0), gLightViewProj[gShadowCascade]);
+}
+
 // Sprint 29: single-sample depth prepass (opaque geometry) before SSAO.
 float4 DepthVSMain(ShadowVSInput input, uint instId : SV_InstanceID) : SV_POSITION
 {
     float4x4 model = gModel;
     if (gInstanceMode != 0) model = gInstances[gInstanceStart + instId].model;
     return mul(mul(float4(input.pos, 1.0), model), gViewProj);
+}
+
+// Sprint 36: GPU-skinned depth prepass variant (used only by depthPrepassSkinPso_).
+float4 SkinDepthVSMain(ShadowVSInput input, uint instId : SV_InstanceID, uint vertId : SV_VertexID) : SV_POSITION
+{
+    float4x4 model = gModel;
+    uint skinIndex;
+    if (gInstanceMode == 2)
+    {
+        InstanceData inst = gInstances[gInstanceStart + instId];
+        model = inst.model;
+        skinIndex = (uint)(inst.extra.z + 0.5) + gDrawPad0 + vertId;
+    }
+    else
+    {
+        skinIndex = gDrawPad1 + gDrawPad0 + vertId;
+    }
+    return mul(mul(float4(gSkinnedVertices[skinIndex].pos, 1.0), model), gViewProj);
+}
+
+// ------------------------------------------------------------------ Sprint 36: GPU skinning compute
+// One dispatch deforms one character's packed skinned vertices into the frame slot's output buffer
+// (gSkinOutput). The same result is reused by the shadow cascades, depth prepass and main pass.
+// Math matches the CPU reference skinGltfVertices(): weighted position/normal sum, divide by the
+// valid weight sum, normalize the normal, skip non-finite / degenerate results.
+
+[numthreads(64, 1, 1)]
+void SkinCS(uint3 tid : SV_DispatchThreadID)
+{
+    uint i = tid.x;
+    if (i >= gSkinParam0) return;
+    SkinSourceVertex v = gSkinSource[i];
+    float4 pos = float4(0.0, 0.0, 0.0, 0.0);
+    float4 nrm = float4(0.0, 0.0, 0.0, 0.0);
+    float wsum = 0.0;
+    [unroll] for (int k = 0; k < 4; ++k)
+    {
+        float w = v.weights[k];
+        if (!(w > 0.0)) continue;
+        uint ji = v.joints[k];
+        if (ji >= gSkinParam1) continue;
+        float4x4 m = gSkinBones[ji];
+        pos += w * mul(float4(v.pos, 1.0), m);
+        nrm += w * mul(float4(v.nrm, 0.0), m);
+        wsum += w;
+    }
+    SkinVertex o;
+    o.pos = v.pos;
+    o.nrm = v.nrm;
+    o.uv = v.uv;
+    if (wsum > 1e-6)
+    {
+        float inv = 1.0 / wsum;
+        float3 p = pos.xyz * inv;
+        if (abs(p.x) < 3.0e38 && abs(p.y) < 3.0e38 && abs(p.z) < 3.0e38 && p.x == p.x && p.y == p.y && p.z == p.z)
+            o.pos = p;
+        float3 nRaw = nrm.xyz * inv;
+        float nlen = length(nRaw);
+        if (nlen > 1e-8 && nlen < 3.0e38 && nlen == nlen)
+            o.nrm = nRaw / nlen;
+    }
+    gSkinOutput[i] = o;
 }
 
 // ------------------------------------------------------------------ Sky pass
