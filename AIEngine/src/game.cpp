@@ -124,10 +124,12 @@ void Game::snapInterpolation() {
   for (Particle& p : particles_) p.prevPos = p.pos;
   prevPlayerYaw = playerYaw;
   prevCamera = camera;
+  prevTime = time;
 }
 
 void Game::step(const InputState& inRaw, float dt) {
   frame++;
+  prevTime = time;
   time += dt;
   // Sprint 33: retire finished crossfades. Once a clip is fully replaced, everything below it is invisible too.
   for (Entity& e : entities) {
@@ -915,6 +917,9 @@ void Game::buildDrawList(std::vector<DrawItem>& out, float alpha) const {
   out.clear();
   out.reserve(entities.size() + particles_.size());
   const float t = clampf(alpha, 0.0f, 1.0f);
+  // Sprint 34: animation clocks/blends use the same previous/current step interpolation as positions.
+  // Keep the exact current time when alpha == 1 so non-interpolated callers (watch/Studio/bench) are unchanged.
+  const float renderTime = t >= 1.0f ? time : prevTime + (time - prevTime) * t;
   for (int i = 0; i < (int)entities.size(); ++i) {
     const Entity& e = entities[i];
     if (!e.active) continue;
@@ -938,17 +943,19 @@ void Game::buildDrawList(std::vector<DrawItem>& out, float alpha) const {
     if (e.def.anim) {
       d.anim = true;
       d.animClip = e.animClip;  // Sprint 33: runtime clip (flow action "anim" overrides the scene def)
-      d.animClock = e.def.animStart + (time - e.animSwitchTime) * e.def.animSpeed;
+      // Clamp elapsed time at 0: right after a clip switch renderTime can precede the switch time by up to one
+      // step; without the clamp a looping clip would wrap to the end (old motion) for that frame.
+      d.animClock = e.def.animStart + std::max(0.0f, renderTime - e.animSwitchTime) * e.def.animSpeed;
       d.animLoop = e.def.animLoop;
       // Layer k + 1 (the last one is the current clip) is weighted by the progress of the fade away from layer k.
       float blend = 1.0f;
       for (const AnimFade& f : e.animOutgoing) {
         AnimPoseLayer layer;
         layer.clip = f.clip;
-        layer.clock = e.def.animStart + (time - f.switchTime) * e.def.animSpeed;
+        layer.clock = e.def.animStart + std::max(0.0f, renderTime - f.switchTime) * e.def.animSpeed;
         layer.blend = blend;
         d.animOutgoing.push_back(layer);
-        blend = clampf((time - f.fadeStart) / f.fadeDur, 0.0f, 1.0f);
+        blend = clampf((renderTime - f.fadeStart) / f.fadeDur, 0.0f, 1.0f);
       }
       d.animBlend = blend;
     }
