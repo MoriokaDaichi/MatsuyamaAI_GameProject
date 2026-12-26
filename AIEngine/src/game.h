@@ -44,10 +44,15 @@ struct DrawItem {
   int modelId = -1;
   // Sprint 32: skinned glTF clip playback. animClock is start + simulation time * speed (seconds);
   // SceneGpu wraps / clamps it against the clip duration. Derived from Game::time for determinism.
+  // Sprint 33: while a flow "anim" crossfade is active, animBlend is the weight of the current clip
+  // (0 = previous clip pose, 1 = fully current) and animPrevClip/animPrevClock describe the outgoing clip.
   bool anim = false;
   std::string animClip;
   float animClock = 0.0f;
   bool animLoop = true;
+  std::string animPrevClip;
+  float animPrevClock = 0.0f;
+  float animBlend = 1.0f;
 };
 
 struct CollectEvent {
@@ -102,6 +107,13 @@ struct Entity {
   bool active = true;
   bool collected = false;     // collectible was picked up (distinct from "not active yet" initially-inactive pickups)
   bool triggerInside = false;
+  // Sprint 33: runtime animation clip override and crossfade state (reset() restores these from def).
+  std::string animClip;            // current clip name (def.animClip until a flow "anim" action overrides it)
+  float animSwitchTime = 0.0f;     // Game::time when the current clip started (0 = scene start)
+  std::string animPrevClip;        // outgoing clip during a crossfade (empty when no fade is active)
+  float animPrevSwitchTime = 0.0f; // switch time of the outgoing clip (its clock keeps advancing)
+  float animFadeStart = 0.0f;      // Game::time when the current crossfade began
+  float animFadeDur = 0.0f;        // crossfade duration in seconds (def.animFade captured at switch time)
 };
 
 // Deterministic fixed-step game simulation. Shared by play, watch and sim modes.
@@ -156,7 +168,8 @@ struct Game {
   float cameraPitch() const { return camPitchRad_; }
   HudContext hudContext() const;
 
-  // Save / restore the full deterministic simulation state (player, collected orbs, trigger state, dynamic bodies).
+  // Save / restore the full deterministic simulation state (player, collected orbs, trigger state, dynamic bodies,
+  // flow state, Sprint 33 runtime animation overrides / active crossfades).
   Json saveStateJson() const;
   bool loadStateJson(const Json& j, std::string* errOut = nullptr);
   int nearestOrbIndex() const;   // -1 if none active

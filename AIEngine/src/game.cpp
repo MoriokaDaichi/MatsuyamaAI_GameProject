@@ -76,6 +76,12 @@ void Game::reset() {
     e.active = d.active;
     e.collected = false;
     e.triggerInside = false;
+    e.animClip = d.animClip;
+    e.animSwitchTime = 0.0f;
+    e.animPrevClip.clear();
+    e.animPrevSwitchTime = 0.0f;
+    e.animFadeStart = 0.0f;
+    e.animFadeDur = 0.0f;
     // The player is never a collectible: if it were, it would pick itself up at frame 1 (distance 0) and vanish.
     if (d.collectible && i != playerIndex) {
       totalOrbs++;
@@ -126,6 +132,15 @@ void Game::snapInterpolation() {
 void Game::step(const InputState& inRaw, float dt) {
   frame++;
   time += dt;
+  // Sprint 33: retire finished crossfades; the outgoing clip is only kept while the blend is running.
+  for (Entity& e : entities) {
+    if (!e.animPrevClip.empty() && e.animFadeDur > 0.0f && time >= e.animFadeStart + e.animFadeDur) {
+      e.animPrevClip.clear();
+      e.animPrevSwitchTime = 0.0f;
+      e.animFadeStart = 0.0f;
+      e.animFadeDur = 0.0f;
+    }
+  }
   // Save previous-step render state before any simulation mutation (Sprint 22 interpolation; not hashed/saved).
   for (Entity& e : entities) {
     e.prevPos = e.pos;
@@ -459,6 +474,22 @@ void Game::updateFlowEvents(size_t triggersBefore) {
       e.active = false;
       e.triggerInside = false;
       syncSolidCollider(idx);
+    } else if (ev.action == "anim") {
+      // Sprint 33: switch the target's runtime clip. Same clip = no-op so repeated triggers do not restart it.
+      if (!e.def.anim || ev.clip.empty() || e.animClip == ev.clip) continue;
+      if (e.def.animFade > 0.0f) {
+        e.animPrevClip = e.animClip;
+        e.animPrevSwitchTime = e.animSwitchTime;
+        e.animFadeStart = time;
+        e.animFadeDur = e.def.animFade;
+      } else {
+        e.animPrevClip.clear();
+        e.animPrevSwitchTime = 0.0f;
+        e.animFadeStart = 0.0f;
+        e.animFadeDur = 0.0f;
+      }
+      e.animClip = ev.clip;
+      e.animSwitchTime = time;  // the new clip starts at its anim.start offset at the switch time
     }
   }
 }
@@ -523,12 +554,31 @@ Json Game::saveStateJson() const {
   for (size_t k = 0; k < flowFired_.size(); ++k) {
     if (flowFired_[k]) fired.push(Json::makeNumber(static_cast<double>(k)));
   }
+  // Sprint 33: runtime animation clip overrides and in-progress crossfades (only entities differing from reset).
+  Json animOverrides = Json::makeArray();
+  for (int i = 0; i < (int)entities.size(); ++i) {
+    const Entity& e = entities[i];
+    if (!e.def.anim) continue;
+    const bool differs = e.animClip != e.def.animClip || e.animSwitchTime != 0.0f || !e.animPrevClip.empty() ||
+                         e.animPrevSwitchTime != 0.0f || e.animFadeStart != 0.0f || e.animFadeDur != 0.0f;
+    if (!differs) continue;
+    Json a = Json::makeObject();
+    a.set("id", Json::makeString(e.def.id));
+    a.set("clip", Json::makeString(e.animClip));
+    a.set("switch", Json::makeNumber(e.animSwitchTime));
+    if (!e.animPrevClip.empty()) a.set("prevClip", Json::makeString(e.animPrevClip));
+    if (e.animPrevSwitchTime != 0.0f) a.set("prevSwitch", Json::makeNumber(e.animPrevSwitchTime));
+    if (e.animFadeStart != 0.0f) a.set("fadeStart", Json::makeNumber(e.animFadeStart));
+    if (e.animFadeDur != 0.0f) a.set("fadeDur", Json::makeNumber(e.animFadeDur));
+    animOverrides.push(a);
+  }
   j.set("collectedOrbs", orbs);
   j.set("activeOverrides", activeOverrides);
   j.set("activeTriggers", trigs);
   j.set("bodies", bodies);
   j.set("movedEntities", moved);
   j.set("flowFired", fired);
+  j.set("animOverrides", animOverrides);
   return j;
 }
 
@@ -603,6 +653,43 @@ bool Game::loadStateJson(const Json& j, std::string* errOut) {
       if (!ao.isObject() || !ao.has("id") || !ao.at("id").isString() || !ao.has("active") || !ao.at("active").isBool())
         return fail("state.activeOverrides entry invalid");
       activeOverrides.emplace_back(ao.at("id").string(""), ao.at("active").boolean(false));
+    }
+  }
+  // Sprint 33: optional runtime animation overrides / crossfade state (older saves omit this array).
+  struct AnimSave {
+    std::string id;
+    std::string clip;
+    float switchTime = 0.0f;
+    std::string prevClip;
+    float prevSwitch = 0.0f;
+    float fadeStart = 0.0f;
+    float fadeDur = 0.0f;
+  };
+  std::vector<AnimSave> animOverrides;
+  if (j.has("animOverrides")) {
+    if (!j.at("animOverrides").isArray()) return fail("state.animOverrides must be an array");
+    for (const Json& ao : j.at("animOverrides").arrayValue) {
+      if (!ao.isObject() || !ao.has("id") || !ao.at("id").isString() || !ao.has("clip") || !ao.at("clip").isString())
+        return fail("state.animOverrides entry invalid");
+      AnimSave as;
+      as.id = ao.at("id").string("");
+      as.clip = ao.at("clip").string("");
+      if (as.id.empty() || as.clip.empty()) return fail("state.animOverrides entry invalid");
+      auto readAnimNum = [&](const char* key, float& out) -> bool {
+        if (!ao.has(key)) return true;
+        if (!ao.at(key).isNumber()) return false;
+        out = ao.at(key).f(0.0f);
+        return std::isfinite(out);
+      };
+      if (ao.has("prevClip")) {
+        if (!ao.at("prevClip").isString()) return fail("state.animOverrides entry invalid");
+        as.prevClip = ao.at("prevClip").string("");
+      }
+      if (!readAnimNum("switch", as.switchTime) || !readAnimNum("prevSwitch", as.prevSwitch) ||
+          !readAnimNum("fadeStart", as.fadeStart) || !readAnimNum("fadeDur", as.fadeDur))
+        return fail("state.animOverrides entry invalid");
+      if (as.fadeDur < 0.0f) return fail("state.animOverrides entry invalid");
+      animOverrides.push_back(as);
     }
   }
 
@@ -680,6 +767,18 @@ bool Game::loadStateJson(const Json& j, std::string* errOut) {
     for (const Json& idx : j.at("flowFired").arrayValue) {
       const int k = idx.i(-1);
       if (k >= 0 && k < static_cast<int>(flowFired_.size())) flowFired_[static_cast<size_t>(k)] = true;
+    }
+  }
+  for (const AnimSave& as : animOverrides) {
+    for (Entity& e : entities) {
+      if (e.def.id != as.id || !e.def.anim) continue;
+      e.animClip = as.clip;
+      e.animSwitchTime = as.switchTime;
+      e.animPrevClip = as.prevClip;
+      e.animPrevSwitchTime = as.prevSwitch;
+      e.animFadeStart = as.fadeStart;
+      e.animFadeDur = as.fadeDur;
+      break;
     }
   }
   updateCamera(InputState{}, 0.0f);
@@ -826,9 +925,17 @@ void Game::buildDrawList(std::vector<DrawItem>& out, float alpha) const {
     d.modelId = e.def.modelId;
     if (e.def.anim) {
       d.anim = true;
-      d.animClip = e.def.animClip;
-      d.animClock = e.def.animStart + time * e.def.animSpeed;
+      d.animClip = e.animClip;  // Sprint 33: runtime clip (flow action "anim" overrides the scene def)
+      d.animClock = e.def.animStart + (time - e.animSwitchTime) * e.def.animSpeed;
       d.animLoop = e.def.animLoop;
+      if (!e.animPrevClip.empty() && e.animFadeDur > 0.0f) {
+        const float blend = clampf((time - e.animFadeStart) / e.animFadeDur, 0.0f, 1.0f);
+        if (blend < 1.0f) {
+          d.animPrevClip = e.animPrevClip;
+          d.animPrevClock = e.def.animStart + (time - e.animPrevSwitchTime) * e.def.animSpeed;
+          d.animBlend = blend;
+        }
+      }
     }
     out.push_back(d);
   }

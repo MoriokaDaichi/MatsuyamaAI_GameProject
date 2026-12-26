@@ -240,6 +240,9 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
         addError(out, where + ": anim.speed must be in -10..10 (got " + std::to_string(e.animSpeed) + ")");
       if (!std::isfinite(e.animStart))
         addError(out, where + ": anim.start must be a finite number");
+      if (!std::isfinite(e.animFade) || e.animFade < 0.0f || e.animFade > kAnimFadeMax)
+        addError(out, where + ": anim.fade must be in 0.." + std::to_string(static_cast<int>(kAnimFadeMax)) +
+                             " seconds (got " + std::to_string(e.animFade) + ")");
       if (e.model.empty()) {
         addWarning(out, where + ": anim applies to skinned glTF/GLB models only (set 'model')");
       } else {
@@ -291,6 +294,48 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
       addError(out, where + ": the player cannot be deactivated");
     if (fe.action == "spawn" && target && target->active)
       addWarning(out, where + ": spawn target '" + fe.target + "' is initially active (spawn only activates inactive entities)");
+    if (fe.action == "anim") {
+      // Sprint 33: action "anim" needs a clip name and an animated target whose model actually contains that clip.
+      if (fe.clip.empty()) addError(out, where + ": action 'anim' requires 'clip'");
+      if (target) {
+        if (!target->anim)
+          addError(out, where + ": anim target '" + fe.target + "' has no 'anim' block");
+        if (target->model.empty()) {
+          addError(out, where + ": anim target '" + fe.target + "' has no model (anim requires a skinned glTF/GLB model)");
+        } else {
+          const std::string mp = resolveFile(rootDir, target->model);
+          if (!mp.empty()) {
+            try {
+              const GltfModel gm = loadGltfModel(mp);
+              bool hasSkin = false;
+              for (const GltfInstance& gi : gm.instances) {
+                if (gi.skin >= 0) hasSkin = true;
+              }
+              if (!hasSkin)
+                addWarning(out, where + ": anim target '" + fe.target + "' model has no skin; anim is ignored: " +
+                                    target->model);
+              if (!fe.clip.empty()) {
+                bool found = false;
+                std::string names;
+                for (const GltfAnimation& a : gm.animations) {
+                  if (a.name == fe.clip) found = true;
+                  if (!names.empty()) names += ", ";
+                  names += "'" + a.name + "'";
+                }
+                if (!found)
+                  addError(out, where + ": anim target '" + fe.target + "' clip '" + fe.clip +
+                                      "' not found in model (clips: " +
+                                      (names.empty() ? std::string("none") : names) + ")");
+              }
+            } catch (const std::exception& ex) {
+              addError(out, where + ": anim target '" + fe.target + "' model failed to load: " + std::string(ex.what()));
+            }
+          }
+        }
+      }
+    } else if (!fe.clip.empty()) {
+      addError(out, where + ": 'clip' is only valid with action 'anim'");
+    }
     if (fe.when.rfind("trigger:", 0) == 0) {
       const size_t colon = fe.when.rfind(':');
       if (colon != std::string::npos && colon > 8) {

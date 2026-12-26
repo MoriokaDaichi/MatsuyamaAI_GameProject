@@ -71,6 +71,7 @@ void saveScene(const SceneDef& s, const std::string& path) {
         ej.set("when", Json::makeString(fe.when));
         ej.set("action", Json::makeString(fe.action));
         ej.set("target", Json::makeString(fe.target));
+        if (!fe.clip.empty()) ej.set("clip", Json::makeString(fe.clip));
         if (fe.hasPos) ej.set("at", vec3Json(fe.pos));
         ea.push(ej);
       }
@@ -273,6 +274,7 @@ void saveScene(const SceneDef& s, const std::string& path) {
       if (!e.animLoop) an.set("loop", Json::makeBool(false));
       if (e.animSpeed != 1.0f) an.set("speed", num(e.animSpeed));
       if (e.animStart != 0.0f) an.set("start", num(e.animStart));
+      if (e.animFade != 0.0f) an.set("fade", num(e.animFade));
       ej.set("anim", an);
     }
     ents.push(ej);
@@ -399,9 +401,18 @@ SceneDef loadScene(const std::string& path) {
         if (!whenOk)
           throw std::runtime_error(where + "unsupported 'when' expression '" + fe.when +
                                    "' (expected cleared, time:<s>, frame:<n>, collected:<n>, trigger:<entityId>:enter|exit)");
-        if (fe.action != "activate" && fe.action != "deactivate" && fe.action != "spawn")
+        if (fe.action != "activate" && fe.action != "deactivate" && fe.action != "spawn" && fe.action != "anim")
           throw std::runtime_error(where + "unknown action '" + fe.action +
-                                   "' (expected activate, deactivate or spawn)");
+                                   "' (expected activate, deactivate, spawn or anim)");
+        if (fej.has("clip")) {
+          if (!fej.at("clip").isString()) throw std::runtime_error(where + "'clip' must be a string");
+          fe.clip = fej.at("clip").string("");
+          if (fe.clip.empty()) throw std::runtime_error(where + "'clip' must not be empty");
+        }
+        if (fe.action == "anim" && fe.clip.empty())
+          throw std::runtime_error(where + "action 'anim' requires 'clip'");
+        if (fe.action != "anim" && !fe.clip.empty())
+          throw std::runtime_error(where + "'clip' is only valid with action 'anim'");
         if (fej.has("at")) {
           fe.pos = readVec3(fej, "at", Vec3());
           fe.hasPos = true;
@@ -797,10 +808,18 @@ SceneDef loadScene(const std::string& path) {
       }
       e.animSpeed = readNum(an, "speed", 1.0f);
       e.animStart = readNum(an, "start", 0.0f);
+      if (an.has("fade")) {
+        if (!an.at("fade").isNumber())
+          throw std::runtime_error("scene: entity '" + e.id + "' anim.fade must be a number");
+        e.animFade = an.at("fade").f(0.0f);
+      }
       if (!std::isfinite(e.animSpeed))
         throw std::runtime_error("scene: entity '" + e.id + "' anim.speed must be a finite number");
       if (!std::isfinite(e.animStart))
         throw std::runtime_error("scene: entity '" + e.id + "' anim.start must be a finite number");
+      if (!std::isfinite(e.animFade) || e.animFade < 0.0f || e.animFade > kAnimFadeMax)
+        throw std::runtime_error("scene: entity '" + e.id + "' anim.fade must be in 0.." +
+                                 std::to_string(static_cast<int>(kAnimFadeMax)) + " seconds");
     }
 
     if (ej.has("trigger")) {
