@@ -300,6 +300,12 @@ tools\studio.bat                    :: Studio を AIEngine/ から起動（build
 - collector: motes_center `drag:0.8`、motes_warm `gravity:-0.12, drag:0.5`。
 - 検証: build OK、playtest ALL OK（hash f3dd4c07d56f5920・628 フレーム）、validate --strict PASS、portability OK、`watch --frames 90` 描画確認、負例 drag=20 でロードエラー exit 1。
 
+## Sprint 30 メモ（フロー効果音アクション）
+- `FlowEventDef::sound`（string）を追加。scene.cpp は flow イベントの `"sound"` を parse/save し、action に `"sound"` を許可。`action == "sound"` で `sound` が空ならロードエラー。target は従来どおり必須（音の再生位置として使用）。
+- `Game::updateFlowEvents`: `fire` 後に target entity を引き、`ev.action == "sound"` なら `soundEvents.push_back(SoundEvent{ev.sound, e.pos, 1.0f})` を追加（他アクションは従来どおり）。stateHash には影響しない。
+- validate: `action == "sound"` で sound 未指定は error、`scene.audio.sfx` に名前が無ければ warning。
+- テスト: 一時シーン（collector に `events: [{when:"trigger:robot:enter", action:"sound", target:"robot", sound:"trigger"}]`）で `sim --bot greedy --frames 120`。`soundEvents` に trigger が 2 件（組み込み 1＋フロー 1、pos [-7.6,0,0.5]）を確認。validate --strict PASS（一時シーン・既存 collector）。sound 未指定の負例はロードエラー exit 1。build / playtest ALL OK / portability OK。
+
 ## Sprint 28 メモ（カスケードシャドウ）
 - **API / プリセット**: `SceneGpuOptions::shadowCascades`（既定 4、1..4 に clamp）と `SceneGpu::shadowCascades()`、`QualityProfile::shadowCascades` を追加。プリセットは low = 2 × 1024²、medium = 3 × 2048²、high（既定） = 4 × 2048²、ultra = 4 × 4096²（影は `shadowCascades × shadowMapSize²` の `Texture2DArray`。シーン JSON キーは増やしていない）。`[quality]` ログは `shadow=<size>x<size> cascades=<n>`、bench レポートは `shadowCascades` を出力。
 - **Frame 定数（256 float ちょうど）**: `FrameConstants` は `viewProj`(16) → `lightViewProj[4]`(64) → … → `sunColor`(4) → `cascadeSplits[4]` / `cascadeParams[4]`（x=カスケード数、y=ブレンド幅 0.15、zw=予約）/ `cascadeBias[4]` で合計 256 float（`kFrameCbFloats=256` のまま）。`static_assert(sizeof(FrameConstants) == kFrameCbFloats*sizeof(float))` と 256 バイト境界の `static_assert` を追加。HLSL `cbuffer Frame` は同じ並び・同じ `float4x4 gLightViewProj[4]`。ルート CBV のスロット先頭は 256 バイト境界のまま。
