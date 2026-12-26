@@ -71,6 +71,7 @@ void saveScene(const SceneDef& s, const std::string& path) {
         ej.set("when", Json::makeString(fe.when));
         ej.set("action", Json::makeString(fe.action));
         ej.set("target", Json::makeString(fe.target));
+        if (!fe.sound.empty()) ej.set("sound", Json::makeString(fe.sound));
         if (fe.hasPos) ej.set("at", vec3Json(fe.pos));
         ea.push(ej);
       }
@@ -391,9 +392,15 @@ SceneDef loadScene(const std::string& path) {
         if (!whenOk)
           throw std::runtime_error(where + "unsupported 'when' expression '" + fe.when +
                                    "' (expected cleared, time:<s>, frame:<n>, collected:<n>, trigger:<entityId>:enter|exit)");
-        if (fe.action != "activate" && fe.action != "deactivate" && fe.action != "spawn")
+        if (fe.action != "activate" && fe.action != "deactivate" && fe.action != "spawn" && fe.action != "sound")
           throw std::runtime_error(where + "unknown action '" + fe.action +
-                                   "' (expected activate, deactivate or spawn)");
+                                   "' (expected activate, deactivate, spawn or sound)");
+        if (fej.has("sound")) {
+          if (!fej.at("sound").isString()) throw std::runtime_error(where + "'sound' must be a string");
+          fe.sound = fej.at("sound").string("");
+        }
+        if (fe.action == "sound" && fe.sound.empty())
+          throw std::runtime_error(where + "action 'sound' requires a non-empty 'sound' SFX name");
         if (fej.has("at")) {
           fe.pos = readVec3(fej, "at", Vec3());
           fe.hasPos = true;

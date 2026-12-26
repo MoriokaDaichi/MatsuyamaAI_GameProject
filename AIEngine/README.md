@@ -387,6 +387,12 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - `solid` の箱コライダーは軸平行のままなので、`yawDeg` が 360 の倍数でない場合は `validate` が warning を出します（描画と衝突がずれるため）。`player` の `yawDeg` は無視され warning になります。
 - Studio インスペクターのトランスフォーム欄に「初期回転 (yawDeg)」スライダー（-180..180、AlwaysClamp）を追加。デモでは `robot` に `yawDeg: 24` を設定しています。
 
+### フローからの効果音（Sprint 30）
+
+- `flow.events` に `action: "sound"` を追加。`"sound": "<audio.sfx の名前>"` を指定すると、条件成立時に `target` エンティティの位置から SFX を 1 回再生イベントとして発行します（`trigger:` 条件なら発生のたび、それ以外は一度きり）。例: `{ "when": "trigger:robot:enter", "action": "sound", "target": "robot", "sound": "trigger" }`
+- `Game::updateFlowEvents()` が `soundEvents` に `{name: sound, pos: target.pos, volume: 1.0}` を追加するだけで、`stateHash` や決定論には影響しません。ランタイム/Studio の既存の音声再生・ステレオ定位がそのまま適用されます。
+- `validate` は `sound` 未指定を error、`audio.sfx` に未定義の名前を warning にします。`scene.cpp` は `sound` を parse/save します。デモ `collector.json` 自体にはイベントを追加していません（挙動を変えないため）。
+
 ### エディタ GUI（`AIEngineStudio.exe`）
 
 ```bat
@@ -620,5 +626,6 @@ AIEngine/
 | **Sprint 19（随時）** | Studio ライト編集：`render.lights` の追加（最大 8 灯）・削除、種類 point/spot、位置・色・強度・範囲・照射方向・コーン角度の編集 UI、8 灯超過の警告 | コア完了（ビルド/playtest/validate/移植性ガード OK） |
 | **Sprint 20（随時）** | 初期回転 `yawDeg`：`EntityDef::yawDeg` → `Entity::yaw` 初期化、`transform.yawDeg` の parse/save、validate の solid/player 警告、Studio トランスフォーム欄スライダー、デモ `robot` に 24° | コア完了（ビルド/playtest/validate --strict PASS/移植性ガード OK・`watch` スクショ確認） |
 | **Sprint 26（随時）** | パーティクル強化：`emitter.gravity` / `emitter.drag`、寿命による色・発光のフェードアウト `(1-t)^2`、validate 範囲検査、Studio スライダー、デモ値設定 | コア完了（ビルド/playtest/validate --strict PASS/移植性ガード OK・負例 drag=20 で exit 1） |
+| **Sprint 30（随時）** | フロー効果音：`flow.events` の `action: "sound"` と `sound` フィールド、target 位置からの `SoundEvent` 発行、parse/save、validate（未指定 error・未定義 SFX warning） | コア完了（一時シーンで `trigger:robot:enter` → `soundEvents` 2 件（組み込み1＋フロー1）を確認・hash 非影響・playtest/validate/移植性ガード OK） |
 | **Sprint 28（随時）** | カスケードシャドウ：1〜4 枚の `Texture2DArray`、テクセルスナップ、比較サンプラ 3×3 PCF、境目ブレンド、カスケードごとのライト側カリング、プリセットの（カスケード数 × 解像度）対応、Frame 定数 256 float 全使用、ルートシグネチャ v6（b7） | コア完了（ビルド/playtest ALL OK・validate --strict PASS・GPU エラー 0・カリング ON/OFF 0 px・連続 30 枚の揺れ RMS 0.011 px・影の倍率比較・前後画像/ベンチ/8 章更新） |
 | **Sprint 29（随時）** | 環境光と遮蔽：1 サンプル深度プリパス＋ハーフ解像度 SSAO（環境光・IBL のみに適用、半透明は対象外）、空・太陽設定から実行時生成する HDR 環境マップ IBL（GGX スペキュラ・拡散照射・BRDF LUT、素材追加なし）、`render.ao`/`aoRadius`/`environmentMap`/`environmentIntensity`、プリセットの AO/環境マップ制御、Frame 定数 320 float、ルートシグネチャ v7（t7..t11・s2） | コア完了（ビルド/playtest ALL OK・validate --strict PASS・GPU エラー 0・50/75%/MSAA なし/リサイズ確認・前後画像・bench_1k p95 1.374 ms ≤ 6.9 ms） |
