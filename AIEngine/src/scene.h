@@ -155,7 +155,8 @@ struct EntityDef {
 struct FlowEventDef {
   std::string when;
   std::string action;
-  std::string target;  // entity id
+  std::string target;  // entity id (for "sound": playback position)
+  std::string sound;   // SFX name from scene.audio.sfx (required when action == "sound", Sprint 30)
   bool hasPos = false;
   Vec3 pos{0.0f, 0.0f, 0.0f};
 };
