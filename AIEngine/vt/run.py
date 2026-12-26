@@ -8,24 +8,22 @@ def watch(exe,scene,tag,frames,every=1,*x):
     print('RUN',tag,'rc',c,'pngs',len(os.listdir(f'vt/out/{tag}')) if os.path.isdir(f'vt/out/{tag}') else 0,bad[:4],flush=True); return o
 def diff(a,b):
     c,o=sh(NEW,'image-diff',f'vt/out/{a}.png',f'vt/out/{b}.png'); m=re.search(r'meanAbsDiff=([\d.]+).*?\((\d+) px\)',o); return (float(m[1]),int(m[2])) if m else o[:200]
+
+from PIL import Image,ImageChops
 fr=lambda n:'frame_%05d'%n
-for s in('single','mid','crowd','sword'): print('VALIDATE',s,sh(NEW,'validate','--scene',f'vt/{s}.json')[0],flush=True)
+def im(p): return Image.open(f'vt/out/{p}.png').convert('RGB')
+def bb(a,b): return ImageChops.difference(im(a),im(b)).getbbox()
+def red(p):
+    I=im(p); w,h=I.size; q=[(i%w,i//w) for i,(r,g,b) in enumerate(I.getdata()) if r>70 and g<r*.4 and b<r*.4]
+    return (len(q),round(sum(x for x,_ in q)/len(q),1),round(sum(y for _,y in q)/len(q),1)) if q else (0,)
+print('VALIDATE mid2',sh(NEW,'validate','--scene','vt/mid2.json')[1][-300:])
 for t,e in(('old',OLD),('new',NEW)):
-    watch(e,'single',f'{t}_single',90); watch(e,'mid',f'{t}_mid',110); watch(e,'crowd',f'{t}_crowd',12,6); watch(e,'sword',f'{t}_sword',30,10)
-print('files',sorted(os.listdir('vt/out/new_single'))[:3])
-d=[diff(f'old_single/{fr(n)}',f'new_single/{fr(n)}') for n in range(1,90)]
-print('SINGLE old==new, frames differing:',[(i+1,x) for i,x in enumerate(d) if x!=(0.0,0)][:5],'of',len(d),flush=True)
-for t in('old','new'):
-    v=[(n,diff(f'{t}_mid/{fr(n-1)}',f'{t}_mid/{fr(n)}')) for n in range(44,80)]
-    print('MID step',t,[(n,x[0] if isinstance(x,tuple) else x) for n,x in v],flush=True)
-print('MID old/new before 2nd switch',[diff(f'old_mid/{fr(n)}',f'new_mid/{fr(n)}') for n in(30,46,55,60)])
-print('MID old/new after all fades',[diff(f'old_mid/{fr(n)}',f'new_mid/{fr(n)}') for n in(102,108)])
-for f in(65,73):
-    watch(NEW,'mid',f'sv{f}',f,0,'--save-state',f'vt/out/s{f}.json'); print(open(f'vt/out/s{f}.json').read().count('olderFades'),'olderFades')
-    watch(NEW,'mid',f'ld{f}',110,1,'--load-save',f'vt/out/s{f}.json')
-    print('SAVE',f,[(n,diff(f'ld{f}/{fr(n)}',f'new_mid/{fr(n)}')) for n in(f+1,f+3,85,108) if os.path.exists(f'vt/out/ld{f}/{fr(n)}.png')],sorted(os.listdir(f'vt/out/ld{f}'))[:2],flush=True)
-for t,e in(('old',OLD),('new',NEW)):
-    for s in('crowd','sword'):
-        c,o=sh(e,'bench','--warp','--scene',f'vt/{s}.json','--bot','idle','--frames','12','--warmup','2','--width','640','--height','360','--report',f'vt/out/b_{t}_{s}.json')
-        r=json.load(open(f'vt/out/b_{t}_{s}.json')); print('BENCH',t,s,c,{k:r[k] for k in r if k in('drawCalls','triangles','gpuErrors')},flush=True)
-c,o=sh(NEW,'watch','--warp','--gpu-debug','--scene','vt/crowd.json','--bot','idle','--frames','6','--shot-every','0'); print('GPUDEBUG',c,o[-400:])
+    for sc in('mid','mid2'):
+        watch(e,sc,f'{t}_{sc}',110)
+        for f in(20,65,73):
+            watch(e,sc,f'{t}{sc}sv{f}',f,0,'--save-state',f'vt/out/s.json'); watch(e,sc,f'{t}{sc}ld{f}',110,1,'--load-save','vt/out/s.json')
+            print('SAVE',t,sc,f,[(n,diff(f'{t}{sc}ld{f}/{fr(n)}',f'{t}_{sc}/{fr(n)}'),bb(f'{t}{sc}ld{f}/{fr(n)}',f'{t}_{sc}/{fr(n)}')) for n in(f+1,f+3,85,108)],flush=True)
+    watch(e,'sword',f'{t}_sword',60,5)
+    print('RED',t,[(n,red(f'{t}_sword/{fr(n)}')) for n in range(5,60,5)])
+for sc in('crowd','sword','mid'):
+    c,o=sh(NEW,'watch','--warp','--gpu-debug','--scene',f'vt/{sc}.json','--bot','idle','--frames','8','--shot-every','0'); print('GPUDEBUG',sc,c,'gpu-error' in o,re.findall('debugLayer=\w+',o),o[:200] if 'debugLayer' not in o else '')

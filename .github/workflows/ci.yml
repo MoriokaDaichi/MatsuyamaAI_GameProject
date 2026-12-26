@@ -11,7 +11,7 @@ jobs:
         with: { ref: main, path: _old }
       - { shell: cmd, working-directory: AIEngine, run: 'tools\build.bat' }
       - { shell: cmd, working-directory: _old/AIEngine, run: 'tools\build.bat' }
-      - { shell: cmd, working-directory: AIEngine, run: 'set PYTHONIOENCODING=utf-8&& python vt\run.py' }
+      - { shell: cmd, working-directory: AIEngine, run: 'set PYTHONIOENCODING=utf-8&& pip install -q pillow&& python vt\run.py' }
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: vt, path: AIEngine/vt/out }
