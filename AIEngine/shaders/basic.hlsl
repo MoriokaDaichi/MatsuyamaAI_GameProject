@@ -84,6 +84,7 @@ TextureCube gIrradianceMap : register(t8);
 Texture2D gBrdfLut : register(t9);
 Texture2D gDepthMap : register(t10);
 Texture2D gAoMap : register(t11);
+Texture2D gAoBlurMap : register(t12);  // Sprint 34: horizontal AO blur scratch (vertical pass input)
 SamplerState gSampler : register(s0);
 SamplerComparisonState gShadowSampler : register(s1);
 SamplerState gIblSampler : register(s2);
@@ -252,6 +253,91 @@ float3 evalLight(float3 n, float3 v, float3 l, float3 radiance, float3 diffuseCo
     return (diffuse + spec) * radiance * NdotL;
 }
 
+// ------------------------------------------------------------------ SSAO depth helpers (Sprint 29/34)
+static const float kAoDepthRelativeTol = 0.03;  // 3% of view depth
+static const float kAoDepthMinTol = 0.05;       // world units near the camera
+
+float3 ssaoWorldPos(float2 uv, float depth)
+{
+    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    float4 wp = mul(float4(ndc, depth, 1.0), gInvViewProj);
+    return wp.xyz / wp.w;
+}
+
+float ssaoLoadDepth(int2 px, int2 maxPx)
+{
+    int2 q = clamp(px, int2(0, 0), maxPx);
+    return gDepthMap.Load(int3(q, 0)).r;
+}
+
+float ssaoViewDepth(float2 uv, float depth)
+{
+    float3 p = ssaoWorldPos(uv, depth);
+    float3 camFwd = normalize(cross(gCamUp.xyz, gCamRight.xyz));
+    return dot(p - gCamPos.xyz, camFwd);
+}
+
+// 1 when the tap is on the same surface as the centre, smoothly falling to 0 across a depth discontinuity.
+float aoDepthWeight(float centerDepth, float tapDepth)
+{
+    float tol = max(kAoDepthMinTol, centerDepth * kAoDepthRelativeTol);
+    float x = saturate(1.0 - abs(tapDepth - centerDepth) / tol);
+    return x * x;
+}
+
+// Sprint 34: depth-aware bilateral upscale of the blurred half-resolution AO to full internal resolution.
+float sampleAoUpscaled(float2 fragPx, float3 worldPos)
+{
+    float2 fullSize = gScreenParams.zw;
+    int2 maxPx = int2((int)fullSize.x - 1, (int)fullSize.y - 1);
+    float2 uv = fragPx * gScreenParams.xy;
+    float2 aoSize = max(floor(fullSize * 0.5), float2(1.0, 1.0));
+    int2 aoMax = int2((int)aoSize.x - 1, (int)aoSize.y - 1);
+    float2 aoCoord = uv * aoSize - 0.5;
+    float2 base = floor(aoCoord);
+    float2 f = aoCoord - base;
+    int2 b = int2(base);
+    float3 camFwd = normalize(cross(gCamUp.xyz, gCamRight.xyz));
+    float curDepth = dot(worldPos - gCamPos.xyz, camFwd);
+    float tol = max(kAoDepthMinTol, curDepth * kAoDepthRelativeTol);
+    float sumW = 0.0;
+    float sumV = 0.0;
+    float bestDiff = 1e30;
+    float bestAo = 1.0;
+    [unroll] for (int ty = 0; ty < 2; ++ty)
+    {
+        [unroll] for (int tx = 0; tx < 2; ++tx)
+        {
+            int2 tap = clamp(b + int2(tx, ty), int2(0, 0), aoMax);
+            float bw = ((tx == 0) ? (1.0 - f.x) : f.x) * ((ty == 0) ? (1.0 - f.y) : f.y);
+            float ao = gAoMap.Load(int3(tap, 0)).r;
+            float2 tapUv = (float2(tap) + 0.5) / aoSize;
+            int2 fpx = clamp(int2(tapUv * fullSize), int2(0, 0), maxPx);
+            float rawD = ssaoLoadDepth(fpx, maxPx);
+            float diff = 1e29;
+            float dw = 0.0;
+            if (rawD < 0.9999)
+            {
+                float tapDepth = ssaoViewDepth(tapUv, rawD);
+                diff = abs(tapDepth - curDepth);
+                dw = aoDepthWeight(curDepth, tapDepth);
+            }
+            float w = bw * dw;
+            sumW += w;
+            sumV += ao * w;
+            if (diff < bestDiff)
+            {
+                bestDiff = diff;
+                bestAo = ao;
+            }
+        }
+    }
+    // At a sub-texel silhouette no tap may match the fragment depth; fall back to the nearest-depth tap
+    // (never blend in a background texel's AO across the edge).
+    if (sumW < 1e-4) return bestAo;
+    return sumV / sumW;
+}
+
 // ------------------------------------------------------------------ Main mesh pass
 
 struct VSInput
@@ -398,8 +484,7 @@ float4 PSMain(PSInput input) : SV_TARGET
     float screenAo = 1.0;
     if (gAoParams.x > 0.0001 && input.aoEnable > 0.5)
     {
-        float2 aoUv = input.sv.xy * gScreenParams.xy;
-        screenAo = gAoMap.SampleLevel(gIblSampler, aoUv, 0).r;
+        screenAo = sampleAoUpscaled(input.sv.xy, input.worldPos);
     }
     float ambientOcclusion = ao * screenAo;
 
@@ -760,22 +845,9 @@ float4 FxaaPSMain(PostVSOut input) : SV_TARGET
     return float4(rgbB, 1.0);
 }
 
-// ------------------------------------------------------------------ SSAO (Sprint 29)
+// ------------------------------------------------------------------ SSAO (Sprint 29) + blur (Sprint 34)
 // Reads the single-sample depth prepass (t10) and writes visibility into a half-resolution R8 target. Uses the main
-// root signature (b0 Frame + table t7..t11); PostVSMain provides the fullscreen triangle.
-float3 ssaoWorldPos(float2 uv, float depth)
-{
-    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    float4 wp = mul(float4(ndc, depth, 1.0), gInvViewProj);
-    return wp.xyz / wp.w;
-}
-
-float ssaoLoadDepth(int2 px, int2 maxPx)
-{
-    int2 q = clamp(px, int2(0, 0), maxPx);
-    return gDepthMap.Load(int3(q, 0)).r;
-}
-
+// root signature (b0 Frame + table t7..t12); PostVSMain provides the fullscreen triangle.
 float4 SsaoPSMain(PostVSOut input) : SV_TARGET
 {
     if (gAoParams.x <= 0.0001) return float4(1.0, 1.0, 1.0, 1.0);
@@ -856,4 +928,58 @@ float4 SsaoPSMain(PostVSOut input) : SV_TARGET
     }
     float ao = saturate(1.0 - (occ / kSampleCount) * gAoParams.x);
     return float4(ao, ao, ao, 1.0);
+}
+
+// Sprint 34: separable 5-tap depth-aware Gaussian blur of the half-res AO target.
+// Horizontal reads t11 (gAoMap) and writes aoBlurTarget_; vertical reads t12 (gAoBlurMap) and writes aoTarget_.
+float4 aoBlurMain(PostVSOut input, int2 dir, bool readBlur)
+{
+    if (gAoParams.x <= 0.0001) return float4(1.0, 1.0, 1.0, 1.0);
+    float2 fullSize = gScreenParams.zw;
+    float2 aoSize = max(floor(fullSize * 0.5), float2(1.0, 1.0));
+    int2 maxPx = int2((int)fullSize.x - 1, (int)fullSize.y - 1);
+    int2 aoMax = int2((int)aoSize.x - 1, (int)aoSize.y - 1);
+    int2 centerPx = clamp(int2(input.uv * aoSize), int2(0, 0), aoMax);
+    float2 centerUv = (float2(centerPx) + 0.5) / aoSize;
+    int2 fpx = clamp(int2(centerUv * fullSize), int2(0, 0), maxPx);
+    float rawCenter = ssaoLoadDepth(fpx, maxPx);
+    if (rawCenter >= 0.9999) return float4(1.0, 1.0, 1.0, 1.0);
+    float centerDepth = ssaoViewDepth(centerUv, rawCenter);
+    static const float kWeights[5] = {0.06136, 0.24477, 0.38774, 0.24477, 0.06136};
+    float sumW = 0.0;
+    float sumV = 0.0;
+    [unroll] for (int i = -2; i <= 2; ++i)
+    {
+        int2 tapPx = clamp(centerPx + dir * i, int2(0, 0), aoMax);
+        float ao = readBlur ? gAoBlurMap.Load(int3(tapPx, 0)).r : gAoMap.Load(int3(tapPx, 0)).r;
+        float2 tapUv = (float2(tapPx) + 0.5) / aoSize;
+        int2 tfpx = clamp(int2(tapUv * fullSize), int2(0, 0), maxPx);
+        float rawD = ssaoLoadDepth(tfpx, maxPx);
+        float dw = 0.0;
+        if (rawD < 0.9999)
+        {
+            float tapDepth = ssaoViewDepth(tapUv, rawD);
+            dw = aoDepthWeight(centerDepth, tapDepth);
+        }
+        float w = kWeights[i + 2] * dw;
+        sumW += w;
+        sumV += ao * w;
+    }
+    if (sumW < 1e-5)
+    {
+        float fallback = readBlur ? gAoBlurMap.Load(int3(centerPx, 0)).r : gAoMap.Load(int3(centerPx, 0)).r;
+        return float4(fallback, fallback, fallback, 1.0);
+    }
+    float result = sumV / sumW;
+    return float4(result, result, result, 1.0);
+}
+
+float4 AoBlurHPSMain(PostVSOut input) : SV_TARGET
+{
+    return aoBlurMain(input, int2(1, 0), false);
+}
+
+float4 AoBlurVPSMain(PostVSOut input) : SV_TARGET
+{
+    return aoBlurMain(input, int2(0, 1), true);
 }

@@ -38,7 +38,8 @@ constexpr UINT kRtvScene = 1;        // rtvHeap_ layout: offscreen_, scene targe
 constexpr UINT kRtvLdr = 2;
 constexpr UINT kRtvBloom0 = 3;
 constexpr UINT kRtvAo = 3 + kPostBloomCount;
-constexpr UINT kRtvCount = kRtvAo + 1;
+constexpr UINT kRtvAoBlur = kRtvAo + 1;  // Sprint 34: horizontal AO blur scratch target
+constexpr UINT kRtvCount = kRtvAoBlur + 1;
 // Sprint 28: cascaded shadow map constants. Practical split scheme (lambda), up to 4 cascades, fixed
 // light view so texel snapping only depends on fixed light-space axes.
 constexpr UINT kMaxShadowCascades = 4;
@@ -46,7 +47,7 @@ constexpr UINT kDsvDepthLinear = 1 + kMaxShadowCascades;  // Sprint 29: single-s
 constexpr UINT kDsvCount = kDsvDepthLinear + 1;  // slot 0 = main depth, slots 1..4 = per-cascade shadow slices, slot 5 = linear depth
 // Sprint 29: SSAO parameters and reserved SRV slots in srvHeap_ (4..23, after white/flat-normal/ORM defaults).
 constexpr float kAoBiasWorld = 0.035f;
-constexpr UINT kExtraSrvSlotCount = 5;  // t7 env cube, t8 irradiance, t9 BRDF LUT, t10 depth, t11 AO
+constexpr UINT kExtraSrvSlotCount = 6;  // t7 env cube, t8 irradiance, t9 BRDF LUT, t10 depth, t11 AO, t12 AO blur
 constexpr UINT kExtraSrvBase = 4;
 constexpr float kShadowSplitLambda = 0.65f;
 constexpr float kShadowBlendFraction = 0.15f;
@@ -1448,6 +1449,8 @@ void SceneGpu::shutdown() {
   shadowPso_.Reset();
   depthPrepassPso_.Reset();
   ssaoPso_.Reset();
+  aoBlurHPso_.Reset();
+  aoBlurVPso_.Reset();
   rootSig_.Reset();
   postRootSig_.Reset();
   shadowMap_.Reset();
@@ -2164,6 +2167,7 @@ void SceneGpu::swapWith(SceneGpu& other) noexcept {
   swap(depth_, other.depth_);
   swap(depthLinear_, other.depthLinear_);
   swap(aoTarget_, other.aoTarget_);
+  swap(aoBlurTarget_, other.aoBlurTarget_);
   swap(shadowMap_, other.shadowMap_);
   swap(rtvHeap_, other.rtvHeap_);
   swap(dsvHeap_, other.dsvHeap_);
@@ -2190,6 +2194,8 @@ void SceneGpu::swapWith(SceneGpu& other) noexcept {
   swap(shadowPso_, other.shadowPso_);
   swap(depthPrepassPso_, other.depthPrepassPso_);
   swap(ssaoPso_, other.ssaoPso_);
+  swap(aoBlurHPso_, other.aoBlurHPso_);
+  swap(aoBlurVPso_, other.aoBlurVPso_);
   for (int i = 0; i < 4; ++i) {
     swap(meshes_[i], other.meshes_[i]);
     swap(envCube_[i], other.envCube_[i]);
@@ -2268,6 +2274,7 @@ void SceneGpu::swapWith(SceneGpu& other) noexcept {
   swap(shadowState_, other.shadowState_);
   swap(depthLinearState_, other.depthLinearState_);
   swap(aoState_, other.aoState_);
+  swap(aoBlurState_, other.aoBlurState_);
   swap(initialized_, other.initialized_);
   swap(assetMessages_, other.assetMessages_);
 }
@@ -2297,6 +2304,7 @@ UINT SceneGpu::liveResolutionResources() const {
   if (depth_) ++n;
   if (depthLinear_) ++n;
   if (aoTarget_) ++n;
+  if (aoBlurTarget_) ++n;
   return n;
 }
 
@@ -2350,6 +2358,7 @@ void SceneGpu::releaseResolutionTargets() {
   rel(depth_);
   rel(depthLinear_);
   rel(aoTarget_);
+  rel(aoBlurTarget_);
   state_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   sceneState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   msaaState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -2357,6 +2366,7 @@ void SceneGpu::releaseResolutionTargets() {
   for (UINT i = 0; i < kBloomMips; ++i) bloomState_[i] = D3D12_RESOURCE_STATE_RENDER_TARGET;
   depthLinearState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
   aoState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+  aoBlurState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
 }
 
 // Creates every resolution-dependent target for the current width_/height_ (output) and renderWidth_/renderHeight_
@@ -2478,7 +2488,7 @@ void SceneGpu::createResolutionTargets() {
     depthLinearState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
   }
 
-  // Sprint 29: half-resolution SSAO visibility target (R8_UNORM).
+  // Sprint 29: half-resolution SSAO visibility target (R8_UNORM); Sprint 34 adds the horizontal-blur scratch target.
   {
     const UINT64 aw = static_cast<UINT64>(std::max(1, renderWidth_ / 2));
     const UINT64 ah = static_cast<UINT64>(std::max(1, renderHeight_ / 2));
@@ -2488,6 +2498,11 @@ void SceneGpu::createResolutionTargets() {
           "SceneGpu create AO target");
     ++resolutionCreates_;
     device_->CreateRenderTargetView(aoTarget_.Get(), nullptr, rtvCpu(kRtvAo));
+    check(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &ad, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                           nullptr, IID_PPV_ARGS(aoBlurTarget_.GetAddressOf())),
+          "SceneGpu create AO blur target");
+    ++resolutionCreates_;
+    device_->CreateRenderTargetView(aoBlurTarget_.Get(), nullptr, rtvCpu(kRtvAoBlur));
     D3D12_SHADER_RESOURCE_VIEW_DESC asrv{};
     asrv.Format = DXGI_FORMAT_R8_UNORM;
     asrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -2495,8 +2510,10 @@ void SceneGpu::createResolutionTargets() {
     asrv.Texture2D.MipLevels = 1;
     for (UINT slot = 0; slot < kFrameSlots; ++slot) {
       device_->CreateShaderResourceView(aoTarget_.Get(), &asrv, extraSrvCpu(slot * kExtraSrvPerSlot + 4));
+      device_->CreateShaderResourceView(aoBlurTarget_.Get(), &asrv, extraSrvCpu(slot * kExtraSrvPerSlot + 5));
     }
     aoState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    aoBlurState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   }
 }
 
@@ -2556,7 +2573,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
   {
     D3D12_DESCRIPTOR_HEAP_DESC rtvHd{};
     rtvHd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-    rtvHd.NumDescriptors = kRtvCount;  // 0 offscreen, 1 HDR scene, 2 LDR tone-map, 3..8 bloom mips, 9 SSAO target
+    rtvHd.NumDescriptors = kRtvCount;  // 0 offscreen, 1 HDR scene, 2 LDR tone-map, 3..8 bloom mips, 9 SSAO, 10 AO blur
     check(device_->CreateDescriptorHeap(&rtvHd, IID_PPV_ARGS(rtvHeap_.GetAddressOf())), "SceneGpu create RTV heap");
     rtvInc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     D3D12_DESCRIPTOR_HEAP_DESC dsvHd{};
@@ -2579,9 +2596,9 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     check(device_->CreateDescriptorHeap(&postHd, IID_PPV_ARGS(postSrvHeap_.GetAddressOf())), "SceneGpu create post SRV heap");
     postSrvInc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
-    // Sprint 29: t7..t11 tables are reserved at srvHeap_ indices 4..23 (kExtraSrvBase + slot*5); the single
+    // Sprint 29/34: t7..t12 tables are reserved at srvHeap_ indices 4..27 (kExtraSrvBase + slot*6); the single
     // CBV_SRV_UAV heap limit means they must live in srvHeap_, not a second heap. Dynamic textures start at
-    // kDynamicSrvStart (24) so they never collide with the reserved table.
+    // kDynamicSrvStart (28) so they never collide with the reserved table.
 
     // Sprint 25: sampler heap holds one sampler per anisotropy level 1..16 (slot 0 = trilinear).
     D3D12_DESCRIPTOR_HEAP_DESC smpHd{};
@@ -2751,7 +2768,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     defaultOrmSrv_ = uploadTextureFromBgra(neutralOrm, 1, 1, &created, TextureKind::Orm);
     if (created) textures_.back().key = "<neutral_orm>";
   }
-  // Sprint 29: indices 4..23 are reserved for the per-slot t7..t11 tables (see kExtraSrvBase).
+  // Sprint 29/34: indices 4..27 are reserved for the per-slot t7..t12 tables (see kExtraSrvBase).
   nextSrvIndex_ = kDynamicSrvStart;
 
   // ----- Root signature (v6, Sprint 28 adds the cascade slice index b7; Sprint 25 added the anisotropy sampler table):
@@ -2762,10 +2779,11 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
   //   param9: root constants b6 (4 dwords: instance start index, instance mode 0/1, padding)
   //   param10: descriptor table sampler s0 (selected from samplerHeap_ by render.anisotropy)
   //   param11: root constants b7 (4 dwords: Sprint 28 active shadow cascade slice index, padding)
-  //   param12: descriptor table t7..t11 (5 contiguous SRVs in extraSrvHeap_: env cube, irradiance cube, BRDF LUT,
-  //            single-sample depth, SSAO visibility; Sprint 29)
+  //   param12: descriptor table t7..t12 (6 contiguous SRVs in extraSrvHeap_: env cube, irradiance cube, BRDF LUT,
+  //            single-sample depth, SSAO visibility, SSAO blur scratch; Sprint 29/34)
   //   static sampler s1 (shadow comparison, border white) + static sampler s2 (IBL/SSAO linear clamp; Sprint 29)
   //   Root DWORD cost: 2 (CBV) + 16+12+4+4+4 (constants) + 4+1+1 (tables) + 2 (SRV) = 50 <= 64.
+  //   (Changing NumDescriptors of the param12 range does not add root DWORDs.)
   {
     D3D12_DESCRIPTOR_RANGE ranges[4]{};
     const UINT tableRegs[4] = {0, 1, 3, 4};
@@ -3054,13 +3072,16 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     makePostPso(tonemapPs, kColorFormat, false, tonemapPso_, "SceneGpu CreateGraphicsPipelineState (tonemap)");
     makePostPso(fxaaPs, kColorFormat, false, fxaaPso_, "SceneGpu CreateGraphicsPipelineState (fxaa)");
 
-    // Sprint 29: SSAO fullscreen pass using the main root signature (b0 Frame + t7..t11 table), R8_UNORM output.
+    // Sprint 29: SSAO fullscreen pass using the main root signature (b0 Frame + t7..t12 table), R8_UNORM output.
+    // Sprint 34 adds depth-aware horizontal / vertical blur passes using the same signature and target format.
     ComPtr<ID3DBlob> ssaoPs = compileShader(src, shaderPath, "SsaoPSMain", "ps_5_0");
-    {
+    ComPtr<ID3DBlob> aoBlurHPs = compileShader(src, shaderPath, "AoBlurHPSMain", "ps_5_0");
+    ComPtr<ID3DBlob> aoBlurVPs = compileShader(src, shaderPath, "AoBlurVPSMain", "ps_5_0");
+    auto makeAoPso = [&](const ComPtr<ID3DBlob>& ps, ComPtr<ID3D12PipelineState>& out, const char* what) {
       D3D12_GRAPHICS_PIPELINE_STATE_DESC spd{};
       spd.pRootSignature = rootSig_.Get();
       spd.VS = {postVs->GetBufferPointer(), postVs->GetBufferSize()};
-      spd.PS = {ssaoPs->GetBufferPointer(), ssaoPs->GetBufferSize()};
+      spd.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
       spd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
       spd.SampleMask = UINT_MAX;
       spd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -3074,9 +3095,11 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
       spd.NumRenderTargets = 1;
       spd.RTVFormats[0] = DXGI_FORMAT_R8_UNORM;
       spd.SampleDesc.Count = 1;
-      check(device_->CreateGraphicsPipelineState(&spd, IID_PPV_ARGS(ssaoPso_.GetAddressOf())),
-            "SceneGpu CreateGraphicsPipelineState (ssao)");
-    }
+      check(device_->CreateGraphicsPipelineState(&spd, IID_PPV_ARGS(out.GetAddressOf())), what);
+    };
+    makeAoPso(ssaoPs, ssaoPso_, "SceneGpu CreateGraphicsPipelineState (ssao)");
+    makeAoPso(aoBlurHPs, aoBlurHPso_, "SceneGpu CreateGraphicsPipelineState (ao blur H)");
+    makeAoPso(aoBlurVPs, aoBlurVPso_, "SceneGpu CreateGraphicsPipelineState (ao blur V)");
 
     // Additive billboard particles (Sprint 16): main root signature + additive blend, depth test on, depth write off.
     ComPtr<ID3DBlob> particleVs = compileShader(src, shaderPath, "ParticleVSMain", "vs_5_0");
@@ -3973,35 +3996,66 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   markTimestamp(3);
   markTimestamp(4);
 
-  // ------------------------------------------------------------ Sprint 29: SSAO (half internal resolution, R8 visibility)
+  // ------------------------------------------------------------ Sprint 29/34: SSAO + depth-aware blur
+  // Half internal resolution R8 visibility: SSAO -> horizontal depth-aware blur (aoBlurTarget_) -> vertical
+  // depth-aware blur (aoTarget_). Both blur passes reject taps whose view depth differs from the centre so AO
+  // never bleeds across object boundaries. PSMain then performs the depth-aware upscale.
   if (aoStrength > 0.0001f) {
+    const UINT aoW = static_cast<UINT>(std::max(1, renderWidth_ / 2));
+    const UINT aoH = static_cast<UINT>(std::max(1, renderHeight_ / 2));
+    const D3D12_VIEWPORT avp{0.0f, 0.0f, static_cast<float>(aoW), static_cast<float>(aoH), 0.0f, 1.0f};
+    const D3D12_RECT asc{0, 0, static_cast<LONG>(aoW), static_cast<LONG>(aoH)};
+    auto beginAoPass = [&](const D3D12_CPU_DESCRIPTOR_HANDLE rtv) {
+      cmd->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+      cmd->RSSetViewports(1, &avp);
+      cmd->RSSetScissorRects(1, &asc);
+      cmd->SetGraphicsRootSignature(rootSig_.Get());
+      ID3D12DescriptorHeap* aoHeaps[] = {srvHeap_.Get()};
+      cmd->SetDescriptorHeaps(1, aoHeaps);
+      cmd->SetGraphicsRootConstantBufferView(0, cbAddr);
+      cmd->SetGraphicsRootShaderResourceView(8, instanceAddr);
+      cmd->SetGraphicsRootDescriptorTable(12, extraSrvGpu(slot * kExtraSrvPerSlot));
+      cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    };
+    auto transitionAo = [&](ID3D12Resource* res, D3D12_RESOURCE_STATES& state, D3D12_RESOURCE_STATES target) {
+      if (state == target) return;
+      D3D12_RESOURCE_BARRIER b = makeTransition(res, state, target);
+      cmd->ResourceBarrier(1, &b);
+      state = target;
+    };
+
     if (aoState_ != D3D12_RESOURCE_STATE_RENDER_TARGET) {
       D3D12_RESOURCE_BARRIER b = makeTransition(aoTarget_.Get(), aoState_, D3D12_RESOURCE_STATE_RENDER_TARGET);
       cmd->ResourceBarrier(1, &b);
       aoState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
     }
-    const UINT aoW = static_cast<UINT>(std::max(1, renderWidth_ / 2));
-    const UINT aoH = static_cast<UINT>(std::max(1, renderHeight_ / 2));
     const D3D12_CPU_DESCRIPTOR_HANDLE aoRtv = rtvCpu(kRtvAo);
-    cmd->OMSetRenderTargets(1, &aoRtv, FALSE, nullptr);
-    const D3D12_VIEWPORT avp{0.0f, 0.0f, static_cast<float>(aoW), static_cast<float>(aoH), 0.0f, 1.0f};
-    const D3D12_RECT asc{0, 0, static_cast<LONG>(aoW), static_cast<LONG>(aoH)};
-    cmd->RSSetViewports(1, &avp);
-    cmd->RSSetScissorRects(1, &asc);
-    cmd->SetGraphicsRootSignature(rootSig_.Get());
-    ID3D12DescriptorHeap* aoHeaps[] = {srvHeap_.Get()};
-    cmd->SetDescriptorHeaps(1, aoHeaps);
-    cmd->SetGraphicsRootConstantBufferView(0, cbAddr);
-    cmd->SetGraphicsRootShaderResourceView(8, instanceAddr);
-    cmd->SetGraphicsRootDescriptorTable(12, extraSrvGpu(slot * kExtraSrvPerSlot));
+    beginAoPass(aoRtv);
     cmd->SetPipelineState(ssaoPso_.Get());
-    cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     cmd->DrawInstanced(3, 1, 0, 0);
     countDraw(1);
-    D3D12_RESOURCE_BARRIER b = makeTransition(aoTarget_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
-                                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    cmd->ResourceBarrier(1, &b);
-    aoState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    transitionAo(aoTarget_.Get(), aoState_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+
+    // Horizontal depth-aware blur: read t11 (aoTarget_) -> write aoBlurTarget_.
+    if (aoBlurState_ != D3D12_RESOURCE_STATE_RENDER_TARGET) {
+      D3D12_RESOURCE_BARRIER b = makeTransition(aoBlurTarget_.Get(), aoBlurState_, D3D12_RESOURCE_STATE_RENDER_TARGET);
+      cmd->ResourceBarrier(1, &b);
+      aoBlurState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    }
+    const D3D12_CPU_DESCRIPTOR_HANDLE aoBlurRtv = rtvCpu(kRtvAoBlur);
+    beginAoPass(aoBlurRtv);
+    cmd->SetPipelineState(aoBlurHPso_.Get());
+    cmd->DrawInstanced(3, 1, 0, 0);
+    countDraw(1);
+    transitionAo(aoBlurTarget_.Get(), aoBlurState_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+
+    // Vertical depth-aware blur: read t12 (aoBlurTarget_) -> write aoTarget_ (final AO sampled by PSMain).
+    transitionAo(aoTarget_.Get(), aoState_, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    beginAoPass(aoRtv);
+    cmd->SetPipelineState(aoBlurVPso_.Get());
+    cmd->DrawInstanced(3, 1, 0, 0);
+    countDraw(1);
+    transitionAo(aoTarget_.Get(), aoState_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
   }
   markTimestamp(5);
   markTimestamp(6);
