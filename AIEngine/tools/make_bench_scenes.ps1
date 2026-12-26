@@ -161,9 +161,56 @@ function Make-LightsScene([string]$path) {
   [System.IO.File]::WriteAllText($path, $sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
 }
 
+function Make-AnimScene([int]$count, [string]$path) {
+  # Sprint 36: fixed-seed skeletal-animation load scenes (bench_anim_1/10/50/100.json).
+  # Each humanoid.glb entity plays Idle/Walk at its own start offset and speed; one character per grid cell.
+  $script:rng = [uint64]3636
+  $cols = [Math]::Min(10, $count)
+  $sb = New-Object System.Text.StringBuilder
+  [void]$sb.AppendLine("{")
+  [void]$sb.AppendLine("  `"name`": `"Bench Anim $count`",")
+  [void]$sb.AppendLine("  `"arenaHalf`": 40,")
+  [void]$sb.AppendLine("  `"seed`": 1337,")
+  [void]$sb.AppendLine("  `"camera`": { `"mode`": `"follow`", `"distance`": 14.5, `"height`": 10, `"lookY`": 0.6, `"lookZ`": -0.6, `"fovDeg`": 50 },")
+  [void]$sb.AppendLine("  `"player`": { `"radius`": 0.5, `"moveSpeed`": 7, `"accel`": 42, `"decel`": 34, `"jumpSpeed`": 6, `"gravity`": -18 },")
+  [void]$sb.AppendLine("  `"render`": { `"clearColor`": [0.03, 0.04, 0.075], `"fogColor`": [0.03, 0.04, 0.075], `"ambient`": [0.28, 0.32, 0.42], `"sunDir`": [0.45, 1, 0.35], `"sunColor`": [1, 0.9, 0.78], `"sunIntensity`": 3.1, `"fogDensity`": 0.012, `"fxaa`": true, `"bloom`": 0.25, `"bloomThreshold`": 0.85, `"exposure`": 1.1, `"saturation`": 1.08, `"contrast`": 1.05, `"ao`": 0.6, `"aoRadius`": 0.8, `"environmentMap`": true, `"environmentIntensity`": 1.0 },")
+  [void]$sb.AppendLine("  `"entities`": [")
+  [void]$sb.AppendLine("    { `"id`": `"player`", `"mesh`": `"cube`", `"transform`": { `"pos`": [0, 0.5, 0], `"scale`": [0.9, 1, 0.9] }, `"color`": [0.2, 0.85, 1], `"roughness`": 0.35 },")
+  [void]$sb.AppendLine("    { `"id`": `"floor`", `"mesh`": `"plane`", `"transform`": { `"pos`": [0, 0, 0], `"scale`": [80, 1, 80] }, `"color`": [0.10, 0.12, 0.16], `"roughness`": 0.72 },")
+  for ($c = 0; $c -lt 9; $c++) {
+    $ang = 2.0 * [Math]::PI * $c / 9.0
+    $ox = 9.0 * [Math]::Cos($ang)
+    $oz = 9.0 * [Math]::Sin($ang)
+    [void]$sb.AppendLine("    { `"id`": `"orb_$('{0:D2}' -f ($c + 1))`", `"mesh`": `"diamond`", `"transform`": { `"pos`": [" + (Fmt $ox) + ", 1.1, " + (Fmt $oz) + "], `"scale`": [0.55, 0.55, 0.55] }, `"color`": [1, 0.85, 0.25], `"emissive`": [0.5, 0.36, 0.08], `"collectible`": { `"radius`": 1.1 }, `"motion`": { `"bobAmp`": 0.2, `"bobFreq`": 1.7, `"spin`": 0.7 } },")
+  }
+  for ($i = 0; $i -lt $count; $i++) {
+    $row = [int][Math]::Floor($i / 10)
+    $rowCount = [Math]::Min(10, $count - $row * 10)
+    $col = $i - $row * 10
+    $x = ($col - ($rowCount - 1) * 0.5) * 2.4 + (Next01 * 2.0 - 1.0) * 0.35
+    $z = -6.5 - 2.6 * $row + (Next01 * 2.0 - 1.0) * 0.35
+    $yaw = (Next01 * 2.0 - 1.0) * 180.0
+    $clip = if (($i % 2) -eq 0) { "Idle" } else { "Walk" }
+    $start = Next01 * 2.0
+    $speed = 0.75 + 0.5 * (Next01)
+    $r = 0.75 + 0.25 * (Next01)
+    $g = 0.75 + 0.25 * (Next01)
+    $b = 0.75 + 0.25 * (Next01)
+    $line = "    { `"id`": `"hero_$('{0:D3}' -f ($i + 1))`", `"mesh`": `"cube`", `"model`": `"assets/models/humanoid.glb`", `"transform`": { `"pos`": [" + (Fmt $x) + ", 0, " + (Fmt $z) + "], `"scale`": [1, 1, 1], `"yawDeg`": " + (Fmt $yaw) + " }, `"color`": [" + (Fmt $r) + ", " + (Fmt $g) + ", " + (Fmt $b) + "], `"anim`": { `"clip`": `"$clip`", `"loop`": true, `"speed`": " + (Fmt $speed) + ", `"start`": " + (Fmt $start) + " } }"
+    if ($i -lt $count - 1) { $line += "," }
+    [void]$sb.AppendLine($line)
+  }
+  [void]$sb.AppendLine("  ]")
+  [void]$sb.AppendLine("}")
+  [System.IO.File]::WriteAllText($path, $sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
+}
+
 $outFull = [System.IO.Path]::GetFullPath($OutDir)
 New-Item -ItemType Directory -Force -Path $outFull | Out-Null
 Make-Scene 1000 "Bench 1K" (Join-Path $outFull "bench_1k.json")
 Make-Scene 5000 "Bench 5K" (Join-Path $outFull "bench_5k.json")
 Make-LightsScene (Join-Path $outFull "bench_lights.json")
-Write-Host "[bench-scenes] wrote $outFull\bench_1k.json (1000 entities), bench_5k.json (5000) and bench_lights.json (128 lights)"
+foreach ($n in 1, 10, 50, 100) {
+  Make-AnimScene $n (Join-Path $outFull "bench_anim_$n.json")
+}
+Write-Host "[bench-scenes] wrote $outFull\bench_1k.json (1000 entities), bench_5k.json (5000), bench_lights.json (128 lights) and bench_anim_{1,10,50,100}.json"
