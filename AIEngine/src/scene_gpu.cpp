@@ -3715,12 +3715,18 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     const float sliceNear = c == 0 ? kShadowCastNear : std::max(kShadowCastNear, prevFar - prevWidth * kShadowBlendFraction);
     const float sliceFar = cascadeSplitFar[c];
 
-    // Minimal enclosing sphere of the truncated frustum slice: its centre lies on the camera forward axis,
-    // where the near-ring and far-ring corner distances are equal (both also include every side-face corner).
-    const float nearRadiusSq = sliceNear * sliceNear * frustumCornerScaleSq;
-    const float sphereCenterDist =
-        0.5f * (sliceNear + sliceFar) * (1.0f + frustumCornerScaleSq);
-    const float sphereRadius = std::sqrt(nearRadiusSq + (sliceNear - sphereCenterDist) * (sliceNear - sphereCenterDist));
+    // Enclosing sphere of the truncated frustum slice: centre on the camera forward axis, clamped to
+    // sliceFar so wide fov / shallow slices do not push it beyond the slice and inflate far cascades.
+    // Radius is the larger of the near-ring and far-ring corner distances from that centre.
+    const float rawCenterDist = 0.5f * (sliceNear + sliceFar) * (1.0f + frustumCornerScaleSq);
+    const float sphereCenterDist = std::min(rawCenterDist, sliceFar);
+    const float centerOffsetNear = sliceNear - sphereCenterDist;
+    const float centerOffsetFar = sliceFar - sphereCenterDist;
+    const float nearCornerDistSq =
+        sliceNear * sliceNear * frustumCornerScaleSq + centerOffsetNear * centerOffsetNear;
+    const float farCornerDistSq =
+        sliceFar * sliceFar * frustumCornerScaleSq + centerOffsetFar * centerOffsetFar;
+    const float sphereRadius = std::sqrt(std::max(nearCornerDistSq, farCornerDistSq));
     const float rawExtent = 2.0f * sphereRadius;
     const float extent = std::max(1.0f, std::ceil(rawExtent / kShadowExtentQuantum)) * kShadowExtentQuantum;
     const float texel = extent / static_cast<float>(shadowSize_);
