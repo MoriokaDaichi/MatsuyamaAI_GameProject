@@ -24,6 +24,13 @@ struct CameraState {
   float fovDeg = 50.0f;
 };
 
+// One outgoing clip of a crossfade as consumed by the renderer.
+struct AnimPoseLayer {
+  std::string clip;
+  float clock = 0.0f;  // clip time in seconds before loop wrap / clamp
+  float blend = 1.0f;  // weight over the layers below it (unused for the oldest layer)
+};
+
 // Renderer-facing draw request. The simulation never touches GPU types.
 struct DrawItem {
   MeshKind mesh = MeshKind::Cube;
@@ -44,14 +51,14 @@ struct DrawItem {
   int modelId = -1;
   // Sprint 32: skinned glTF clip playback. animClock is start + simulation time * speed (seconds);
   // SceneGpu wraps / clamps it against the clip duration. Derived from Game::time for determinism.
-  // Sprint 33: while a flow "anim" crossfade is active, animBlend is the weight of the current clip
-  // (0 = previous clip pose, 1 = fully current) and animPrevClip/animPrevClock describe the outgoing clip.
+  // Sprint 33: while flow "anim" crossfades are active, animOutgoing lists the clips being faded out (oldest
+  // first). The pose starts at animOutgoing[0]; every later clip, and finally animClip with weight animBlend,
+  // is blended over the result so far. A switch during a fade therefore continues from the visible pose.
   bool anim = false;
   std::string animClip;
   float animClock = 0.0f;
   bool animLoop = true;
-  std::string animPrevClip;
-  float animPrevClock = 0.0f;
+  std::vector<AnimPoseLayer> animOutgoing;
   float animBlend = 1.0f;
 };
 
@@ -96,6 +103,14 @@ struct Particle {
   float drag = 0.0f;
 };
 
+// Runtime crossfade record: `clip` is being replaced by the next entry (or by Entity::animClip for the last one).
+struct AnimFade {
+  std::string clip;
+  float switchTime = 0.0f;  // Game::time when this clip started (its clock keeps advancing while it fades out)
+  float fadeStart = 0.0f;   // Game::time when the crossfade away from this clip began
+  float fadeDur = 0.0f;     // crossfade duration in seconds (def.animFade captured at switch time)
+};
+
 struct Entity {
   EntityDef def;
   Vec3 pos;
@@ -110,10 +125,7 @@ struct Entity {
   // Sprint 33: runtime animation clip override and crossfade state (reset() restores these from def).
   std::string animClip;            // current clip name (def.animClip until a flow "anim" action overrides it)
   float animSwitchTime = 0.0f;     // Game::time when the current clip started (0 = scene start)
-  std::string animPrevClip;        // outgoing clip during a crossfade (empty when no fade is active)
-  float animPrevSwitchTime = 0.0f; // switch time of the outgoing clip (its clock keeps advancing)
-  float animFadeStart = 0.0f;      // Game::time when the current crossfade began
-  float animFadeDur = 0.0f;        // crossfade duration in seconds (def.animFade captured at switch time)
+  std::vector<AnimFade> animOutgoing;  // clips being faded out, oldest first (empty when no fade is active)
 };
 
 // Deterministic fixed-step game simulation. Shared by play, watch and sim modes.
