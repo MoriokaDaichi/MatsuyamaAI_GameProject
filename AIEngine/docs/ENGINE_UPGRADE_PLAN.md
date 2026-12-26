@@ -304,7 +304,7 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 | 33 アニメーション切替 | #42 | | | | | マージ済み |
 | 34 品質修正 | #45 | 保留（GPU使用中: TFTClient-Win64-Shipping.exe / Riot Client.exe、参考値 frame p95 3.7234→3.7940 / gpu total p50 1.1008→1.2329） | 保留（参考値 4.3932、目標 6.9 未満だが未確認） | 保留（参考値 6.4794） | 224（+2、AO ぼかし） | PR作成済み・レビュー待ち |
 | 35 多数のライト | #46 | 保留（GPU使用中: League of Legends.exe / LeagueClientUxRender.exe / Riot Client.exe、参考値 frame p95 1.8545→1.9087 / gpu total p50 0.7583→0.7803） | 保留（参考値 2.5223→2.5228、目標 6.9 未満だが未確認） | 保留（参考値 4.9706→4.9891） | 224（同数） | PR作成済み・レビュー待ち |
-| 36 スケルタルアニメーション（残り） | | | | | | 未着手 |
+| 36 スケルタルアニメーション（残り） | #47 | bench_anim_100 frame p50/p95 4.199→0.972 / 5.967→1.511（GPU total p50 3.942→0.830、cpuWork p50 2.221→0.449） | bench_anim_100 p95 1.511（目標 6.9ms 以下を達成） | —（collector/bench_1k/5k は同等・画像 0 px） | 83（4,835→83） | PR 作成済み・レビュー待ち |
 
 ※ 23 は Sprint 22 先端（f0936a9）の exe と変更後の exe を、同じ作業フォルダに置いた同一の `scenes/`・`shaders/`・`assets/`・`locales/` を使って cwd 統一で、1920×1080・Release・600 frames（warmup 120）・交互5回（奇数回は変更前→変更後、偶数回は変更後→変更前）で再測定した p95 の中央値。p50 中央値は collector 0.612→0.542、bench_1k 31.636→0.982、bench_5k 156.804→4.184ms。変更前 p50 の最大/最小は collector 1.18、bench_1k 1.01、bench_5k 1.39（>1.3 のため不安定）。変更後の bench_5k は frameMs p50 の最大/最小 1.25 だが、内訳は gpuWaitMs p50 2.32、gpuMs total p50 1.71、opaque p50 1.87、presentMs p50 1.31 と >1.3 で不安定。測定中の GPU クロック（nvidia-smi）は SM 2.64〜2.76GHz・VRAM 9001MHz でほぼ一定だったが、他プロセス（PathOfExileSteam.exe が GPU 66〜90%・VRAM 5.6GB を常時使用）が動作していた。**安定していないため、bench_5k の frameMs p95 6.695ms を Sprint 24 目標 6.9ms 以下「達成」とは書かない。** 各回の cpuWorkMs / gpuWaitMs / presentMs / gpuMs（合計とパス別）の p50・p95 と、Sprint 23 修正（シェーダー再読み込みのトランザクション化、Studio の preloadScene 失敗を1回だけ表示）の検証は PR #29 を参照。
 
