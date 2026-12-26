@@ -89,9 +89,15 @@ struct SkinVertex
     float3 nrm;
     float2 uv;
 };
+// Explicit row_major member: #pragma pack_matrix(row_major) does not apply to a bare float4x4
+// StructuredBuffer element, which otherwise reads the row-major C++ palette transposed.
+struct SkinBone
+{
+    row_major float4x4 m;
+};
 StructuredBuffer<SkinSourceVertex> gSkinSource : register(t16);
 RWStructuredBuffer<SkinVertex> gSkinOutput : register(u0);
-StructuredBuffer<float4x4> gSkinBones : register(t17);
+StructuredBuffer<SkinBone> gSkinBones : register(t17);
 StructuredBuffer<SkinVertex> gSkinnedVertices : register(t18);
 cbuffer SkinParams : register(b8)
 {
@@ -726,7 +732,7 @@ void SkinCS(uint3 tid : SV_DispatchThreadID)
         if (!(w > 0.0)) continue;
         uint ji = v.joints[k];
         if (ji >= gSkinParam1) continue;
-        float4x4 m = gSkinBones[ji];
+        float4x4 m = gSkinBones[ji].m;
         pos += w * mul(float4(v.pos, 1.0), m);
         nrm += w * mul(float4(v.nrm, 0.0), m);
         wsum += w;
