@@ -301,7 +301,7 @@ build\bin\AIEngine.exe watch --bot greedy --frames 90 --shots shots\check
 | 31 Studio 移動ギズモ | #39 | | | | | マージ済み |
 | 32 スキニング | #41 | | | | | マージ済み |
 | 33 アニメーション切替 | #42 | | | | | マージ済み |
-| 34 品質修正 | | 保留（GPU使用中: TFTClient-Win64-Shipping.exe / Riot Client.exe、参考値 frame p95 3.7234→3.7940 / gpu total p50 1.1008→1.2329） | 保留（参考値 4.3932、目標 6.9 未満だが未確認） | 保留（参考値 6.4794） | 224（+2、AO ぼかし） | PR作成済み・レビュー待ち |
+| 34 品質修正 | #45 | 保留（GPU使用中: TFTClient-Win64-Shipping.exe / Riot Client.exe、参考値 frame p95 3.7234→3.7940 / gpu total p50 1.1008→1.2329） | 保留（参考値 4.3932、目標 6.9 未満だが未確認） | 保留（参考値 6.4794） | 224（+2、AO ぼかし） | PR作成済み・レビュー待ち |
 | 35 多数のライト | | | | | | 未着手 |
 | 36 スケルタルアニメーション（残り） | | | | | | 未着手 |
 
