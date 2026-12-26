@@ -1532,7 +1532,10 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
         changed |= ImGui::Checkbox("ループ (loop)", &e.animLoop);
         changed |= ImGui::SliderFloat("再生速度 (speed)", &e.animSpeed, -4.0f, 4.0f, "%.2f");
         changed |= ImGui::DragFloat("開始オフセット (start 秒)", &e.animStart, 0.05f, -60.0f, 60.0f, "%.2f");
+        changed |= ImGui::DragFloat("クロスフェード (fade 秒)", &e.animFade, 0.01f, 0.0f, kAnimFadeMax, "%.2f",
+                                    ImGuiSliderFlags_AlwaysClamp);
         ImGui::TextDisabled("スキン付き glTF/GLB モデル用 (例: humanoid.glb の Idle / Walk)。時間はシミュレーション時刻から決まります");
+        ImGui::TextDisabled("fade は flow の action \"anim\" でクリップを切り替えたときのクロスフェード秒数 (0 = 即時)");
       }
     }
     if (ImGui::CollapsingHeader("パーティクル (emitter)")) {

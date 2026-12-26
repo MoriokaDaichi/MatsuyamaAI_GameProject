@@ -145,18 +145,25 @@ struct EntityDef {
   bool animLoop = true;       // wrap clip time at the clip duration (false = clamp to the last key)
   float animSpeed = 1.0f;     // clip time scale (negative plays backwards)
   float animStart = 0.0f;     // clip time offset in seconds at Game::time == 0
+  float animFade = 0.0f;      // Sprint 33: crossfade seconds when flow action "anim" switches the clip (0 = instant)
 };
+
+// Sprint 33: maximum crossfade duration (seconds) accepted for entity anim.fade.
+static constexpr float kAnimFadeMax = 10.0f;
 
 // Declarative game-flow event (Sprint 6): when a deterministic condition fires, run an action on an entity.
 //   when:   "time:<seconds>" | "frame:<n>" | "collected:<n>" | "cleared"
 //           | "trigger:<entityId>:enter" | "trigger:<entityId>:exit"
 //   action: "activate" | "deactivate" (non-player only) | "spawn" (activate an initially inactive entity,
 //           optionally moving it to "at" and resetting its dynamic body / velocity)
+//           | "anim" (Sprint 33: switch an animated entity's runtime clip to "clip", crossfading over
+//           the target's anim.fade seconds; the new clip starts at its anim.start offset at switch time)
 struct FlowEventDef {
   std::string when;
   std::string action;
   std::string target;  // entity id (for "sound": playback position)
   std::string sound;   // SFX name from scene.audio.sfx (required when action == "sound", Sprint 30)
+  std::string clip;    // Sprint 33: animation clip name for action "anim" (empty for other actions)
   bool hasPos = false;
   Vec3 pos{0.0f, 0.0f, 0.0f};
 };

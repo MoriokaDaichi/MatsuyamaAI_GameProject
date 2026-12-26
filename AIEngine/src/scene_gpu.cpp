@@ -195,18 +195,11 @@ void sampleGltfQuat(const GltfAnimChannel& ch, float t, XMFLOAT4& out) {
   XMStoreFloat4(&out, XMQuaternionSlerp(qa, qb, alpha));
 }
 
-// Evaluates the node base pose + optional clip at clipTime and returns the skinning matrices
-// (inverseBind * jointWorld, row-vector convention). Empty when the skin index is invalid.
-std::vector<XMFLOAT4X4> buildSkinPalette(const std::vector<GltfNode>& nodes, const std::vector<GltfSkin>& skins,
-                                         int skinIndex, const GltfAnimation* anim, float clipTime) {
-  std::vector<XMFLOAT4X4> palette;
-  if (skinIndex < 0 || static_cast<size_t>(skinIndex) >= skins.size()) return palette;
-  const GltfSkin& skin = skins[static_cast<size_t>(skinIndex)];
-  palette.resize(skin.joints.size());
+// Evaluates the node base pose + optional clip at clipTime into per-node local TRS (null anim = bind pose).
+void evaluateGltfPose(const std::vector<GltfNode>& nodes, const GltfAnimation* anim, float clipTime,
+                      std::vector<GltfPoseTrs>& pose) {
   const size_t nodeCount = nodes.size();
-  if (nodeCount == 0) return palette;
-
-  std::vector<GltfPoseTrs> pose(nodeCount);
+  pose.resize(nodeCount);
   for (size_t i = 0; i < nodeCount; ++i) {
     const GltfNode& n = nodes[i];
     pose[i].translation = XMFLOAT3(n.translation[0], n.translation[1], n.translation[2]);
@@ -221,6 +214,57 @@ std::vector<XMFLOAT4X4> buildSkinPalette(const std::vector<GltfNode>& nodes, con
       else if (ch.path == GltfAnimPath::Rotation) sampleGltfQuat(ch, clipTime, p.rotation);
       else if (ch.path == GltfAnimPath::Scale) sampleGltfVec3(ch, clipTime, p.scale);
     }
+  }
+}
+
+// Sprint 33: crossfade two local-TRS poses per node (translation/scale lerp, rotation slerp).
+// blend = 0 returns `from`, blend = 1 returns `to`.
+void blendGltfPoses(const std::vector<GltfPoseTrs>& from, const std::vector<GltfPoseTrs>& to, float blend,
+                    std::vector<GltfPoseTrs>& out) {
+  const float t = std::clamp(blend, 0.0f, 1.0f);
+  const size_t n = std::min(from.size(), to.size());
+  out.resize(n);
+  for (size_t i = 0; i < n; ++i) {
+    const GltfPoseTrs& a = from[i];
+    const GltfPoseTrs& b = to[i];
+    GltfPoseTrs o;
+    o.translation.x = a.translation.x + (b.translation.x - a.translation.x) * t;
+    o.translation.y = a.translation.y + (b.translation.y - a.translation.y) * t;
+    o.translation.z = a.translation.z + (b.translation.z - a.translation.z) * t;
+    o.scale.x = a.scale.x + (b.scale.x - a.scale.x) * t;
+    o.scale.y = a.scale.y + (b.scale.y - a.scale.y) * t;
+    o.scale.z = a.scale.z + (b.scale.z - a.scale.z) * t;
+    const XMVECTOR qa = XMQuaternionNormalize(XMLoadFloat4(&a.rotation));
+    const XMVECTOR qb = XMQuaternionNormalize(XMLoadFloat4(&b.rotation));
+    XMStoreFloat4(&o.rotation, XMQuaternionSlerp(qa, qb, t));
+    out[i] = o;
+  }
+}
+
+// Evaluates the node base pose + optional clip at clipTime and returns the skinning matrices
+// (inverseBind * jointWorld, row-vector convention). Empty when the skin index is invalid.
+// Sprint 33: when hasPrevPose is set and blend < 1, the current pose (anim/clipTime) is crossfaded
+// from the previous pose (prevAnim/prevClipTime; null = bind pose) in local TRS space before
+// computing joint world matrices.
+std::vector<XMFLOAT4X4> buildSkinPalette(const std::vector<GltfNode>& nodes, const std::vector<GltfSkin>& skins,
+                                         int skinIndex, const GltfAnimation* anim, float clipTime,
+                                         const GltfAnimation* prevAnim = nullptr, float prevClipTime = 0.0f,
+                                         bool hasPrevPose = false, float blend = 1.0f) {
+  std::vector<XMFLOAT4X4> palette;
+  if (skinIndex < 0 || static_cast<size_t>(skinIndex) >= skins.size()) return palette;
+  const GltfSkin& skin = skins[static_cast<size_t>(skinIndex)];
+  palette.resize(skin.joints.size());
+  const size_t nodeCount = nodes.size();
+  if (nodeCount == 0) return palette;
+
+  std::vector<GltfPoseTrs> pose;
+  evaluateGltfPose(nodes, anim, clipTime, pose);
+  if (hasPrevPose && blend < 1.0f) {
+    std::vector<GltfPoseTrs> prevPose;
+    std::vector<GltfPoseTrs> mixedPose;
+    evaluateGltfPose(nodes, prevAnim, prevClipTime, prevPose);
+    blendGltfPoses(prevPose, pose, blend, mixedPose);
+    pose.swap(mixedPose);
   }
   auto localOf = [&](size_t i) -> XMMATRIX {
     const GltfPoseTrs& p = pose[i];
@@ -3310,27 +3354,39 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
       const ModelEntry& me = *models_[mi];
       if (!me.hasSkin) continue;
       // Resolve the requested clip once per entity; unknown clips fall back to the bind pose (warn once).
+      auto resolveClip = [&](const std::string& name, float clock, bool loop, float& outTime) -> const GltfAnimation* {
+        for (const GltfAnimation& a : me.animations) {
+          if (a.name != name) continue;
+          outTime = clock;
+          if (a.duration > 1e-6f) {
+            if (loop) {
+              outTime = std::fmod(clock, a.duration);
+              if (outTime < 0.0f) outTime += a.duration;
+            } else {
+              outTime = std::clamp(clock, 0.0f, a.duration);
+            }
+          } else {
+            outTime = 0.0f;
+          }
+          return &a;
+        }
+        const std::string key = me.path + "|" + name;
+        if (warnedClipKeys_.insert(key).second)
+          addAssetMessage("model animation clip not found ('" + name + "'): " + me.path);
+        return nullptr;
+      };
       const GltfAnimation* clip = nullptr;
       float clipTime = 0.0f;
-      if (it.anim && !it.animClip.empty()) {
-        for (const GltfAnimation& a : me.animations) {
-          if (a.name == it.animClip) {
-            clip = &a;
-            break;
-          }
-        }
-        if (!clip) {
-          const std::string key = me.path + "|" + it.animClip;
-          if (warnedClipKeys_.insert(key).second)
-            addAssetMessage("model animation clip not found ('" + it.animClip + "'): " + me.path);
-        } else if (clip->duration > 1e-6f) {
-          if (it.animLoop) {
-            clipTime = std::fmod(it.animClock, clip->duration);
-            if (clipTime < 0.0f) clipTime += clip->duration;
-          } else {
-            clipTime = std::clamp(it.animClock, 0.0f, clip->duration);
-          }
-        }
+      if (it.anim && !it.animClip.empty()) clip = resolveClip(it.animClip, it.animClock, it.animLoop, clipTime);
+      // Sprint 33: optional outgoing clip for a crossfade (weight `animBlend` = current clip).
+      const GltfAnimation* prevClip = nullptr;
+      float prevClipTime = 0.0f;
+      bool hasPrevClip = false;
+      float clipBlend = 1.0f;
+      if (it.anim && !it.animPrevClip.empty() && it.animBlend < 1.0f) {
+        hasPrevClip = true;
+        clipBlend = std::clamp(it.animBlend, 0.0f, 1.0f);
+        prevClip = resolveClip(it.animPrevClip, it.animPrevClock, it.animLoop, prevClipTime);
       }
       int cachedSkin = -2;
       std::vector<XMFLOAT4X4> palette;
@@ -3339,7 +3395,8 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
         const ModelPart& part = me.parts[static_cast<size_t>(inst.part)];
         if (!part.skinned || part.cpuVertices.size() != part.cpuSkin.size()) continue;
         if (inst.skin != cachedSkin) {
-          palette = buildSkinPalette(me.nodes, me.skins, inst.skin, clip, clipTime);
+          palette = buildSkinPalette(me.nodes, me.skins, inst.skin, clip, clipTime, prevClip, prevClipTime,
+                                     hasPrevClip, clipBlend);
           cachedSkin = inst.skin;
         }
         if (palette.empty()) continue;
