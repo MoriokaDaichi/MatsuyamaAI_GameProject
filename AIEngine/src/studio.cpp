@@ -1158,6 +1158,108 @@ static void drawColliderOverlay(StudioState& st, ImDrawList* dl, const CameraSta
   }
 }
 
+// Sprint 31: simple translate gizmo for the selected entity in the stopped editor camera.
+// Draws X/Y/Z axis handles and lets the user left-drag a handle to move the entity on that world axis.
+static void drawTranslateGizmo(StudioState& st, ImDrawList* dl, const ImVec2& imgScreen, float w, float h, float aspect,
+                               bool hovered) {
+  static int dragAxis = -1;
+  static int dragEntity = -1;
+  if (st.playMode != 0 || st.selected < 0 || st.selected >= static_cast<int>(st.sceneDef.entities.size())) {
+    dragAxis = -1;
+    dragEntity = -1;
+    return;
+  }
+  if (dragEntity != st.selected) {
+    dragAxis = -1;
+    dragEntity = st.selected;
+  }
+  using namespace DirectX;
+  CameraState cam;
+  cam.eye = vadd(st.camPivot, Vec3(std::cos(st.camPitch) * std::sin(st.camYaw), std::sin(st.camPitch),
+                                   std::cos(st.camPitch) * std::cos(st.camYaw)) * st.camDist);
+  cam.target = st.camPivot;
+  cam.fovDeg = 45.0f;
+  const XMMATRIX view = XMMatrixLookAtRH(XMVectorSet(cam.eye.x, cam.eye.y, cam.eye.z, 1.0f),
+                                         XMVectorSet(cam.target.x, cam.target.y, cam.target.z, 1.0f),
+                                         XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f));
+  const XMMATRIX proj = XMMatrixPerspectiveFovRH(XMConvertToRadians(cam.fovDeg), aspect, 0.1f, 250.0f);
+  auto project = [&](const Vec3& p, ImVec2& out) -> bool {
+    const XMFLOAT3 fp{p.x, p.y, p.z};
+    XMFLOAT3 v{};
+    XMStoreFloat3(&v, XMVector3TransformCoord(XMLoadFloat3(&fp), view));
+    if (v.z > -0.15f) return false;
+    XMFLOAT3 n{};
+    XMStoreFloat3(&n, XMVector3TransformCoord(XMLoadFloat3(&v), proj));
+    out = ImVec2(imgScreen.x + (n.x * 0.5f + 0.5f) * w, imgScreen.y + (1.0f - (n.y * 0.5f + 0.5f)) * h);
+    return true;
+  };
+  EntityDef& ed = st.sceneDef.entities[static_cast<size_t>(st.selected)];
+  const float axisLen = clampf(st.camDist * 0.10f, 0.4f, 2.5f);
+  const Vec3 axes[3] = {Vec3(1.0f, 0.0f, 0.0f), Vec3(0.0f, 1.0f, 0.0f), Vec3(0.0f, 0.0f, 1.0f)};
+  const ImU32 cols[3] = {IM_COL32(245, 80, 80, 255), IM_COL32(90, 225, 100, 255), IM_COL32(90, 150, 255, 255)};
+  ImVec2 o{};
+  if (!project(ed.pos, o)) {
+    dragAxis = -1;
+    return;
+  }
+  ImVec2 ends[3]{};
+  bool ok[3] = {false, false, false};
+  const float thickness = std::max(2.0f, 2.2f * g_uiScale);
+  for (int i = 0; i < 3; ++i) {
+    ok[i] = project(Vec3{ed.pos.x + axes[i].x * axisLen, ed.pos.y + axes[i].y * axisLen, ed.pos.z + axes[i].z * axisLen},
+                    ends[i]);
+    if (!ok[i]) continue;
+    const ImU32 col = (dragAxis == i) ? IM_COL32(255, 255, 255, 255) : cols[i];
+    dl->AddLine(o, ends[i], col, thickness);
+    dl->AddCircleFilled(ends[i], 5.0f * g_uiScale, col);
+  }
+  ImGuiIO& io = ImGui::GetIO();
+  if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    float bestDist = 1e9f;
+    int bestAxis = -1;
+    for (int i = 0; i < 3; ++i) {
+      if (!ok[i]) continue;
+      const float sx = ends[i].x - o.x;
+      const float sy = ends[i].y - o.y;
+      const float len2 = sx * sx + sy * sy;
+      if (len2 < 1.0f) continue;
+      const float t = std::clamp(((io.MousePos.x - o.x) * sx + (io.MousePos.y - o.y) * sy) / len2, 0.0f, 1.0f);
+      const float dx = io.MousePos.x - (o.x + sx * t);
+      const float dy = io.MousePos.y - (o.y + sy * t);
+      const float dist = std::sqrt(dx * dx + dy * dy);
+      if (dist < 9.0f * g_uiScale && dist < bestDist) {
+        bestDist = dist;
+        bestAxis = i;
+      }
+    }
+    if (bestAxis >= 0) {
+      dragAxis = bestAxis;
+      dragEntity = st.selected;
+    }
+  }
+  if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) dragAxis = -1;
+  if (dragAxis >= 0 && dragAxis < 3 && ok[dragAxis]) {
+    const float sx = ends[dragAxis].x - o.x;
+    const float sy = ends[dragAxis].y - o.y;
+    const float len = std::sqrt(sx * sx + sy * sy);
+    if (len > 1.0f) {
+      const float alongPx = (io.MouseDelta.x * sx + io.MouseDelta.y * sy) / len;
+      const float worldDelta = alongPx * axisLen / len;
+      if (worldDelta != 0.0f) {
+        ed.pos.x += axes[dragAxis].x * worldDelta;
+        ed.pos.y += axes[dragAxis].y * worldDelta;
+        ed.pos.z += axes[dragAxis].z * worldDelta;
+        applySceneEdit(st);
+        st.dirty = true;
+        st.contentDirty = true;
+      }
+    }
+  }
+  const char* label = "移動ギズモ: 軸を左ドラッグ";
+  const ImVec2 lp(o.x + 12.0f * g_uiScale, o.y - ImGui::GetTextLineHeight() - 8.0f * g_uiScale);
+  dl->AddText(lp, IM_COL32(225, 232, 242, 230), label);
+}
+
 static void drawViewport(StudioState& st, SceneGpu& sceneGpu, const ImVec2& pos, const ImVec2& size) {
   ImGui::SetNextWindowPos(pos);
   ImGui::SetNextWindowSize(size);
@@ -1264,7 +1366,7 @@ static void drawViewport(StudioState& st, SceneGpu& sceneGpu, const ImVec2& pos,
     // Bottom hint strip.
     const char* hint = "";
     if (st.playMode == 0)
-      hint = "右ドラッグ: 回転   中ドラッグ: 平行移動   ホイール: ズーム   ダブルクリック: 選択を注視   (再生でゲームカメラに切替)";
+      hint = "左ドラッグ: 軸ギズモで移動   右ドラッグ: 回転   中ドラッグ: 平行移動   ホイール: ズーム   ダブルクリック: 選択を注視   (再生でゲームカメラに切替)";
     else if (st.playMode == 2)
       hint = "一時停止中 — ツールバーの「1コマ進む」で 1 フレームずつ確認できます";
     else if (st.controlIdx == 0)
@@ -1289,6 +1391,7 @@ static void drawViewport(StudioState& st, SceneGpu& sceneGpu, const ImVec2& pos,
     }
     drawColliderOverlay(st, dl, cam, imgScreen, w, h, aspect);
   }
+  if (st.playMode == 0) drawTranslateGizmo(st, dl, imgScreen, w, h, aspect, hovered);
   ImGui::End();
 }
 

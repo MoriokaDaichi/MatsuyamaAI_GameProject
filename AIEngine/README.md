@@ -393,6 +393,12 @@ build\bin\AIEngine.exe sim --bot greedy --report reports\sim_greedy.json --log r
 - `Game::updateFlowEvents()` が `soundEvents` に `{name: sound, pos: target.pos, volume: 1.0}` を追加するだけで、`stateHash` や決定論には影響しません。ランタイム/Studio の既存の音声再生・ステレオ定位がそのまま適用されます。
 - `validate` は `sound` 未指定を error、`audio.sfx` に未定義の名前を warning にします。`scene.cpp` は `sound` を parse/save します。デモ `collector.json` 自体にはイベントを追加していません（挙動を変えないため）。
 
+### Studio 移動ギズモ（Sprint 31）
+
+- 停止中（編集モード）でエンティティを選択すると、ビューポート上に **X（赤）/ Y（緑）/ Z（青）の移動ギズモ** を表示します。軸ハンドルをマウスで左ドラッグすると、そのワールド軸に沿って選択エンティティの `transform.pos` を移動できます（ドラッグ量はカメラ距離に応じたスクリーン投影から換算）。
+- ギズモはエディタカメラ（停止中）のみ表示し、再生中は非表示です。ドラッグ中は `applySceneEdit` → `dirty` 更新され、保存でシーン JSON に反映されます。`showHud` の HUD プレビュー中もギズモは表示されます。
+- ビューポート下部の操作ヒントに「左ドラッグ: 軸ギズモで移動」を追加。回転・スケールギズモは未対応です。
+
 ### エディタ GUI（`AIEngineStudio.exe`）
 
 ```bat
