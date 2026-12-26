@@ -78,10 +78,7 @@ void Game::reset() {
     e.triggerInside = false;
     e.animClip = d.animClip;
     e.animSwitchTime = 0.0f;
-    e.animPrevClip.clear();
-    e.animPrevSwitchTime = 0.0f;
-    e.animFadeStart = 0.0f;
-    e.animFadeDur = 0.0f;
+    e.animOutgoing.clear();
     // The player is never a collectible: if it were, it would pick itself up at frame 1 (distance 0) and vanish.
     if (d.collectible && i != playerIndex) {
       totalOrbs++;
@@ -132,13 +129,12 @@ void Game::snapInterpolation() {
 void Game::step(const InputState& inRaw, float dt) {
   frame++;
   time += dt;
-  // Sprint 33: retire finished crossfades; the outgoing clip is only kept while the blend is running.
+  // Sprint 33: retire finished crossfades. Once a clip is fully replaced, everything below it is invisible too.
   for (Entity& e : entities) {
-    if (!e.animPrevClip.empty() && e.animFadeDur > 0.0f && time >= e.animFadeStart + e.animFadeDur) {
-      e.animPrevClip.clear();
-      e.animPrevSwitchTime = 0.0f;
-      e.animFadeStart = 0.0f;
-      e.animFadeDur = 0.0f;
+    for (size_t k = e.animOutgoing.size(); k-- > 0;) {
+      if (time < e.animOutgoing[k].fadeStart + e.animOutgoing[k].fadeDur) continue;
+      e.animOutgoing.erase(e.animOutgoing.begin(), e.animOutgoing.begin() + static_cast<std::ptrdiff_t>(k) + 1);
+      break;
     }
   }
   // Save previous-step render state before any simulation mutation (Sprint 22 interpolation; not hashed/saved).
@@ -481,15 +477,11 @@ void Game::updateFlowEvents(size_t triggersBefore) {
       // Sprint 33: switch the target's runtime clip. Same clip = no-op so repeated triggers do not restart it.
       if (!e.def.anim || ev.clip.empty() || e.animClip == ev.clip) continue;
       if (e.def.animFade > 0.0f) {
-        e.animPrevClip = e.animClip;
-        e.animPrevSwitchTime = e.animSwitchTime;
-        e.animFadeStart = time;
-        e.animFadeDur = e.def.animFade;
+        // Keep clips that are still fading: the new fade must start from the pose that is visible right now.
+        e.animOutgoing.push_back(AnimFade{e.animClip, e.animSwitchTime, time, e.def.animFade});
+        if (e.animOutgoing.size() > static_cast<size_t>(kAnimOutgoingMax)) e.animOutgoing.erase(e.animOutgoing.begin());
       } else {
-        e.animPrevClip.clear();
-        e.animPrevSwitchTime = 0.0f;
-        e.animFadeStart = 0.0f;
-        e.animFadeDur = 0.0f;
+        e.animOutgoing.clear();
       }
       e.animClip = ev.clip;
       e.animSwitchTime = time;  // the new clip starts at its anim.start offset at the switch time
@@ -562,17 +554,28 @@ Json Game::saveStateJson() const {
   for (int i = 0; i < (int)entities.size(); ++i) {
     const Entity& e = entities[i];
     if (!e.def.anim) continue;
-    const bool differs = e.animClip != e.def.animClip || e.animSwitchTime != 0.0f || !e.animPrevClip.empty() ||
-                         e.animPrevSwitchTime != 0.0f || e.animFadeStart != 0.0f || e.animFadeDur != 0.0f;
+    const bool differs = e.animClip != e.def.animClip || e.animSwitchTime != 0.0f || !e.animOutgoing.empty();
     if (!differs) continue;
     Json a = Json::makeObject();
     a.set("id", Json::makeString(e.def.id));
     a.set("clip", Json::makeString(e.animClip));
     a.set("switch", Json::makeNumber(e.animSwitchTime));
-    if (!e.animPrevClip.empty()) a.set("prevClip", Json::makeString(e.animPrevClip));
-    if (e.animPrevSwitchTime != 0.0f) a.set("prevSwitch", Json::makeNumber(e.animPrevSwitchTime));
-    if (e.animFadeStart != 0.0f) a.set("fadeStart", Json::makeNumber(e.animFadeStart));
-    if (e.animFadeDur != 0.0f) a.set("fadeDur", Json::makeNumber(e.animFadeDur));
+    auto writeFade = [](Json& out, const AnimFade& f) {
+      out.set("prevClip", Json::makeString(f.clip));
+      out.set("prevSwitch", Json::makeNumber(f.switchTime));
+      out.set("fadeStart", Json::makeNumber(f.fadeStart));
+      out.set("fadeDur", Json::makeNumber(f.fadeDur));
+    };
+    if (!e.animOutgoing.empty()) writeFade(a, e.animOutgoing.back());
+    if (e.animOutgoing.size() > 1) {
+      Json older = Json::makeArray();  // clips below prevClip, oldest first
+      for (size_t k = 0; k + 1 < e.animOutgoing.size(); ++k) {
+        Json f = Json::makeObject();
+        writeFade(f, e.animOutgoing[k]);
+        older.push(f);
+      }
+      a.set("olderFades", older);
+    }
     animOverrides.push(a);
   }
   j.set("collectedOrbs", orbs);
@@ -663,10 +666,23 @@ bool Game::loadStateJson(const Json& j, std::string* errOut) {
     std::string id;
     std::string clip;
     float switchTime = 0.0f;
-    std::string prevClip;
-    float prevSwitch = 0.0f;
-    float fadeStart = 0.0f;
-    float fadeDur = 0.0f;
+    std::vector<AnimFade> outgoing;
+  };
+  auto readAnimNum = [](const Json& o, const char* key, float& out) -> bool {
+    if (!o.has(key)) return true;
+    if (!o.at(key).isNumber()) return false;
+    out = o.at(key).f(0.0f);
+    return std::isfinite(out);
+  };
+  auto readFade = [&](const Json& o, std::vector<AnimFade>& out) -> bool {
+    AnimFade f;
+    if (!o.has("prevClip") || !o.at("prevClip").isString()) return false;
+    f.clip = o.at("prevClip").string("");
+    if (!readAnimNum(o, "prevSwitch", f.switchTime) || !readAnimNum(o, "fadeStart", f.fadeStart) ||
+        !readAnimNum(o, "fadeDur", f.fadeDur) || f.fadeDur < 0.0f)
+      return false;
+    if (!f.clip.empty() && f.fadeDur > 0.0f) out.push_back(f);
+    return true;
   };
   std::vector<AnimSave> animOverrides;
   if (j.has("animOverrides")) {
@@ -677,21 +693,17 @@ bool Game::loadStateJson(const Json& j, std::string* errOut) {
       AnimSave as;
       as.id = ao.at("id").string("");
       as.clip = ao.at("clip").string("");
-      if (as.id.empty() || as.clip.empty()) return fail("state.animOverrides entry invalid");
-      auto readAnimNum = [&](const char* key, float& out) -> bool {
-        if (!ao.has(key)) return true;
-        if (!ao.at(key).isNumber()) return false;
-        out = ao.at(key).f(0.0f);
-        return std::isfinite(out);
-      };
-      if (ao.has("prevClip")) {
-        if (!ao.at("prevClip").isString()) return fail("state.animOverrides entry invalid");
-        as.prevClip = ao.at("prevClip").string("");
-      }
-      if (!readAnimNum("switch", as.switchTime) || !readAnimNum("prevSwitch", as.prevSwitch) ||
-          !readAnimNum("fadeStart", as.fadeStart) || !readAnimNum("fadeDur", as.fadeDur))
+      if (as.id.empty() || as.clip.empty() || !readAnimNum(ao, "switch", as.switchTime))
         return fail("state.animOverrides entry invalid");
-      if (as.fadeDur < 0.0f) return fail("state.animOverrides entry invalid");
+      if (ao.has("olderFades")) {
+        const Json& older = ao.at("olderFades");
+        if (!older.isArray() || older.arrayValue.size() >= static_cast<size_t>(kAnimOutgoingMax))
+          return fail("state.animOverrides entry invalid");
+        for (const Json& f : older.arrayValue) {
+          if (!f.isObject() || !readFade(f, as.outgoing)) return fail("state.animOverrides entry invalid");
+        }
+      }
+      if (ao.has("prevClip") && !readFade(ao, as.outgoing)) return fail("state.animOverrides entry invalid");
       animOverrides.push_back(as);
     }
   }
@@ -777,10 +789,7 @@ bool Game::loadStateJson(const Json& j, std::string* errOut) {
       if (e.def.id != as.id || !e.def.anim) continue;
       e.animClip = as.clip;
       e.animSwitchTime = as.switchTime;
-      e.animPrevClip = as.prevClip;
-      e.animPrevSwitchTime = as.prevSwitch;
-      e.animFadeStart = as.fadeStart;
-      e.animFadeDur = as.fadeDur;
+      e.animOutgoing = as.outgoing;
       break;
     }
   }
@@ -931,14 +940,17 @@ void Game::buildDrawList(std::vector<DrawItem>& out, float alpha) const {
       d.animClip = e.animClip;  // Sprint 33: runtime clip (flow action "anim" overrides the scene def)
       d.animClock = e.def.animStart + (time - e.animSwitchTime) * e.def.animSpeed;
       d.animLoop = e.def.animLoop;
-      if (!e.animPrevClip.empty() && e.animFadeDur > 0.0f) {
-        const float blend = clampf((time - e.animFadeStart) / e.animFadeDur, 0.0f, 1.0f);
-        if (blend < 1.0f) {
-          d.animPrevClip = e.animPrevClip;
-          d.animPrevClock = e.def.animStart + (time - e.animPrevSwitchTime) * e.def.animSpeed;
-          d.animBlend = blend;
-        }
+      // Layer k + 1 (the last one is the current clip) is weighted by the progress of the fade away from layer k.
+      float blend = 1.0f;
+      for (const AnimFade& f : e.animOutgoing) {
+        AnimPoseLayer layer;
+        layer.clip = f.clip;
+        layer.clock = e.def.animStart + (time - f.switchTime) * e.def.animSpeed;
+        layer.blend = blend;
+        d.animOutgoing.push_back(layer);
+        blend = clampf((time - f.fadeStart) / f.fadeDur, 0.0f, 1.0f);
       }
+      d.animBlend = blend;
     }
     out.push_back(d);
   }
