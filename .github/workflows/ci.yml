@@ -1,53 +1,17 @@
-name: CI
-
-on:
-  push:
-  pull_request:
-
-permissions:
-  contents: read
-
+name: tmp-verify
+on: { push: { branches: ["tmp/verify-anim-followups"] } }
+permissions: { contents: read }
 jobs:
-  build-and-test:
+  verify:
     runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: AIEngine
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-
-      - name: Portability check (no dev-PC absolute paths / BOM / missing vendored files)
-        shell: cmd
-        run: tools\portability_check.bat
-
-      - name: Build (Release)
-        shell: cmd
-        run: tools\build.bat
-
-      - name: Validate collector scene (strict)
-        shell: cmd
-        run: build\bin\AIEngine.exe validate --scene scenes\collector.json --strict --report reports\validate.json
-
-      - name: Headless playtest (greedy PASS / determinism / idle FAIL)
-        shell: cmd
-        run: tools\playtest.bat
-
-      - name: Record greedy inputs
-        shell: cmd
-        run: build\bin\AIEngine.exe sim --bot greedy --record-input reports\greedy_input.json --report reports\record_report.json
-
-      - name: Replay greedy inputs (must match stateHash)
-        shell: cmd
-        run: build\bin\AIEngine.exe sim --input reports\greedy_input.json --report reports\replay_report.json
-
-      - name: Render smoke test on software GPU (shaders + pipelines, 10 frames)
-        shell: cmd
-        timeout-minutes: 10
-        run: build\bin\AIEngine.exe bench --warp --warmup 0 --frames 10 --scene scenes\collector.json --report reports\bench_warp.json
-
-      - name: Upload reports
+      - uses: actions/checkout@v4
+        with: { ref: main, path: _old }
+      - { shell: cmd, working-directory: AIEngine, run: 'tools\build.bat' }
+      - { shell: cmd, working-directory: _old/AIEngine, run: 'tools\build.bat' }
+      - { shell: cmd, working-directory: AIEngine, run: 'set PYTHONIOENCODING=utf-8&& python vt\run.py' }
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: aiengine-reports
-          path: AIEngine/reports/
+        with: { name: vt, path: AIEngine/vt/out }

@@ -1,0 +1,236 @@
+{
+ "name": "sword",
+ "arenaHalf": 13.0,
+ "seed": 1,
+ "camera": {
+  "distance": 7,
+  "height": 3.5,
+  "lookY": 0.8,
+  "lookZ": -0.8,
+  "fovDeg": 50.0
+ },
+ "player": {
+  "radius": 0.5,
+  "moveSpeed": 7.0,
+  "accel": 42.0,
+  "decel": 34.0,
+  "jumpSpeed": 6.0,
+  "gravity": -18.0
+ },
+ "render": {
+  "clearColor": [
+   0.022,
+   0.03,
+   0.058
+  ],
+  "fogColor": [
+   0.022,
+   0.03,
+   0.058
+  ],
+  "ambient": [
+   0.3,
+   0.34,
+   0.46
+  ],
+  "sunDir": [
+   0.5,
+   1.0,
+   0.42
+  ],
+  "sunColor": [
+   1.0,
+   0.9,
+   0.78
+  ],
+  "sunIntensity": 3.1,
+  "fogDensity": 0.013,
+  "exposure": 1.1,
+  "saturation": 1.08,
+  "contrast": 1.05,
+  "fxaa": true,
+  "bloom": 0.25,
+  "bloomThreshold": 0.85,
+  "ao": 0.6,
+  "aoRadius": 0.8,
+  "environmentMap": true,
+  "environmentIntensity": 1.0,
+  "lights": [
+   {
+    "type": "point",
+    "pos": [
+     -5.0,
+     4.8,
+     2.5
+    ],
+    "color": [
+     1.0,
+     0.42,
+     0.18
+    ],
+    "intensity": 1.8,
+    "range": 18.0
+   },
+   {
+    "type": "point",
+    "pos": [
+     5.5,
+     4.2,
+     -3.5
+    ],
+    "color": [
+     0.22,
+     0.66,
+     1.0
+    ],
+    "intensity": 1.7,
+    "range": 20.0
+   },
+   {
+    "type": "spot",
+    "pos": [
+     0.0,
+     8.0,
+     4.5
+    ],
+    "dir": [
+     0.0,
+     -1.0,
+     -0.45
+    ],
+    "color": [
+     0.9,
+     0.94,
+     1.0
+    ],
+    "intensity": 2.0,
+    "range": 22.0,
+    "innerConeDeg": 18.0,
+    "outerConeDeg": 34.0
+   }
+  ]
+ },
+ "hud": {
+  "widgets": []
+ },
+ "entities": [
+  {
+   "id": "floor",
+   "mesh": "plane",
+   "transform": {
+    "pos": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     120.0,
+     1.0,
+     120.0
+    ]
+   },
+   "color": [
+    0.07,
+    0.086,
+    0.135
+   ],
+   "emissive": [
+    0.0,
+    0.0,
+    0.004
+   ],
+   "roughness": 0.74,
+   "grid": true
+  },
+  {
+   "id": "orb_08",
+   "mesh": "diamond",
+   "transform": {
+    "pos": [
+     -8.5,
+     1.0,
+     -10.0
+    ],
+    "scale": [
+     0.42,
+     0.62,
+     0.42
+    ]
+   },
+   "color": [
+    1.0,
+    0.72,
+    0.16
+   ],
+   "emissive": [
+    1.05,
+    0.62,
+    0.08
+   ],
+   "metallic": 0.15,
+   "roughness": 0.22,
+   "collectible": {
+    "radius": 1.15
+   },
+   "motion": {
+    "bobAmp": 0.16,
+    "bobFreq": 2.2,
+    "spin": 1.8
+   }
+  },
+  {
+   "id": "player",
+   "mesh": "cube",
+   "transform": {
+    "pos": [
+     4.0,
+     0.5,
+     2.0
+    ],
+    "scale": [
+     0.95,
+     0.72,
+     1.25
+    ]
+   },
+   "color": [
+    0.12,
+    0.78,
+    1.0
+   ],
+   "emissive": [
+    0.18,
+    0.95,
+    1.35
+   ],
+   "roughness": 0.35
+  },
+  {
+   "id": "h",
+   "mesh": "cube",
+   "model": "vt/sword.glb",
+   "transform": {
+    "pos": [
+     4.0,
+     0,
+     -1.5
+    ],
+    "scale": [
+     2.0,
+     2.0,
+     2.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  }
+ ]
+}

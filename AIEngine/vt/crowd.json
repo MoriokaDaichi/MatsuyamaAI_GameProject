@@ -1,0 +1,1289 @@
+{
+ "name": "crowd",
+ "arenaHalf": 13.0,
+ "seed": 1,
+ "camera": {
+  "distance": 7,
+  "height": 3.5,
+  "lookY": 0.8,
+  "lookZ": -0.8,
+  "fovDeg": 50.0
+ },
+ "player": {
+  "radius": 0.5,
+  "moveSpeed": 7.0,
+  "accel": 42.0,
+  "decel": 34.0,
+  "jumpSpeed": 6.0,
+  "gravity": -18.0
+ },
+ "render": {
+  "clearColor": [
+   0.022,
+   0.03,
+   0.058
+  ],
+  "fogColor": [
+   0.022,
+   0.03,
+   0.058
+  ],
+  "ambient": [
+   0.3,
+   0.34,
+   0.46
+  ],
+  "sunDir": [
+   0.5,
+   1.0,
+   0.42
+  ],
+  "sunColor": [
+   1.0,
+   0.9,
+   0.78
+  ],
+  "sunIntensity": 3.1,
+  "fogDensity": 0.013,
+  "exposure": 1.1,
+  "saturation": 1.08,
+  "contrast": 1.05,
+  "fxaa": true,
+  "bloom": 0.25,
+  "bloomThreshold": 0.85,
+  "ao": 0.6,
+  "aoRadius": 0.8,
+  "environmentMap": true,
+  "environmentIntensity": 1.0,
+  "lights": [
+   {
+    "type": "point",
+    "pos": [
+     -5.0,
+     4.8,
+     2.5
+    ],
+    "color": [
+     1.0,
+     0.42,
+     0.18
+    ],
+    "intensity": 1.8,
+    "range": 18.0
+   },
+   {
+    "type": "point",
+    "pos": [
+     5.5,
+     4.2,
+     -3.5
+    ],
+    "color": [
+     0.22,
+     0.66,
+     1.0
+    ],
+    "intensity": 1.7,
+    "range": 20.0
+   },
+   {
+    "type": "spot",
+    "pos": [
+     0.0,
+     8.0,
+     4.5
+    ],
+    "dir": [
+     0.0,
+     -1.0,
+     -0.45
+    ],
+    "color": [
+     0.9,
+     0.94,
+     1.0
+    ],
+    "intensity": 2.0,
+    "range": 22.0,
+    "innerConeDeg": 18.0,
+    "outerConeDeg": 34.0
+   }
+  ]
+ },
+ "hud": {
+  "widgets": []
+ },
+ "entities": [
+  {
+   "id": "floor",
+   "mesh": "plane",
+   "transform": {
+    "pos": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     120.0,
+     1.0,
+     120.0
+    ]
+   },
+   "color": [
+    0.07,
+    0.086,
+    0.135
+   ],
+   "emissive": [
+    0.0,
+    0.0,
+    0.004
+   ],
+   "roughness": 0.74,
+   "grid": true
+  },
+  {
+   "id": "orb_08",
+   "mesh": "diamond",
+   "transform": {
+    "pos": [
+     -8.5,
+     1.0,
+     -10.0
+    ],
+    "scale": [
+     0.42,
+     0.62,
+     0.42
+    ]
+   },
+   "color": [
+    1.0,
+    0.72,
+    0.16
+   ],
+   "emissive": [
+    1.05,
+    0.62,
+    0.08
+   ],
+   "metallic": 0.15,
+   "roughness": 0.22,
+   "collectible": {
+    "radius": 1.15
+   },
+   "motion": {
+    "bobAmp": 0.16,
+    "bobFreq": 2.2,
+    "spin": 1.8
+   }
+  },
+  {
+   "id": "player",
+   "mesh": "cube",
+   "transform": {
+    "pos": [
+     4.0,
+     0.5,
+     2.0
+    ],
+    "scale": [
+     0.95,
+     0.72,
+     1.25
+    ]
+   },
+   "color": [
+    0.12,
+    0.78,
+    1.0
+   ],
+   "emissive": [
+    0.18,
+    0.95,
+    1.35
+   ],
+   "roughness": 0.35
+  },
+  {
+   "id": "h0",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     -1.0,
+     0,
+     -6.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h1",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     0.10000000000000009,
+     0,
+     -6.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h2",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     1.2000000000000002,
+     0,
+     -6.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h3",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     2.3000000000000003,
+     0,
+     -6.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h4",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     3.4000000000000004,
+     0,
+     -6.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h5",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     4.5,
+     0,
+     -6.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h6",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     5.6000000000000005,
+     0,
+     -6.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h7",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     6.700000000000001,
+     0,
+     -6.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h8",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     7.800000000000001,
+     0,
+     -6.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h9",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     8.9,
+     0,
+     -6.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h10",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     -1.0,
+     0,
+     -4.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h11",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     0.10000000000000009,
+     0,
+     -4.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h12",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     1.2000000000000002,
+     0,
+     -4.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h13",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     2.3000000000000003,
+     0,
+     -4.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h14",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     3.4000000000000004,
+     0,
+     -4.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h15",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     4.5,
+     0,
+     -4.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h16",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     5.6000000000000005,
+     0,
+     -4.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h17",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     6.700000000000001,
+     0,
+     -4.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h18",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     7.800000000000001,
+     0,
+     -4.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h19",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     8.9,
+     0,
+     -4.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h20",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     -1.0,
+     0,
+     -3.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h21",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     0.10000000000000009,
+     0,
+     -3.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h22",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     1.2000000000000002,
+     0,
+     -3.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h23",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     2.3000000000000003,
+     0,
+     -3.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h24",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     3.4000000000000004,
+     0,
+     -3.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h25",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     4.5,
+     0,
+     -3.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h26",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     5.6000000000000005,
+     0,
+     -3.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h27",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     6.700000000000001,
+     0,
+     -3.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h28",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     7.800000000000001,
+     0,
+     -3.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h29",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     8.9,
+     0,
+     -3.0
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h30",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     -1.0,
+     0,
+     -1.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h31",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     0.10000000000000009,
+     0,
+     -1.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h32",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     1.2000000000000002,
+     0,
+     -1.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h33",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     2.3000000000000003,
+     0,
+     -1.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h34",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     3.4000000000000004,
+     0,
+     -1.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h35",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     4.5,
+     0,
+     -1.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h36",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     5.6000000000000005,
+     0,
+     -1.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h37",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     6.700000000000001,
+     0,
+     -1.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h38",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     7.800000000000001,
+     0,
+     -1.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  },
+  {
+   "id": "h39",
+   "mesh": "cube",
+   "model": "assets/models/humanoid.glb",
+   "transform": {
+    "pos": [
+     8.9,
+     0,
+     -1.5
+    ],
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "anim": {
+    "clip": "Walk",
+    "loop": true,
+    "fade": 0
+   }
+  }
+ ]
+}
