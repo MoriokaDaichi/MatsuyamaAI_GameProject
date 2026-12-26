@@ -4639,6 +4639,14 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     cmd->SetGraphicsRootSignature(rootSig_.Get());
     cmd->SetGraphicsRootConstantBufferView(0, cbAddr);
     cmd->SetGraphicsRootShaderResourceView(8, instanceAddr);
+    {
+      // Sprint 36: ShadowSkinVSMain reads the GPU-skinned vertices (t18) from the per-slot param12 table.
+      if (!gpuSkinInstances.empty()) {
+        ID3D12DescriptorHeap* shadowHeaps[] = {srvHeap_.Get()};
+        cmd->SetDescriptorHeaps(1, shadowHeaps);
+        cmd->SetGraphicsRootDescriptorTable(12, extraSrvGpu(slot * kExtraSrvPerSlot));
+      }
+    }
     cmd->SetPipelineState(shadowPso_.Get());
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     bool curSkinPso = false;
@@ -4789,6 +4797,14 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     cmd->SetGraphicsRootSignature(rootSig_.Get());
     cmd->SetGraphicsRootConstantBufferView(0, cbAddr);
     cmd->SetGraphicsRootShaderResourceView(8, instanceAddr);
+    {
+      // Sprint 36: SkinDepthVSMain reads the GPU-skinned vertices (t18) from the per-slot param12 table.
+      if (!gpuSkinInstances.empty()) {
+        ID3D12DescriptorHeap* depthHeaps[] = {srvHeap_.Get()};
+        cmd->SetDescriptorHeaps(1, depthHeaps);
+        cmd->SetGraphicsRootDescriptorTable(12, extraSrvGpu(slot * kExtraSrvPerSlot));
+      }
+    }
     cmd->SetPipelineState(depthPrepassPso_.Get());
     bool curSkinPso = false;
     auto useSkinPso = [&](const bool skin) {
