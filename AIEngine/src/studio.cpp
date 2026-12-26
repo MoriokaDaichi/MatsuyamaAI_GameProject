@@ -443,6 +443,33 @@ struct CachedTexture {
   Microsoft::WRL::ComPtr<ID3D12Resource> resource;
 };
 
+// Sprint 34: viewport transform gizmo modes (Move / Rotate / Scale while stopped).
+enum class GizmoMode : int { Move = 0, Rotate = 1, Scale = 2 };
+
+static constexpr int kGizmoNoHandle = -1;
+static constexpr int kGizmoRingSegments = 48;
+static constexpr float kGizmoAxisHitPx = 9.0f;
+static constexpr float kGizmoScaleMin = 0.01f;
+static constexpr float kGizmoScaleMax = 200.0f;
+static constexpr float kGizmoRingRadiusScale = 0.95f;
+static constexpr float kGizmoLabelTopPad = 48.0f;  // keep the gizmo label clear of the top-center mode bar
+static constexpr float kGizmoPi = 3.14159265358979323846f;
+static constexpr float kGizmoTwoPi = 2.0f * kGizmoPi;
+
+// Wraps an angle in degrees to [-180, 180) (matches the inspector's yawDeg slider range).
+static float wrapDegrees180(const float deg) {
+  float w = std::fmod(deg + 180.0f, 360.0f);
+  if (w < 0.0f) w += 360.0f;
+  return w - 180.0f;
+}
+
+// Wraps an angle difference in radians to [-pi, pi).
+static float wrapRadiansPi(const float rad) {
+  float w = std::fmod(rad + kGizmoPi, kGizmoTwoPi);
+  if (w < 0.0f) w += kGizmoTwoPi;
+  return w - kGizmoPi;
+}
+
 struct StudioState {
   // ---- scene / simulation
   std::string scenePath;   // absolute path of the open scene
@@ -497,6 +524,16 @@ struct StudioState {
   float camPitch = 0.62f;
   float camDist = 26.0f;
   Vec3 camPivot{0.0f, 1.0f, 0.0f};
+
+  // ---- Sprint 34: viewport transform gizmo state (default stays Move)
+  GizmoMode gizmoMode = GizmoMode::Move;
+  int gizmoDragHandle = kGizmoNoHandle;  // dragging handle: Move/Scale 0=X 1=Y 2=Z, Rotate 1=Y ring
+  int gizmoDragEntity = -1;              // selected entity index when the drag started
+  float gizmoDragAngle = 0.0f;           // last pointer angle around the Y ring (radians)
+  float gizmoDragAlong = 0.0f;           // accumulated screen pixels along the dragged scale axis
+  Vec3 gizmoDragStartPos{0.0f, 0.0f, 0.0f};   // transform captured when the drag started (restored on cancel)
+  Vec3 gizmoDragStartScale{1.0f, 1.0f, 1.0f};
+  float gizmoDragStartYawDeg = 0.0f;
 
   // ---- hierarchy
   char hierFilter[64]{};
@@ -1158,21 +1195,143 @@ static void drawColliderOverlay(StudioState& st, ImDrawList* dl, const CameraSta
   }
 }
 
-// Sprint 31: simple translate gizmo for the selected entity in the stopped editor camera.
-// Draws X/Y/Z axis handles and lets the user left-drag a handle to move the entity on that world axis.
-static void drawTranslateGizmo(StudioState& st, ImDrawList* dl, const ImVec2& imgScreen, float w, float h, float aspect,
-                               bool hovered) {
-  static int dragAxis = -1;
-  static int dragEntity = -1;
+// ============================================================================
+// Viewport transform gizmo (Sprint 31 move / Sprint 34 move, rotate, scale)
+// ============================================================================
+
+static const char* const kGizmoModeLabels[3] = {"移動", "回転", "スケール"};
+static const char* const kGizmoModeKeys[3] = {"W", "E", "R"};
+
+struct GizmoModeBarLayout {
+  ImVec2 barMin{};
+  ImVec2 barMax{};
+  ImVec2 btnMin[3]{};
+  ImVec2 btnMax[3]{};
+};
+
+// Compact top-center selector geometry. Shared by the hit test in drawViewport (to keep double-click focus and
+// drag starts from firing under the bar) and by drawGizmoModeBar.
+static GizmoModeBarLayout computeGizmoModeBarLayout(const ImVec2& imgScreen, const float w) {
+  GizmoModeBarLayout l{};
+  const float padX = UI(9.0f);
+  const float gap = UI(4.0f);
+  const float barPad = UI(3.0f);
+  const float btnH = ImGui::GetTextLineHeight() + UI(8.0f);
+  float widths[3]{};
+  float total = barPad * 2.0f + gap * 2.0f;
+  for (int i = 0; i < 3; ++i) {
+    widths[i] = ImGui::CalcTextSize(kGizmoModeLabels[i]).x + ImGui::CalcTextSize(kGizmoModeKeys[i]).x + padX * 2.0f +
+                UI(10.0f);
+    total += widths[i];
+  }
+  l.barMin = ImVec2(imgScreen.x + (w - total) * 0.5f, imgScreen.y + UI(8.0f));
+  l.barMax = ImVec2(l.barMin.x + total, l.barMin.y + btnH + barPad * 2.0f);
+  float bx = l.barMin.x + barPad;
+  for (int i = 0; i < 3; ++i) {
+    l.btnMin[i] = ImVec2(bx, l.barMin.y + barPad);
+    l.btnMax[i] = ImVec2(bx + widths[i], l.barMin.y + barPad + btnH);
+    bx += widths[i] + gap;
+  }
+  return l;
+}
+
+static void resetGizmoDrag(StudioState& st) {
+  st.gizmoDragHandle = kGizmoNoHandle;
+  st.gizmoDragEntity = -1;
+}
+
+// Cancels the active drag and restores the transform captured when it started (Escape / right-click / mode change).
+// Edits are applied live during the drag, so cancelling has to put pos / scale / yawDeg back.
+static void cancelGizmoDrag(StudioState& st) {
+  if (st.gizmoDragHandle != kGizmoNoHandle && st.gizmoDragEntity == st.selected && st.selected >= 0 &&
+      st.selected < static_cast<int>(st.sceneDef.entities.size())) {
+    EntityDef& ed = st.sceneDef.entities[static_cast<size_t>(st.selected)];
+    const Vec3& p0 = st.gizmoDragStartPos;
+    const Vec3& s0 = st.gizmoDragStartScale;
+    if (ed.pos.x != p0.x || ed.pos.y != p0.y || ed.pos.z != p0.z || ed.scale.x != s0.x || ed.scale.y != s0.y ||
+        ed.scale.z != s0.z || ed.yawDeg != st.gizmoDragStartYawDeg) {
+      ed.pos = p0;
+      ed.scale = s0;
+      ed.yawDeg = st.gizmoDragStartYawDeg;
+      applySceneEdit(st);
+      st.dirty = true;
+      st.contentDirty = true;
+    }
+  }
+  resetGizmoDrag(st);
+}
+
+// Squared distance from p to segment [a, b] in screen pixels (axis / ring handle hit tests).
+static float segmentDistSq(const ImVec2& p, const ImVec2& a, const ImVec2& b) {
+  const float sx = b.x - a.x;
+  const float sy = b.y - a.y;
+  const float len2 = sx * sx + sy * sy;
+  if (len2 <= 1e-6f) {
+    const float dx = p.x - a.x;
+    const float dy = p.y - a.y;
+    return dx * dx + dy * dy;
+  }
+  const float t = std::clamp(((p.x - a.x) * sx + (p.y - a.y) * sy) / len2, 0.0f, 1.0f);
+  const float qx = a.x + sx * t - p.x;
+  const float qy = a.y + sy * t - p.y;
+  return qx * qx + qy * qy;
+}
+
+// Draws the mode selector and handles clicks / W, E, R shortcuts while the viewport is hovered.
+static void drawGizmoModeBar(StudioState& st, ImDrawList* dl, const GizmoModeBarLayout& l, const bool viewportHovered) {
+  ImGuiIO& io = ImGui::GetIO();
+  const GizmoMode prevMode = st.gizmoMode;
+  const float padX = UI(9.0f);
+  auto inside = [&](const int i) {
+    return viewportHovered && io.MousePos.x >= l.btnMin[i].x && io.MousePos.x <= l.btnMax[i].x &&
+           io.MousePos.y >= l.btnMin[i].y && io.MousePos.y <= l.btnMax[i].y;
+  };
+  // Keyboard shortcuts W / E / R while the viewport is hovered (no text field, popup or modifier active).
+  const bool popupOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+  if (viewportHovered && !io.WantTextInput && !ImGui::IsAnyItemActive() && !popupOpen && !io.KeyCtrl && !io.KeyAlt &&
+      !io.KeyShift && !io.KeySuper) {
+    if (ImGui::IsKeyPressed(ImGuiKey_W, false)) st.gizmoMode = GizmoMode::Move;
+    else if (ImGui::IsKeyPressed(ImGuiKey_E, false)) st.gizmoMode = GizmoMode::Rotate;
+    else if (ImGui::IsKeyPressed(ImGuiKey_R, false)) st.gizmoMode = GizmoMode::Scale;
+  }
+  if (viewportHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    for (int i = 0; i < 3; ++i) {
+      if (inside(i)) st.gizmoMode = static_cast<GizmoMode>(i);
+    }
+  }
+  if (st.gizmoMode != prevMode) cancelGizmoDrag(st);
+
+  dl->AddRectFilled(l.barMin, l.barMax, IM_COL32(10, 12, 16, 205), UI(4.0f));
+  dl->AddRect(l.barMin, l.barMax, IM_COL32(255, 255, 255, 28), UI(4.0f));
+  for (int i = 0; i < 3; ++i) {
+    const bool activeMode = static_cast<int>(st.gizmoMode) == i;
+    if (activeMode) {
+      dl->AddRectFilled(l.btnMin[i], l.btnMax[i], IM_COL32(42, 110, 200, 255), UI(3.0f));
+    } else if (inside(i)) {
+      dl->AddRectFilled(l.btnMin[i], l.btnMax[i], IM_COL32(38, 44, 56, 235), UI(3.0f));
+    }
+    const float textY = l.btnMin[i].y + (l.btnMax[i].y - l.btnMin[i].y - ImGui::GetTextLineHeight()) * 0.5f;
+    dl->AddText(ImVec2(l.btnMin[i].x + padX, textY),
+                activeMode ? IM_COL32(255, 255, 255, 255) : IM_COL32(222, 228, 238, 255), kGizmoModeLabels[i]);
+    const float keyW = ImGui::CalcTextSize(kGizmoModeKeys[i]).x;
+    dl->AddText(ImVec2(l.btnMax[i].x - padX - keyW, textY),
+                activeMode ? IM_COL32(210, 228, 255, 255) : IM_COL32(140, 150, 165, 255), kGizmoModeKeys[i]);
+  }
+}
+
+// Gizmo for the selected entity in the stopped editor camera.
+//   Move   : drag the X/Y/Z axis arrows to edit transform.pos.
+//   Rotate : drag the Y ring around the entity to edit transform.yawDeg (the scene schema only has Y rotation).
+//   Scale  : drag the X/Y/Z box handles to edit transform.scale on that world axis (kGizmoScaleMin..kGizmoScaleMax).
+// Left-button release commits the drag; Escape / right-click cancels it and restores the drag-start transform.
+// Selection changes, deselection and play mode reset the drag state.
+static void drawGizmo(StudioState& st, ImDrawList* dl, const ImVec2& imgScreen, float w, float h, float aspect,
+                      const bool hovered) {
   if (st.playMode != 0 || st.selected < 0 || st.selected >= static_cast<int>(st.sceneDef.entities.size())) {
-    dragAxis = -1;
-    dragEntity = -1;
+    resetGizmoDrag(st);
     return;
   }
-  if (dragEntity != st.selected) {
-    dragAxis = -1;
-    dragEntity = st.selected;
-  }
+  if (st.gizmoDragEntity != st.selected) resetGizmoDrag(st);
   using namespace DirectX;
   CameraState cam;
   cam.eye = vadd(st.camPivot, Vec3(std::cos(st.camPitch) * std::sin(st.camYaw), std::sin(st.camPitch),
@@ -1183,6 +1342,7 @@ static void drawTranslateGizmo(StudioState& st, ImDrawList* dl, const ImVec2& im
                                          XMVectorSet(cam.target.x, cam.target.y, cam.target.z, 1.0f),
                                          XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f));
   const XMMATRIX proj = XMMatrixPerspectiveFovRH(XMConvertToRadians(cam.fovDeg), aspect, 0.1f, 250.0f);
+  const XMMATRIX invViewProj = XMMatrixInverse(nullptr, view * proj);
   auto project = [&](const Vec3& p, ImVec2& out) -> bool {
     const XMFLOAT3 fp{p.x, p.y, p.z};
     XMFLOAT3 v{};
@@ -1193,71 +1353,245 @@ static void drawTranslateGizmo(StudioState& st, ImDrawList* dl, const ImVec2& im
     out = ImVec2(imgScreen.x + (n.x * 0.5f + 0.5f) * w, imgScreen.y + (1.0f - (n.y * 0.5f + 0.5f)) * h);
     return true;
   };
+  // Intersects the mouse ray with the horizontal plane y = planeY (used by the Y rotation ring drag).
+  auto pointerOnPlaneY = [&](const ImVec2& p, const float planeY, Vec3& out) -> bool {
+    const float nx = (p.x - imgScreen.x) / w * 2.0f - 1.0f;
+    const float ny = 1.0f - (p.y - imgScreen.y) / h * 2.0f;
+    XMFLOAT3 a{};
+    XMFLOAT3 b{};
+    XMStoreFloat3(&a, XMVector3TransformCoord(XMVectorSet(nx, ny, 0.0f, 1.0f), invViewProj));
+    XMStoreFloat3(&b, XMVector3TransformCoord(XMVectorSet(nx, ny, 1.0f, 1.0f), invViewProj));
+    const float dy = b.y - a.y;
+    if (std::fabs(dy) < 1e-6f) return false;
+    const float t = (planeY - a.y) / dy;
+    if (t <= 0.0f) return false;
+    out = Vec3{a.x + (b.x - a.x) * t, planeY, a.z + (b.z - a.z) * t};
+    return true;
+  };
+
   EntityDef& ed = st.sceneDef.entities[static_cast<size_t>(st.selected)];
   const float axisLen = clampf(st.camDist * 0.10f, 0.4f, 2.5f);
   const Vec3 axes[3] = {Vec3(1.0f, 0.0f, 0.0f), Vec3(0.0f, 1.0f, 0.0f), Vec3(0.0f, 0.0f, 1.0f)};
   const ImU32 cols[3] = {IM_COL32(245, 80, 80, 255), IM_COL32(90, 225, 100, 255), IM_COL32(90, 150, 255, 255)};
   ImVec2 o{};
   if (!project(ed.pos, o)) {
-    dragAxis = -1;
+    resetGizmoDrag(st);
     return;
   }
+  ImGuiIO& io = ImGui::GetIO();
+  const float thickness = std::max(2.0f, 2.2f * g_uiScale);
+  const float hitPx = kGizmoAxisHitPx * g_uiScale;
+  const float hitD2 = hitPx * hitPx;
+  const bool rotateMode = st.gizmoMode == GizmoMode::Rotate;
+
+  // Axis handles (Move / Scale): origin -> pos + axis * axisLen.
   ImVec2 ends[3]{};
   bool ok[3] = {false, false, false};
-  const float thickness = std::max(2.0f, 2.2f * g_uiScale);
-  for (int i = 0; i < 3; ++i) {
-    ok[i] = project(Vec3{ed.pos.x + axes[i].x * axisLen, ed.pos.y + axes[i].y * axisLen, ed.pos.z + axes[i].z * axisLen},
-                    ends[i]);
-    if (!ok[i]) continue;
-    const ImU32 col = (dragAxis == i) ? IM_COL32(255, 255, 255, 255) : cols[i];
-    dl->AddLine(o, ends[i], col, thickness);
-    dl->AddCircleFilled(ends[i], 5.0f * g_uiScale, col);
+  if (!rotateMode) {
+    for (int i = 0; i < 3; ++i) {
+      ok[i] = project(
+          Vec3{ed.pos.x + axes[i].x * axisLen, ed.pos.y + axes[i].y * axisLen, ed.pos.z + axes[i].z * axisLen},
+          ends[i]);
+    }
   }
-  ImGuiIO& io = ImGui::GetIO();
-  if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-    float bestDist = 1e9f;
-    int bestAxis = -1;
+  // Y rotation ring: horizontal circle around the entity, plus a knob on the camera-facing side.
+  ImVec2 ring[kGizmoRingSegments]{};
+  bool ringOk[kGizmoRingSegments] = {};
+  ImVec2 knob{};
+  bool knobOk = false;
+  const float ringRadius = axisLen * kGizmoRingRadiusScale;
+  if (rotateMode) {
+    for (int i = 0; i < kGizmoRingSegments; ++i) {
+      const float a = kGizmoTwoPi * static_cast<float>(i) / static_cast<float>(kGizmoRingSegments);
+      ringOk[i] =
+          project(Vec3{ed.pos.x + std::sin(a) * ringRadius, ed.pos.y, ed.pos.z + std::cos(a) * ringRadius}, ring[i]);
+    }
+    const float camDx = cam.eye.x - ed.pos.x;
+    const float camDz = cam.eye.z - ed.pos.z;
+    const float camLen = std::sqrt(camDx * camDx + camDz * camDz);
+    if (camLen > 1e-4f) {
+      knobOk = project(
+          Vec3{ed.pos.x + camDx / camLen * ringRadius, ed.pos.y, ed.pos.z + camDz / camLen * ringRadius}, knob);
+    }
+  }
+
+  auto pickAxis = [&]() -> int {
+    int best = kGizmoNoHandle;
+    float bestD2 = hitD2;
     for (int i = 0; i < 3; ++i) {
       if (!ok[i]) continue;
-      const float sx = ends[i].x - o.x;
-      const float sy = ends[i].y - o.y;
-      const float len2 = sx * sx + sy * sy;
-      if (len2 < 1.0f) continue;
-      const float t = std::clamp(((io.MousePos.x - o.x) * sx + (io.MousePos.y - o.y) * sy) / len2, 0.0f, 1.0f);
-      const float dx = io.MousePos.x - (o.x + sx * t);
-      const float dy = io.MousePos.y - (o.y + sy * t);
-      const float dist = std::sqrt(dx * dx + dy * dy);
-      if (dist < 9.0f * g_uiScale && dist < bestDist) {
-        bestDist = dist;
-        bestAxis = i;
+      const float d2 = segmentDistSq(io.MousePos, o, ends[i]);
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = i;
       }
     }
-    if (bestAxis >= 0) {
-      dragAxis = bestAxis;
-      dragEntity = st.selected;
+    return best;
+  };
+  auto pickRing = [&]() -> bool {
+    for (int i = 0; i < kGizmoRingSegments; ++i) {
+      const int j = (i + 1) % kGizmoRingSegments;
+      if (ringOk[i] && ringOk[j] && segmentDistSq(io.MousePos, ring[i], ring[j]) <= hitD2) return true;
+    }
+    if (knobOk) {
+      const float dx = io.MousePos.x - knob.x;
+      const float dy = io.MousePos.y - knob.y;
+      const float r = hitPx + UI(2.0f);
+      if (dx * dx + dy * dy <= r * r) return true;
+    }
+    return false;
+  };
+
+  // Hit test under the cursor (hover highlight and click-to-drag).
+  int hoverHandle = kGizmoNoHandle;
+  if (st.gizmoDragHandle == kGizmoNoHandle) {
+    if (rotateMode) {
+      if (pickRing()) hoverHandle = 1;
+    } else {
+      hoverHandle = pickAxis();
     }
   }
-  if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) dragAxis = -1;
-  if (dragAxis >= 0 && dragAxis < 3 && ok[dragAxis]) {
-    const float sx = ends[dragAxis].x - o.x;
-    const float sy = ends[dragAxis].y - o.y;
-    const float len = std::sqrt(sx * sx + sy * sy);
-    if (len > 1.0f) {
-      const float alongPx = (io.MouseDelta.x * sx + io.MouseDelta.y * sy) / len;
-      const float worldDelta = alongPx * axisLen / len;
-      if (worldDelta != 0.0f) {
-        ed.pos.x += axes[dragAxis].x * worldDelta;
-        ed.pos.y += axes[dragAxis].y * worldDelta;
-        ed.pos.z += axes[dragAxis].z * worldDelta;
-        applySceneEdit(st);
-        st.dirty = true;
-        st.contentDirty = true;
+
+  // Start dragging on left click over a handle; the click frame itself does not apply any movement.
+  bool dragStarted = false;
+  if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && st.gizmoDragHandle == kGizmoNoHandle &&
+      hoverHandle != kGizmoNoHandle) {
+    st.gizmoDragHandle = hoverHandle;
+    st.gizmoDragEntity = st.selected;
+    st.gizmoDragAlong = 0.0f;
+    st.gizmoDragStartPos = ed.pos;
+    st.gizmoDragStartScale = ed.scale;
+    st.gizmoDragStartYawDeg = ed.yawDeg;
+    dragStarted = true;
+    if (rotateMode) {
+      Vec3 hit{};
+      if (pointerOnPlaneY(io.MousePos, ed.pos.y, hit)) {
+        st.gizmoDragAngle = std::atan2(hit.x - ed.pos.x, hit.z - ed.pos.z);
+      } else {
+        resetGizmoDrag(st);
+        dragStarted = false;
       }
     }
   }
-  const char* label = "移動ギズモ: 軸を左ドラッグ";
-  const ImVec2 lp(o.x + 12.0f * g_uiScale, o.y - ImGui::GetTextLineHeight() - 8.0f * g_uiScale);
-  dl->AddText(lp, IM_COL32(225, 232, 242, 230), label);
+  // Escape or right-click cancels the active drag and restores the pre-drag transform.
+  if (st.gizmoDragHandle != kGizmoNoHandle &&
+      (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsMouseClicked(ImGuiMouseButton_Right))) {
+    cancelGizmoDrag(st);
+  }
+
+  // Apply the drag to sceneDef. applySceneEdit reloads the game copy so viewport and inspector update immediately.
+  if (st.gizmoDragHandle != kGizmoNoHandle && !dragStarted && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+    if (!rotateMode) {
+      const int a = st.gizmoDragHandle;
+      if (a >= 0 && a < 3 && ok[a]) {
+        const float sx = ends[a].x - o.x;
+        const float sy = ends[a].y - o.y;
+        const float len = std::sqrt(sx * sx + sy * sy);
+        if (len > 1.0f) {
+          const float alongPx = (io.MouseDelta.x * sx + io.MouseDelta.y * sy) / len;
+          if (st.gizmoMode == GizmoMode::Move) {
+            // Move: screen delta along the projected axis converted to world units (axisLen spans len pixels).
+            const float worldDelta = alongPx * axisLen / len;
+            if (worldDelta != 0.0f) {
+              ed.pos.x += axes[a].x * worldDelta;
+              ed.pos.y += axes[a].y * worldDelta;
+              ed.pos.z += axes[a].z * worldDelta;
+              applySceneEdit(st);
+              st.dirty = true;
+              st.contentDirty = true;
+            }
+          } else if (alongPx != 0.0f) {
+            // Scale: proportional to the drag-start scale. Dragging by the handle's projected length (len pixels)
+            // multiplies that axis by (1 + alongPx / len): toward the tip grows, back toward the origin shrinks.
+            st.gizmoDragAlong += alongPx;
+            const float factor = 1.0f + st.gizmoDragAlong / len;
+            const float startComp = a == 0 ? st.gizmoDragStartScale.x
+                                           : (a == 1 ? st.gizmoDragStartScale.y : st.gizmoDragStartScale.z);
+            const float next = clampf(startComp * factor, kGizmoScaleMin, kGizmoScaleMax);
+            float* const comp = a == 0 ? &ed.scale.x : (a == 1 ? &ed.scale.y : &ed.scale.z);
+            if (next != *comp) {
+              *comp = next;
+              applySceneEdit(st);
+              st.dirty = true;
+              st.contentDirty = true;
+            }
+          }
+        }
+      }
+    } else {
+      // Rotate: angle swept by the pointer around the entity on the horizontal plane through its origin.
+      Vec3 hit{};
+      if (pointerOnPlaneY(io.MousePos, ed.pos.y, hit)) {
+        const float theta = std::atan2(hit.x - ed.pos.x, hit.z - ed.pos.z);
+        const float delta = wrapRadiansPi(theta - st.gizmoDragAngle);
+        st.gizmoDragAngle = theta;
+        if (delta != 0.0f) {
+          ed.yawDeg = wrapDegrees180(ed.yawDeg + XMConvertToDegrees(delta));
+          applySceneEdit(st);
+          st.dirty = true;
+          st.contentDirty = true;
+        }
+      }
+    }
+  }
+  if (st.gizmoDragHandle != kGizmoNoHandle && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) resetGizmoDrag(st);
+
+  // Draw handles. The active (dragged) handle turns white; a hovered handle also gets the highlight.
+  const int activeHandle = st.gizmoDragHandle != kGizmoNoHandle ? st.gizmoDragHandle : hoverHandle;
+  if (!rotateMode) {
+    const bool scaleMode = st.gizmoMode == GizmoMode::Scale;
+    for (int i = 0; i < 3; ++i) {
+      if (!ok[i]) continue;
+      const ImU32 col = i == activeHandle ? IM_COL32(255, 255, 255, 255) : cols[i];
+      dl->AddLine(o, ends[i], col, thickness);
+      if (scaleMode) {
+        // Box tips distinguish scale handles from the round move arrow tips.
+        const float half = 4.5f * g_uiScale;
+        const ImVec2 b0(ends[i].x - half, ends[i].y - half);
+        const ImVec2 b1(ends[i].x + half, ends[i].y + half);
+        dl->AddRectFilled(b0, b1, col, UI(1.0f));
+        dl->AddRect(b0, b1, IM_COL32(10, 12, 16, 200), UI(1.0f));
+      } else {
+        dl->AddCircleFilled(ends[i], (i == activeHandle ? 6.0f : 5.0f) * g_uiScale, col);
+      }
+    }
+  } else {
+    const ImU32 ringCol = activeHandle == 1 ? IM_COL32(255, 255, 255, 255)
+                                            : (hoverHandle == 1 ? IM_COL32(170, 255, 175, 255) : cols[1]);
+    for (int i = 0; i < kGizmoRingSegments; ++i) {
+      const int j = (i + 1) % kGizmoRingSegments;
+      if (ringOk[i] && ringOk[j]) dl->AddLine(ring[i], ring[j], ringCol, thickness);
+    }
+    if (knobOk) {
+      dl->AddCircleFilled(knob, 6.5f * g_uiScale, ringCol);
+      dl->AddCircle(knob, 6.5f * g_uiScale, IM_COL32(10, 12, 16, 220), 0, 1.5f * g_uiScale);
+    }
+  }
+  dl->AddCircleFilled(o, 3.0f * g_uiScale, IM_COL32(235, 240, 250, 235));
+
+  // Label with live values (position, angle, scale), clamped inside the viewport below the mode bar.
+  char label[160];
+  if (st.gizmoMode == GizmoMode::Move) {
+    std::snprintf(label, sizeof(label), "移動ギズモ: 軸を左ドラッグ  X %.2f  Y %.2f  Z %.2f",
+                  static_cast<double>(ed.pos.x), static_cast<double>(ed.pos.y), static_cast<double>(ed.pos.z));
+  } else if (rotateMode) {
+    std::snprintf(label, sizeof(label), "Y回転 (yawDeg): %.1f°  — リングを左ドラッグ", static_cast<double>(ed.yawDeg));
+  } else {
+    std::snprintf(label, sizeof(label), "スケールギズモ: 四角を左ドラッグ  X %.2f  Y %.2f  Z %.2f",
+                  static_cast<double>(ed.scale.x), static_cast<double>(ed.scale.y), static_cast<double>(ed.scale.z));
+  }
+  const ImVec2 labelSize = ImGui::CalcTextSize(label);
+  const float labelPad = 13.0f * g_uiScale;  // 8px inset + 5px pill padding
+  const float minLx = imgScreen.x + labelPad;
+  const float maxLx = std::max(minLx, imgScreen.x + w - labelSize.x - labelPad);
+  const float minLy = imgScreen.y + UI(kGizmoLabelTopPad);
+  const float maxLy = std::max(minLy, imgScreen.y + h - labelSize.y - labelPad);
+  const float lx = clampf(o.x + 12.0f * g_uiScale, minLx, maxLx);
+  const float ly = clampf(o.y - labelSize.y - 8.0f * g_uiScale, minLy, maxLy);
+  // Dark pill keeps the label readable over the ring / axis lines and bright meshes.
+  dl->AddRectFilled(ImVec2(lx - UI(5.0f), ly - UI(2.0f)), ImVec2(lx + labelSize.x + UI(5.0f), ly + labelSize.y + UI(2.0f)),
+                    IM_COL32(10, 12, 16, 175), UI(3.0f));
+  dl->AddText(ImVec2(lx, ly), IM_COL32(232, 238, 248, 245), label);
 }
 
 static void drawViewport(StudioState& st, SceneGpu& sceneGpu, const ImVec2& pos, const ImVec2& size) {
@@ -1299,6 +1633,18 @@ static void drawViewport(StudioState& st, SceneGpu& sceneGpu, const ImVec2& pos,
   const bool active = ImGui::IsItemActive();
   ImGuiIO& io = ImGui::GetIO();
 
+  // Sprint 34: top-center gizmo mode bar (stopped with a selected entity). Its rect is computed before the camera
+  // controls so double-click focus and gizmo drags ignore clicks that land on the bar; it is drawn after overlays.
+  const bool hasGizmoTarget = st.playMode == 0 && st.selected >= 0 &&
+                              st.selected < static_cast<int>(st.sceneDef.entities.size());
+  GizmoModeBarLayout modeBar{};
+  bool overModeBar = false;
+  if (hasGizmoTarget) {
+    modeBar = computeGizmoModeBarLayout(imgScreen, w);
+    overModeBar = hovered && io.MousePos.x >= modeBar.barMin.x && io.MousePos.x <= modeBar.barMax.x &&
+                  io.MousePos.y >= modeBar.barMin.y && io.MousePos.y <= modeBar.barMax.y;
+  }
+
   // Editor camera controls only while simulation is stopped (like editing mode in UE/Unity).
   if (st.playMode == 0) {
     if (hovered || active) {
@@ -1319,7 +1665,7 @@ static void drawViewport(StudioState& st, SceneGpu& sceneGpu, const ImVec2& pos,
       if (hovered && io.MouseWheel != 0.0f) {
         st.camDist = clampf(st.camDist * std::pow(0.88f, io.MouseWheel), 2.5f, 95.0f);
       }
-      if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && st.selected >= 0 &&
+      if (hovered && !overModeBar && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && st.selected >= 0 &&
           st.selected < (int)st.sceneDef.entities.size()) {
         st.camPivot = st.sceneDef.entities[st.selected].pos;
         st.camDist = std::min(st.camDist, 12.0f);
@@ -1366,7 +1712,7 @@ static void drawViewport(StudioState& st, SceneGpu& sceneGpu, const ImVec2& pos,
     // Bottom hint strip.
     const char* hint = "";
     if (st.playMode == 0)
-      hint = "左ドラッグ: 軸ギズモで移動   右ドラッグ: 回転   中ドラッグ: 平行移動   ホイール: ズーム   ダブルクリック: 選択を注視   (再生でゲームカメラに切替)";
+      hint = "ギズモ: W=移動 / E=回転 / R=スケール (左ドラッグ)   右ドラッグ: 回転   中ドラッグ: 平行移動   ホイール: ズーム";
     else if (st.playMode == 2)
       hint = "一時停止中 — ツールバーの「1コマ進む」で 1 フレームずつ確認できます";
     else if (st.controlIdx == 0)
@@ -1391,7 +1737,14 @@ static void drawViewport(StudioState& st, SceneGpu& sceneGpu, const ImVec2& pos,
     }
     drawColliderOverlay(st, dl, cam, imgScreen, w, h, aspect);
   }
-  if (st.playMode == 0) drawTranslateGizmo(st, dl, imgScreen, w, h, aspect, hovered);
+  if (st.playMode != 0) {
+    resetGizmoDrag(st);
+  } else if (hasGizmoTarget) {
+    drawGizmoModeBar(st, dl, modeBar, hovered);
+    drawGizmo(st, dl, imgScreen, w, h, aspect, hovered && !overModeBar);
+  } else {
+    resetGizmoDrag(st);
+  }
   ImGui::End();
 }
 
@@ -2671,6 +3024,7 @@ static void drawHelpModal(StudioState& st) {
         "\n"
         "【ビューポート（中央）】\n"
         "  停止中はエディタカメラ：右ドラッグで回転、中ドラッグで平行移動、ホイールでズーム\n"
+        "  エンティティ選択中は上部のモードバーでギズモ切替：W=移動 / E=回転(Y) / R=スケール（左ドラッグ、Esc・右クリックで取消）\n"
         "  再生中はゲームカメラに切り替わります\n"
         "\n"
         "【ヒエラルキー（左）／インスペクター（右）】\n"
