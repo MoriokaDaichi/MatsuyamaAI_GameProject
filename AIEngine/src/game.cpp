@@ -444,7 +444,10 @@ void Game::updateFlowEvents(size_t triggersBefore) {
     const int idx = findEntityIndex(ev.target);
     if (idx < 0) continue;
     Entity& e = entities[static_cast<size_t>(idx)];
-    if (ev.action == "activate" || ev.action == "spawn") {
+    if (ev.action == "sound") {
+      // Flow-driven SFX: deterministic SoundEvent anchored at the target entity position (Sprint 30).
+      if (!ev.sound.empty()) soundEvents.push_back(SoundEvent{ev.sound, e.pos, 1.0f});
+    } else if (ev.action == "activate" || ev.action == "spawn") {
       // A collected pickup never comes back: picking it up twice would count twice toward the clear condition.
       if (e.active || e.collected) continue;
       e.active = true;

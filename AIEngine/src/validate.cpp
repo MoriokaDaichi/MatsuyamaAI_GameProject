@@ -294,6 +294,20 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
       addError(out, where + ": the player cannot be deactivated");
     if (fe.action == "spawn" && target && target->active)
       addWarning(out, where + ": spawn target '" + fe.target + "' is initially active (spawn only activates inactive entities)");
+    if (fe.action == "sound") {
+      if (fe.sound.empty()) {
+        addError(out, where + ": action 'sound' requires a non-empty 'sound' SFX name");
+      } else {
+        bool knownSfx = false;
+        for (const AudioSfxDef& sf : scene.audio.sfx) {
+          if (sf.name == fe.sound) {
+            knownSfx = true;
+            break;
+          }
+        }
+        if (!knownSfx) addWarning(out, where + ": sound '" + fe.sound + "' is not defined in audio.sfx");
+      }
+    }
     if (fe.action == "anim") {
       // Sprint 33: action "anim" needs a clip name and an animated target whose model actually contains that clip.
       if (fe.clip.empty()) addError(out, where + ": action 'anim' requires 'clip'");

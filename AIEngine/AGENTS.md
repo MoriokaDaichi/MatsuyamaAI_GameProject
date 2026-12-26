@@ -300,6 +300,12 @@ tools\studio.bat                    :: Studio を AIEngine/ から起動（build
 - collector: motes_center `drag:0.8`、motes_warm `gravity:-0.12, drag:0.5`。
 - 検証: build OK、playtest ALL OK（hash f3dd4c07d56f5920・628 フレーム）、validate --strict PASS、portability OK、`watch --frames 90` 描画確認、負例 drag=20 でロードエラー exit 1。
 
+## Sprint 30 メモ（フロー効果音アクション）
+- `FlowEventDef::sound`（string）を追加。scene.cpp は flow イベントの `"sound"` を parse/save し、action に `"sound"` を許可。`action == "sound"` で `sound` が空ならロードエラー。target は従来どおり必須（音の再生位置として使用）。
+- `Game::updateFlowEvents`: `fire` 後に target entity を引き、`ev.action == "sound"` なら `soundEvents.push_back(SoundEvent{ev.sound, e.pos, 1.0f})` を追加（他アクションは従来どおり）。stateHash には影響しない。
+- validate: `action == "sound"` で sound 未指定は error、`scene.audio.sfx` に名前が無ければ warning。
+- テスト: 一時シーン（collector に `events: [{when:"trigger:robot:enter", action:"sound", target:"robot", sound:"trigger"}]`）で `sim --bot greedy --frames 120`。`soundEvents` に trigger が 2 件（組み込み 1＋フロー 1、pos [-7.6,0,0.5]）を確認。validate --strict PASS（一時シーン・既存 collector）。sound 未指定の負例はロードエラー exit 1。build / playtest ALL OK / portability OK。
+
 ## Sprint 28 メモ（カスケードシャドウ）
 - **API / プリセット**: `SceneGpuOptions::shadowCascades`（既定 4、1..4 に clamp）と `SceneGpu::shadowCascades()`、`QualityProfile::shadowCascades` を追加。プリセットは low = 2 × 1024²、medium = 3 × 2048²、high（既定） = 4 × 2048²、ultra = 4 × 4096²（影は `shadowCascades × shadowMapSize²` の `Texture2DArray`。シーン JSON キーは増やしていない）。`[quality]` ログは `shadow=<size>x<size> cascades=<n>`、bench レポートは `shadowCascades` を出力。
 - **Frame 定数（256 float ちょうど）**: `FrameConstants` は `viewProj`(16) → `lightViewProj[4]`(64) → … → `sunColor`(4) → `cascadeSplits[4]` / `cascadeParams[4]`（x=カスケード数、y=ブレンド幅 0.15、zw=予約）/ `cascadeBias[4]` で合計 256 float（`kFrameCbFloats=256` のまま）。`static_assert(sizeof(FrameConstants) == kFrameCbFloats*sizeof(float))` と 256 バイト境界の `static_assert` を追加。HLSL `cbuffer Frame` は同じ並び・同じ `float4x4 gLightViewProj[4]`。ルート CBV のスロット先頭は 256 バイト境界のまま。
@@ -320,6 +326,12 @@ tools\studio.bat                    :: Studio を AIEngine/ から起動（build
 - **画像**: `reports/compare/sprint29/`（git 対象外）に `before_/after_{metal,corners,shadow,collector,bench_1k}.png` と `diff_*.json/png` を保存（before=Sprint 28 exe、after=本変更）。image-diff meanAbsDiff/changed: metal 2.0378/2.596%、corners 4.2945/4.593%、shadow 2.2783/6.339%、collector 1.1521/0.955%、bench_1k 0.1312/0.014%。平均輝度・彩度に暗転・白飛び・脱色なし（metal 38.10→39.00、corners 59.07→62.77、shadow 36.68→38.29、collector 27.94→27.72）。環境マップ OFF 差は corners で meanAbsDiff 4.3284（43379 px）、AO OFF 差は 0.0526（0 px、最大 14/255）と控えめ。環境光主体のテスト（sun 0.2, ambient 0.85, ao 1, radius 2）では AO ON/OFF 差最大 42/255・3% のピクセルで 10/255 超。
 - **ベンチ（1920×1080・Release・high・デバッグなし・600 frames・warmup 120・before/after 交互 5 回の中央値、各計測の前後 nvidia-smi: GPU 使用率 0〜2%・VRAM 2005MiB・他プロセスなし、30 回すべて exit 0・gpuErrors 0）**: frameMs p50/p95 collector 0.6048→0.7764 / 1.1482→1.1814、bench_1k 0.9665→1.2172 / 1.2696→**1.3741**、bench_5k 2.1961→2.7233 / 2.4148→2.9731。gpuMs total p50 collector 0.4669→0.6420 (+0.1751)、1k 0.7997→1.0639 (+0.2642)、5k 2.0613→2.5846 (+0.5233)。増加は主に depth p50（collector +0.0133 / 1k +0.0850 / 5k +0.2796）と ao p50（+0.1659 / +0.1812 / +0.2171）、opaque は env ありで微減・5k は +0.0236、他パスはほぼ不変。p50 max/min before 1.014/1.033/1.003、after 1.017/1.009/1.009 で安定。**画質 high の bench_1k 1080p frameMs p95 中央値 1.3741 ms ≤ 6.9ms を達成**（5 回すべて 1.3420〜1.4727ms）。
 - **未確認・制限**: Studio の新規 AO/環境マップ UI の実操作と保存は未確認（起動・生存のみ）。RTX 4060 Ti 以外の実機未確認（WARP は bench 10 frames の煙テストのみ）。SSAO はハーフ解像度、環境マップは 64²×5 ミップ。外部 HDR 素材読み込み・SSR・TAA・自動露出・ローカルライト影は未対応。
+
+## Sprint 31 メモ（Studio 移動ギズモ）
+- `studio.cpp` に `drawTranslateGizmo(st, dl, imgScreen, w, h, aspect, hovered)` を追加し、`drawViewport` のコライダーオーバーレイ後に停止中のみ呼び出し。`static int dragAxis/dragEntity` でドラッグ状態を保持（選択変更・再生中・選択なしでリセット）。
+- エディタカメラ（`camPivot/camYaw/camPitch/camDist`、FOV 45）と同じ RH LookAt/Perspective で選択エンティティ位置と `pos + axis * axisLen`（axisLen = clamp(camDist*0.10, 0.4, 2.5)）をスクリーンへ投影し、X=赤 / Y=緑 / Z=青の線と端点丸を描画。左クリック時にマウスから各軸線分への距離が 9px 以内なら `dragAxis` を設定。左ドラッグ中はマウスデルタの軸方向成分から `worldDelta = alongPx * axisLen / screenLen` を算出して `sceneDef.entities[selected].pos` を更新し、`applySceneEdit(st)`・`dirty`・`contentDirty` を立てる。ドラッグ中の軸は白表示。
+- ビューポート下部ヒントに「左ドラッグ: 軸ギズモで移動」を追加。HUD プレビュー中もギズモは表示（`showHud` 条件は外した）。
+- 検証: build OK（Studio 再リンク）、playtest ALL OK、validate --strict PASS、portability OK、Studio 起動＋PrintWindow スクショ（`shots/studio_sprint31b.png`）でカラーの軸ギズモとラベル表示を確認。実際のドラッグ操作の自動テストは未実施。
 
 ## Sprint 32 メモ（スキンメッシュアニメーション再生: glTF スキン + 1 クリップ）
 
