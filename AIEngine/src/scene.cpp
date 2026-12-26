@@ -267,6 +267,14 @@ void saveScene(const SceneDef& s, const std::string& path) {
       m.set("spin", num(e.spinSpeed));
       ej.set("motion", m);
     }
+    if (e.anim) {
+      Json an = Json::makeObject();
+      an.set("clip", Json::makeString(e.animClip));
+      if (!e.animLoop) an.set("loop", Json::makeBool(false));
+      if (e.animSpeed != 1.0f) an.set("speed", num(e.animSpeed));
+      if (e.animStart != 0.0f) an.set("start", num(e.animStart));
+      ej.set("anim", an);
+    }
     ents.push(ej);
   }
   r.set("entities", ents);
@@ -770,6 +778,29 @@ SceneDef loadScene(const std::string& path) {
       e.bobAmp = readNum(m, "bobAmp", 0.0f);
       e.bobFreq = readNum(m, "bobFreq", 0.0f);
       e.spinSpeed = readNum(m, "spin", 0.0f);
+    }
+
+    if (ej.has("anim")) {
+      const Json& an = ej.at("anim");
+      if (!an.isObject()) throw std::runtime_error("scene: entity '" + e.id + "' anim must be an object");
+      e.anim = true;
+      if (!an.has("clip")) throw std::runtime_error("scene: entity '" + e.id + "' anim.clip is required");
+      if (!an.at("clip").isString())
+        throw std::runtime_error("scene: entity '" + e.id + "' anim.clip must be a string");
+      e.animClip = an.at("clip").string("");
+      if (e.animClip.empty())
+        throw std::runtime_error("scene: entity '" + e.id + "' anim.clip must not be empty");
+      if (an.has("loop")) {
+        if (!an.at("loop").isBool())
+          throw std::runtime_error("scene: entity '" + e.id + "' anim.loop must be a boolean");
+        e.animLoop = an.at("loop").boolean(true);
+      }
+      e.animSpeed = readNum(an, "speed", 1.0f);
+      e.animStart = readNum(an, "start", 0.0f);
+      if (!std::isfinite(e.animSpeed))
+        throw std::runtime_error("scene: entity '" + e.id + "' anim.speed must be a finite number");
+      if (!std::isfinite(e.animStart))
+        throw std::runtime_error("scene: entity '" + e.id + "' anim.start must be a finite number");
     }
 
     if (ej.has("trigger")) {

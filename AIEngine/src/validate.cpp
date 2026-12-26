@@ -1,5 +1,6 @@
 #include "validate.h"
 
+#include "gltf_loader.h"
 #include "platform_win32.h"
 
 #include <algorithm>
@@ -231,6 +232,42 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
           gltfJson = first != std::string::npos && head[first] == '{';
         }
         if (!glb && !gltfJson) addError(out, where + ": model is not a glTF/GLB file: " + e.model);
+      }
+    }
+    if (e.anim) {
+      if (e.animClip.empty()) addError(out, where + ": anim.clip must not be empty");
+      if (!std::isfinite(e.animSpeed) || e.animSpeed < -10.0f || e.animSpeed > 10.0f)
+        addError(out, where + ": anim.speed must be in -10..10 (got " + std::to_string(e.animSpeed) + ")");
+      if (!std::isfinite(e.animStart))
+        addError(out, where + ": anim.start must be a finite number");
+      if (e.model.empty()) {
+        addWarning(out, where + ": anim applies to skinned glTF/GLB models only (set 'model')");
+      } else {
+        const std::string mp = resolveFile(rootDir, e.model);
+        if (!mp.empty()) {
+          try {
+            const GltfModel gm = loadGltfModel(mp);
+            bool hasSkin = false;
+            for (const GltfInstance& gi : gm.instances) {
+              if (gi.skin >= 0) hasSkin = true;
+            }
+            if (!hasSkin) addWarning(out, where + ": model has no skin; anim is ignored: " + e.model);
+            if (!e.animClip.empty()) {
+              bool found = false;
+              std::string names;
+              for (const GltfAnimation& a : gm.animations) {
+                if (a.name == e.animClip) found = true;
+                if (!names.empty()) names += ", ";
+                names += "'" + a.name + "'";
+              }
+              if (!found)
+                addError(out, where + ": anim.clip '" + e.animClip + "' not found in model (clips: " +
+                                  (names.empty() ? std::string("none") : names) + ")");
+            }
+          } catch (const std::exception& ex) {
+            addError(out, where + ": model failed to load: " + std::string(ex.what()));
+          }
+        }
       }
     }
   }

@@ -7,9 +7,11 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "game.h"
+#include "gltf_loader.h"
 #include "scene.h"
 
 class HudGpu;
@@ -163,6 +165,10 @@ private:
     bool hasNormal = false;
     bool hasOrm = false;
     bool ormHasAo = false;  // R channel of the ORM texture is ambient occlusion
+    // Sprint 32: CPU skinning source data (kept only for primitives with JOINTS_0 / WEIGHTS_0).
+    bool skinned = false;
+    std::vector<GltfVertex> cpuVertices;
+    std::vector<GltfVertexSkin> cpuSkin;
   };
 
   struct ModelInstance {
@@ -170,6 +176,7 @@ private:
     DirectX::XMFLOAT4X4 matrix{};
     float boundCenter[3] = {0.0f, 0.0f, 0.0f};  // model-space bounding sphere (Sprint 24 culling)
     float boundRadius = 0.0f;
+    int skin = -1;  // Sprint 32: skin index (>= 0 = skinned instance; matrix is identity)
   };
 
   // Sprint 24: per-instance data for instanced draws (structured buffer t6, 112-byte stride;
@@ -188,6 +195,11 @@ private:
     std::vector<ModelPart> parts;
     std::vector<ModelInstance> instances;
     bool failed = false;
+    // Sprint 32: skeleton / clip data for CPU skinning (empty for static models).
+    bool hasSkin = false;
+    std::vector<GltfNode> nodes;
+    std::vector<GltfSkin> skins;
+    std::vector<GltfAnimation> animations;
   };
 
   // Builds all shaders/pipelines/resources into a fresh instance; init() only swaps them in after
@@ -365,6 +377,19 @@ private:
   std::vector<InstanceData> spriteInstanceScratch_;
   std::vector<InstanceData> instanceCompactScratch_;
   std::vector<UINT> instanceOwnerScratch_;
+  // Sprint 32: CPU-skinned vertex upload ring (one 1 MiB region per frame slot, persistent mapped)
+  // and the per-frame list of skinned part draws using it.
+  static constexpr UINT kSkinnedVbSlotBytes = 1024 * 1024;
+  Microsoft::WRL::ComPtr<ID3D12Resource> skinnedVb_;
+  uint8_t* skinnedVbMapped_ = nullptr;
+  struct SkinnedPartDraw {
+    const DrawItem* item = nullptr;
+    int modelIndex = -1;
+    int partIndex = -1;
+    D3D12_VERTEX_BUFFER_VIEW vbv{};
+  };
+  std::vector<SkinnedPartDraw> skinnedDraws_;
+  std::unordered_set<std::string> warnedClipKeys_;  // avoid per-frame spam for missing clips
   bool cullingEnabled_ = true;
   double frameFileCheckMs_ = 0.0;  // Sprint 23: time spent in asset file existence/mtime checks during record()
   UINT textureReloadCount_ = 0;

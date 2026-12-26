@@ -824,6 +824,12 @@ void Game::buildDrawList(std::vector<DrawItem>& out, float alpha) const {
     d.normalTextureId = e.def.normalTextureId;
     d.ormTextureId = e.def.ormTextureId;
     d.modelId = e.def.modelId;
+    if (e.def.anim) {
+      d.anim = true;
+      d.animClip = e.def.animClip;
+      d.animClock = e.def.animStart + time * e.def.animSpeed;
+      d.animLoop = e.def.animLoop;
+    }
     out.push_back(d);
   }
   // Additive billboard particles (Sprint 16): camera-facing quads rendered by ParticlePSMain in a blended pass.

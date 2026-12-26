@@ -1422,6 +1422,16 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
       changed |= ImGui::DragFloat("ふわふわ周波数", &e.bobFreq, 0.05f, 0.0f, 20.0f, "%.2f");
       changed |= ImGui::SliderFloat("回転速度 (rad/s)", &e.spinSpeed, -10.0f, 10.0f, "%.2f");
     }
+    if (ImGui::CollapsingHeader("アニメーション (anim)")) {
+      changed |= ImGui::Checkbox("クリップを再生する (anim)", &e.anim);
+      if (e.anim) {
+        changed |= inputStringField("クリップ名 (clip)", e.animClip);
+        changed |= ImGui::Checkbox("ループ (loop)", &e.animLoop);
+        changed |= ImGui::SliderFloat("再生速度 (speed)", &e.animSpeed, -4.0f, 4.0f, "%.2f");
+        changed |= ImGui::DragFloat("開始オフセット (start 秒)", &e.animStart, 0.05f, -60.0f, 60.0f, "%.2f");
+        ImGui::TextDisabled("スキン付き glTF/GLB モデル用 (例: humanoid.glb の Idle / Walk)。時間はシミュレーション時刻から決まります");
+      }
+    }
     if (ImGui::CollapsingHeader("パーティクル (emitter)")) {
       changed |= ImGui::Checkbox("パーティクルを放出する", &e.emitter);
       if (e.emitter) {

@@ -55,6 +55,78 @@ std::string resolveImageUri(const std::string& baseDir, const std::string& uri) 
   return (std::filesystem::path(baseDir) / u).lexically_normal().string();
 }
 
+std::array<float, 16> identityMatrix() {
+  return {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
+          0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+}
+
+// Quaternion (xyzw) from a row-vector rotation matrix (rows r0, r1, r2).
+void quatFromRotationRows(const float r0[3], const float r1[3], const float r2[3], float q[4]) {
+  const float m00 = r0[0], m01 = r0[1], m02 = r0[2];
+  const float m10 = r1[0], m11 = r1[1], m12 = r1[2];
+  const float m20 = r2[0], m21 = r2[1], m22 = r2[2];
+  const float trace = m00 + m11 + m22;
+  if (trace > 0.0f) {
+    const float s = 2.0f * std::sqrt(trace + 1.0f);
+    q[3] = 0.25f * s;
+    q[0] = (m12 - m21) / s;
+    q[1] = (m20 - m02) / s;
+    q[2] = (m01 - m10) / s;
+  } else if (m00 > m11 && m00 > m22) {
+    const float s = 2.0f * std::sqrt(std::max(0.0f, 1.0f + m00 - m11 - m22));
+    q[3] = (m12 - m21) / s;
+    q[0] = 0.25f * s;
+    q[1] = (m10 + m01) / s;
+    q[2] = (m20 + m02) / s;
+  } else if (m11 > m22) {
+    const float s = 2.0f * std::sqrt(std::max(0.0f, 1.0f + m11 - m00 - m22));
+    q[3] = (m20 - m02) / s;
+    q[0] = (m10 + m01) / s;
+    q[1] = 0.25f * s;
+    q[2] = (m21 + m12) / s;
+  } else {
+    const float s = 2.0f * std::sqrt(std::max(0.0f, 1.0f + m22 - m00 - m11));
+    q[3] = (m01 - m10) / s;
+    q[0] = (m20 + m02) / s;
+    q[1] = (m21 + m12) / s;
+    q[2] = 0.25f * s;
+  }
+  const float len = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+  if (len > 1e-8f) {
+    q[0] /= len;
+    q[1] /= len;
+    q[2] /= len;
+    q[3] /= len;
+  } else {
+    q[0] = 0.0f;
+    q[1] = 0.0f;
+    q[2] = 0.0f;
+    q[3] = 1.0f;
+  }
+}
+
+// Decompose a row-vector TRS matrix (column-major glTF floats copied as-is into row-major order).
+void decomposeNodeMatrix(const float* m, float translation[3], float rotation[4], float scale[3]) {
+  translation[0] = m[12];
+  translation[1] = m[13];
+  translation[2] = m[14];
+  const float rows[3][3] = {{m[0], m[1], m[2]}, {m[4], m[5], m[6]}, {m[8], m[9], m[10]}};
+  float len[3] = {1.0f, 1.0f, 1.0f};
+  for (int r = 0; r < 3; ++r) {
+    const float l = std::sqrt(rows[r][0] * rows[r][0] + rows[r][1] * rows[r][1] + rows[r][2] * rows[r][2]);
+    len[r] = l > 1e-8f ? l : 1.0f;
+    scale[r] = len[r];
+  }
+  float r0[3], r1[3], r2[3];
+  for (int c = 0; c < 3; ++c) {
+    r0[c] = rows[0][c] / len[0];
+    r1[c] = rows[1][c] / len[1];
+    r2[c] = rows[2][c] / len[2];
+  }
+  quatFromRotationRows(r0, r1, r2, rotation);
+}
+
+
 }  // namespace
 
 GltfModel loadGltfModel(const std::string& path) {
@@ -130,11 +202,15 @@ GltfModel loadGltfModel(const std::string& path) {
       const cgltf_accessor* posAcc = nullptr;
       const cgltf_accessor* nrmAcc = nullptr;
       const cgltf_accessor* uvAcc = nullptr;
+      const cgltf_accessor* jointsAcc = nullptr;
+      const cgltf_accessor* weightsAcc = nullptr;
       for (cgltf_size a = 0; a < prim.attributes_count; ++a) {
         const cgltf_attribute& attr = prim.attributes[a];
         if (attr.type == cgltf_attribute_type_position) posAcc = attr.data;
         else if (attr.type == cgltf_attribute_type_normal) nrmAcc = attr.data;
         else if (attr.type == cgltf_attribute_type_texcoord && attr.index == 0) uvAcc = attr.data;
+        else if (attr.type == cgltf_attribute_type_joints && attr.index == 0) jointsAcc = attr.data;
+        else if (attr.type == cgltf_attribute_type_weights && attr.index == 0) weightsAcc = attr.data;
       }
       if (!posAcc) {
         meshPrimitiveIndices[m].push_back(-1);
@@ -166,6 +242,38 @@ GltfModel loadGltfModel(const std::string& path) {
         v.nz = nrm.empty() ? 0.0f : nrm[static_cast<size_t>(i) * 3 + 2];
         v.u = uv.empty() ? 0.0f : uv[static_cast<size_t>(i) * 2 + 0];
         v.v = uv.empty() ? 0.0f : uv[static_cast<size_t>(i) * 2 + 1];
+      }
+      // Sprint 32: JOINTS_0 / WEIGHTS_0 -> per-vertex 4-influence skin. cgltf converts u8/u16/f32
+      // accessors to floats; weights are clamped and normalized to sum to 1.
+      if (jointsAcc && weightsAcc && jointsAcc->count == vcount && weightsAcc->count == vcount) {
+        std::vector<float> jointVals(static_cast<size_t>(vcount) * 4, 0.0f);
+        std::vector<float> weightVals(static_cast<size_t>(vcount) * 4, 0.0f);
+        cgltf_accessor_unpack_floats(jointsAcc, jointVals.data(), jointVals.size());
+        cgltf_accessor_unpack_floats(weightsAcc, weightVals.data(), weightVals.size());
+        gp.skin.resize(static_cast<size_t>(vcount));
+        for (cgltf_size i = 0; i < vcount; ++i) {
+          GltfVertexSkin& sv = gp.skin[static_cast<size_t>(i)];
+          float sum = 0.0f;
+          for (int k = 0; k < 4; ++k) {
+            const float jf = jointVals[static_cast<size_t>(i) * 4 + static_cast<size_t>(k)];
+            const float w = std::max(0.0f, weightVals[static_cast<size_t>(i) * 4 + static_cast<size_t>(k)]);
+            const long ji = std::lround(jf);
+            sv.joints[k] = static_cast<uint16_t>(std::clamp(ji, 0L, 65535L));
+            sv.weights[k] = w;
+            sum += w;
+          }
+          if (sum > 1e-8f) {
+            for (int k = 0; k < 4; ++k) sv.weights[k] /= sum;
+          } else {
+            // Degenerate weights: bind entirely to the first joint so the vertex still follows the skin.
+            sv.joints[0] = 0;
+            sv.weights[0] = 1.0f;
+            for (int k = 1; k < 4; ++k) {
+              sv.joints[k] = 0;
+              sv.weights[k] = 0.0f;
+            }
+          }
+        }
       }
       // Bounding sphere from the vertex AABB center (Sprint 24 culling).
       if (vcount > 0) {
@@ -212,19 +320,116 @@ GltfModel loadGltfModel(const std::string& path) {
     }
   }
 
-  // ---- Node instances (flatten hierarchy into world matrices; skinning/morph targets ignored)
+  // ---- Sprint 32: nodes (hierarchy + base TRS), skins and animations
+  out.nodes.resize(static_cast<size_t>(data->nodes_count));
+  for (cgltf_size n = 0; n < data->nodes_count; ++n) {
+    const cgltf_node& node = data->nodes[n];
+    GltfNode& gn = out.nodes[static_cast<size_t>(n)];
+    gn.name = node.name ? node.name : "";
+    gn.parent = node.parent ? static_cast<int>(node.parent - data->nodes) : -1;
+    if (node.has_matrix) {
+      decomposeNodeMatrix(node.matrix, gn.translation, gn.rotation, gn.scale);
+    } else {
+      if (node.has_translation) {
+        for (int k = 0; k < 3; ++k) gn.translation[k] = node.translation[k];
+      }
+      if (node.has_rotation) {
+        float q[4] = {node.rotation[0], node.rotation[1], node.rotation[2], node.rotation[3]};
+        const float ql = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+        if (ql > 1e-8f) {
+          for (int k = 0; k < 4; ++k) gn.rotation[k] = q[k] / ql;
+        }
+      }
+      if (node.has_scale) {
+        for (int k = 0; k < 3; ++k) gn.scale[k] = node.scale[k];
+      }
+    }
+  }
+
+  out.skins.resize(static_cast<size_t>(data->skins_count));
+  for (cgltf_size s = 0; s < data->skins_count; ++s) {
+    const cgltf_skin& skin = data->skins[s];
+    GltfSkin& gs = out.skins[static_cast<size_t>(s)];
+    gs.name = skin.name ? skin.name : "";
+    gs.joints.reserve(static_cast<size_t>(skin.joints_count));
+    for (cgltf_size j = 0; j < skin.joints_count; ++j) {
+      gs.joints.push_back(skin.joints[j] ? static_cast<int>(skin.joints[j] - data->nodes) : -1);
+    }
+    gs.inverseBindMatrices.assign(static_cast<size_t>(skin.joints_count), identityMatrix());
+    if (skin.inverse_bind_matrices && skin.inverse_bind_matrices->count > 0) {
+      const cgltf_size count = std::min(static_cast<cgltf_size>(gs.joints.size()), skin.inverse_bind_matrices->count);
+      std::vector<float> mats(static_cast<size_t>(count) * 16, 0.0f);
+      cgltf_accessor_unpack_floats(skin.inverse_bind_matrices, mats.data(), mats.size());
+      for (cgltf_size j = 0; j < count; ++j) {
+        for (int k = 0; k < 16; ++k) gs.inverseBindMatrices[static_cast<size_t>(j)][static_cast<size_t>(k)] = mats[static_cast<size_t>(j) * 16 + static_cast<size_t>(k)];
+      }
+    }
+  }
+
+  for (cgltf_size a = 0; a < data->animations_count; ++a) {
+    const cgltf_animation& anim = data->animations[a];
+    GltfAnimation ga;
+    ga.name = anim.name ? anim.name : "";
+    for (cgltf_size c = 0; c < anim.channels_count; ++c) {
+      const cgltf_animation_channel& ch = anim.channels[c];
+      if (!ch.sampler || !ch.sampler->input || !ch.sampler->output || !ch.target_node) continue;
+      GltfAnimPath animPath;
+      int comps = 0;
+      if (ch.target_path == cgltf_animation_path_type_translation) {
+        animPath = GltfAnimPath::Translation;
+        comps = 3;
+      } else if (ch.target_path == cgltf_animation_path_type_rotation) {
+        animPath = GltfAnimPath::Rotation;
+        comps = 4;
+      } else if (ch.target_path == cgltf_animation_path_type_scale) {
+        animPath = GltfAnimPath::Scale;
+        comps = 3;
+      } else {
+        continue;  // morph weights are not supported
+      }
+      if (ch.sampler->interpolation == cgltf_interpolation_type_cubic_spline) continue;  // LINEAR / STEP only
+      const cgltf_accessor* inAcc = ch.sampler->input;
+      const cgltf_accessor* outAcc = ch.sampler->output;
+      // input elements are scalar times; output elements are VEC3 / VEC4 keys (count, not float count).
+      if (inAcc->count == 0 || outAcc->count < inAcc->count) continue;
+      GltfAnimChannel gc;
+      gc.node = static_cast<int>(ch.target_node - data->nodes);
+      gc.path = animPath;
+      gc.step = ch.sampler->interpolation == cgltf_interpolation_type_step;
+      gc.times.resize(static_cast<size_t>(inAcc->count));
+      cgltf_accessor_unpack_floats(inAcc, gc.times.data(), gc.times.size());
+      gc.values.resize(static_cast<size_t>(inAcc->count) * static_cast<size_t>(comps));
+      cgltf_accessor_unpack_floats(outAcc, gc.values.data(), gc.values.size());
+      if (!gc.times.empty()) ga.duration = std::max(ga.duration, gc.times.back());
+      ga.channels.push_back(std::move(gc));
+    }
+    if (!ga.channels.empty()) out.animations.push_back(std::move(ga));
+  }
+
+  // ---- Node instances (flatten hierarchy into world matrices; skinned nodes keep an identity matrix)
   for (cgltf_size n = 0; n < data->nodes_count; ++n) {
     const cgltf_node& node = data->nodes[n];
     if (!node.mesh) continue;
     const cgltf_mesh* mesh = node.mesh;
     const int meshIndex = static_cast<int>(mesh - data->meshes);
+    const int skinIndex = node.skin ? static_cast<int>(node.skin - data->skins) : -1;
+    const bool skinned = skinIndex >= 0 && static_cast<size_t>(skinIndex) < out.skins.size();
     float world[16] = {};
-    cgltf_node_transform_world(&node, world);
+    if (skinned) {
+      // glTF: a skinned mesh node's transform is ignored; joints deform vertices in model space.
+      const std::array<float, 16> id = identityMatrix();
+      for (int k = 0; k < 16; ++k) world[k] = id[static_cast<size_t>(k)];
+    } else {
+      cgltf_node_transform_world(&node, world);
+    }
     for (int localPrim = 0; localPrim < static_cast<int>(meshPrimitiveIndices[static_cast<size_t>(meshIndex)].size()); ++localPrim) {
       const int primIndex = meshPrimitiveIndices[static_cast<size_t>(meshIndex)][static_cast<size_t>(localPrim)];
       if (primIndex < 0) continue;
+      // Only use the skin when this mesh's primitive actually carries JOINTS_0 / WEIGHTS_0.
+      if (skinned && out.primitives[static_cast<size_t>(primIndex)].skin.empty()) continue;
       GltfInstance inst;
       inst.primitive = primIndex;
+      inst.skin = skinned ? skinIndex : -1;
       // cgltf stores 16 floats in column-major order for column-vector math. DirectXMath uses row-vector math
       // with row-major memory: the same 16 floats in the same order already represent the transposed
       // (row-vector) matrix, so the values can be copied as-is.

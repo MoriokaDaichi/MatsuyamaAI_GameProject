@@ -42,6 +42,12 @@ struct DrawItem {
   int normalTextureId = -1;
   int ormTextureId = -1;
   int modelId = -1;
+  // Sprint 32: skinned glTF clip playback. animClock is start + simulation time * speed (seconds);
+  // SceneGpu wraps / clamps it against the clip duration. Derived from Game::time for determinism.
+  bool anim = false;
+  std::string animClip;
+  float animClock = 0.0f;
+  bool animLoop = true;
 };
 
 struct CollectEvent {
