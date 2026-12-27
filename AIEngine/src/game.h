@@ -155,6 +155,7 @@ struct Game {
 
   int frame = 0;
   float time = 0.0f;
+  float prevTime = 0.0f;  // previous fixed-step time for render interpolation (not saved/hashed, Sprint 34)
   int totalOrbs = 0;
   int collected = 0;
   bool cleared = false;

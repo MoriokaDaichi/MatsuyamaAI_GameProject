@@ -237,7 +237,7 @@ private:
   static constexpr UINT kEnvCubeLevels = 5;
   static constexpr UINT kIrrCubeSize = 16;
   static constexpr UINT kBrdfLutSize = 64;
-  static constexpr UINT kExtraSrvPerSlot = 5;  // t7 env cube, t8 irradiance cube, t9 BRDF LUT, t10 depth, t11 AO
+  static constexpr UINT kExtraSrvPerSlot = 6;  // t7 env cube, t8 irradiance cube, t9 BRDF LUT, t10 depth, t11 AO, t12 AO blur (Sprint 34)
   void createEnvironmentDefaults();
   void updateEnvironmentDescriptors(UINT slot);
   void buildEnvironmentCpu(const RenderCfg& rc);
@@ -297,7 +297,8 @@ private:
   D3D12_RESOURCE_STATES bloomState_[kBloomMips]{};  D3D12_RESOURCE_STATES ldrState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   Microsoft::WRL::ComPtr<ID3D12Resource> depth_;
   Microsoft::WRL::ComPtr<ID3D12Resource> depthLinear_;  // Sprint 29: single-sample depth prepass (SSAO input)
-  Microsoft::WRL::ComPtr<ID3D12Resource> aoTarget_;     // Sprint 29: half-resolution R8 SSAO visibility
+  Microsoft::WRL::ComPtr<ID3D12Resource> aoTarget_;     // Sprint 29: half-resolution R8 SSAO visibility (final after blur)
+  Microsoft::WRL::ComPtr<ID3D12Resource> aoBlurTarget_; // Sprint 34: half-resolution R8 SSAO horizontal blur scratch
   Microsoft::WRL::ComPtr<ID3D12Resource> shadowMap_;
   Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtvHeap_;
   Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> dsvHeap_;
@@ -347,6 +348,8 @@ private:
   Microsoft::WRL::ComPtr<ID3D12PipelineState> shadowPso_;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> depthPrepassPso_;  // Sprint 29: single-sample depth prepass
   Microsoft::WRL::ComPtr<ID3D12PipelineState> ssaoPso_;          // Sprint 29: SSAO fullscreen pass
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> aoBlurHPso_;       // Sprint 34: SSAO depth-aware horizontal blur
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> aoBlurVPso_;       // Sprint 34: SSAO depth-aware vertical blur
   MeshGPU meshes_[4];
 
   // Per-frame constant buffer ring (root CBV).
@@ -449,6 +452,7 @@ private:
   D3D12_RESOURCE_STATES shadowState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
   D3D12_RESOURCE_STATES depthLinearState_ = D3D12_RESOURCE_STATE_DEPTH_WRITE;
   D3D12_RESOURCE_STATES aoState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+  D3D12_RESOURCE_STATES aoBlurState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
   bool initialized_ = false;
   std::vector<std::string> assetMessages_;
 };
