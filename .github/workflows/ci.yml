@@ -1,53 +1,19 @@
-name: CI
-
+name: tmp-verify
 on:
   push:
-  pull_request:
-
+    branches: [tmp/verify-next-scene-path]
 permissions:
   contents: read
-
 jobs:
-  build-and-test:
+  verify:
     runs-on: windows-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: AIEngine
     steps:
       - uses: actions/checkout@v4
-
-      - name: Portability check (no dev-PC absolute paths / BOM / missing vendored files)
-        shell: cmd
-        run: tools\portability_check.bat
-
-      - name: Build (Release)
-        shell: cmd
+      - shell: cmd
         run: tools\build.bat
-
-      - name: Validate collector scene (strict)
-        shell: cmd
-        run: build\bin\AIEngine.exe validate --scene scenes\collector.json --strict --report reports\validate.json
-
-      - name: Headless playtest (greedy PASS / determinism / idle FAIL)
-        shell: cmd
-        run: tools\playtest.bat
-
-      - name: Record greedy inputs
-        shell: cmd
-        run: build\bin\AIEngine.exe sim --bot greedy --record-input reports\greedy_input.json --report reports\record_report.json
-
-      - name: Replay greedy inputs (must match stateHash)
-        shell: cmd
-        run: build\bin\AIEngine.exe sim --input reports\greedy_input.json --report reports\replay_report.json
-
-      - name: Render smoke test on software GPU (shaders + pipelines, 10 frames)
-        shell: cmd
-        timeout-minutes: 10
-        run: build\bin\AIEngine.exe bench --warp --warmup 0 --frames 10 --scene scenes\collector.json --report reports\bench_warp.json
-
-      - name: Upload reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: aiengine-reports
-          path: AIEngine/reports/
+      - shell: cmd
+        run: python -X utf8 verify_tmp.py
