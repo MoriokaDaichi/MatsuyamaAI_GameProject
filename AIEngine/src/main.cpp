@@ -384,6 +384,41 @@ static std::string resolveAsset(const std::string& rel) {
   return rel;
 }
 
+static std::wstring utf8ToWide(const std::string& s);
+
+// Project root used to resolve flow.nextScene fallbacks: parent of a "scenes" directory, otherwise the cwd.
+// Keep this in sync with validate.cpp / runValidate / mcp_server rootDirForScene.
+static std::string sceneProjectRoot(const std::string& scenePath) {
+  std::error_code ec;
+  const fs::path sp(scenePath);
+  if (sp.has_parent_path() && sp.parent_path().filename() == "scenes" && sp.parent_path().has_parent_path())
+    return sp.parent_path().parent_path().string();
+  return fs::current_path(ec).string();
+}
+
+// Resolves flow.nextScene: absolute paths as-is; relative paths try the current scene's directory first,
+// then the project root. Returns an existing file path, or an empty string when nothing was found.
+// nextScene comes from the scene JSON (UTF-8), while currentScenePath / projectRoot and the returned path use the
+// native narrow encoding expected by loadScene. May throw when a path has no native narrow representation.
+static std::string resolveNextScenePath(const std::string& currentScenePath, const std::string& nextScene,
+                                        const std::string& projectRoot) {
+  if (nextScene.empty()) return std::string();
+  std::error_code ec;
+  auto isFile = [&ec](const fs::path& p) { return fs::is_regular_file(p, ec); };
+  const fs::path np(utf8ToWide(nextScene));
+  if (np.is_absolute()) return isFile(np) ? np.string() : std::string();
+  const fs::path cur(currentScenePath);
+  if (cur.has_parent_path()) {
+    const fs::path p = cur.parent_path() / np;
+    if (isFile(p)) return p.string();
+  }
+  if (!projectRoot.empty()) {
+    const fs::path p = fs::path(projectRoot) / np;
+    if (isFile(p)) return p.string();
+  }
+  return std::string();
+}
+
 static void ensureParentDir(const std::string& path) {
   const fs::path p(path);
   if (p.has_parent_path()) {
@@ -526,7 +561,7 @@ static std::string gpuStatsLine(const Renderer& rend) {
   return std::string(buf);
 }
 
-static int runPlay(const Options& opt, const SceneDef& def) {
+static int runPlay(const Options& opt, const SceneDef& def, const std::string& scenePath) {
   Settings settings = loadSettings("settings.json");
   if (!opt.quality.empty()) {
     settings.quality = opt.quality;
@@ -535,7 +570,7 @@ static int runPlay(const Options& opt, const SceneDef& def) {
   if (opt.internalRes > 0) settings.internalResolution = opt.internalRes;
   settings.fullscreen = settings.fullscreen || opt.fullscreen;
   const QualityProfile qp = qualityProfileFor(settings.quality, settings.internalResolution);
-  const RenderCfg drawRc = applyQualityProfile(def.render, qp);
+  RenderCfg drawRc = applyQualityProfile(def.render, qp);
   const std::string lang = opt.lang.empty() ? settings.language : opt.lang;
   const int winW = opt.width > 0 ? opt.width : 1280;
   const int winH = opt.height > 0 ? opt.height : 720;
@@ -569,7 +604,8 @@ static int runPlay(const Options& opt, const SceneDef& def) {
   Localization loc;
   loc.load(lang, "");
   AudioEngine audio;
-  if (audio.init()) {
+  const bool audioOn = audio.init();
+  if (audioOn) {
     audio.setConfig(def.audio);
     audio.setVolumes(settings.masterVolume, settings.bgmVolume, settings.sfxVolume);
     audio.startBgm();
@@ -619,6 +655,9 @@ static int runPlay(const Options& opt, const SceneDef& def) {
   bool quitRequested = false;
   bool steamFirstOrb = false;
   bool steamCleared = false;
+  // Current scene file and project root for resolving flow.nextScene while transitioning A -> B -> C.
+  std::string currentScenePath = scenePath;
+  std::string projectRoot = sceneProjectRoot(scenePath);
   auto lastFrameT = std::chrono::steady_clock::now();
   double fpsSmooth = 60.0;
   int playFrame = 0;
@@ -813,6 +852,46 @@ static int runPlay(const Options& opt, const SceneDef& def) {
             steamCleared = true;
             if (steam.unlockAchievement("ACH_COLLECTOR_CLEAR")) std::cout << "[steam] achievement ACH_COLLECTOR_CLEAR\n";
           }
+        }
+        // Post-clear scene transition (flow.nextScene): load the next scene and keep playing in the same window.
+        if (game.takeSceneTransitionRequest()) {
+          const std::string oldName = game.scene.name;
+          const std::string nextRef = game.scene.nextScene;
+          std::string resolved;
+          try {
+            resolved = resolveNextScenePath(currentScenePath, nextRef, projectRoot);
+            if (resolved.empty()) {
+              std::cout << "[transition] next scene not found: '" << nextRef << "' (from '" << currentScenePath
+                        << "'; tried the scene directory and project root '" << projectRoot
+                        << "') - staying in the current scene\n";
+            } else {
+              // Build the next run separately first so a broken next scene never leaves the current run half-replaced.
+              const SceneDef nextDef = loadScene(resolved);
+              Game nextGame;
+              nextGame.load(nextDef);
+              std::string nextRoot = sceneProjectRoot(resolved);
+              game = std::move(nextGame);
+              currentScenePath = resolved;
+              projectRoot = std::move(nextRoot);
+              drawRc = applyQualityProfile(game.scene.render, qp);
+              rend.preloadScene(game.scene);
+              if (audioOn) {
+                audio.setConfig(game.scene.audio);
+                audio.stopBgm(game.scene.audio.bgm.fade);
+                audio.startBgm();
+              }
+              soundCursor = 0;
+              simAccum = 0.0;
+              pausedAlpha = 1.0f;
+              jumpQueued = false;
+              title = game.scene.titleScreen;
+              std::cout << "[transition] " << oldName << " -> " << game.scene.name << " (" << resolved << ")\n";
+            }
+          } catch (const std::exception& ex) {
+            std::cout << "[transition] failed to load next scene '" << (resolved.empty() ? nextRef : resolved)
+                      << "': " << ex.what() << " - staying in the current scene\n";
+          }
+          break;
         }
       }
       // Keep only the sub-step remainder; discard time beyond the 4-step catch-up cap (Sprint 22).
@@ -1704,7 +1783,7 @@ static std::wstring utf8ToWide(const std::string& s) {
 }
 
 static int runValidate(const Options& opt, const SceneDef& def, const std::string& scenePath, const std::string& rootDir) {
-  const ValidationResult res = validateScene(def, rootDir);
+  const ValidationResult res = validateScene(def, rootDir, scenePath);
   for (const ValidationIssue& is : res.issues) {
     std::cout << (is.severity == "error" ? "[error] " : "[warn]  ") << is.message << "\n";
   }
@@ -1819,7 +1898,7 @@ int main(int argc, char** argv) {
         else rootDir = fs::current_path(ec).string();
         rc = runValidate(opt, def, scenePath, rootDir);
       } else if (opt.cmd == "play") {
-        rc = runPlay(opt, def);
+        rc = runPlay(opt, def, scenePath);
       } else if (opt.cmd == "sim") {
         rc = runSim(opt, def, scenePath);
       } else if (opt.cmd == "bench") {

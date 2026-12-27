@@ -161,7 +161,7 @@ Json callTool(const std::string& name, const Json& args) {
     if (name == "validate_scene") {
       const std::string sceneAbs = resolveSceneArg(a.has("scene") ? a.at("scene").string("") : "");
       const SceneDef def = loadScene(sceneAbs);
-      const ValidationResult res = validateScene(def, rootDirForScene(sceneAbs));
+      const ValidationResult res = validateScene(def, rootDirForScene(sceneAbs), sceneAbs);
       return toolResult(res.errorCount > 0, res.toJson(sceneAbs, def.name, false).dump(2));
     }
     if (name == "run_playtest") {

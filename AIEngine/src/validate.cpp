@@ -41,6 +41,27 @@ std::string resolveFile(const std::string& rootDir, const std::string& rel) {
   return std::string();
 }
 
+// Resolves flow.nextScene: absolute paths as-is; relative paths try the current scene's directory first,
+// then rootDir (project root). Returns an existing file path or an empty string.
+std::string resolveNextSceneFile(const std::string& rootDir, const std::string& scenePath, const std::string& rel) {
+  std::error_code ec;
+  const fs::path rp = pathFromUtf8(rel);
+  auto isFile = [&ec](const fs::path& p) { return fs::is_regular_file(p, ec); };
+  if (rp.is_absolute()) return isFile(rp) ? rp.string() : std::string();
+  if (!scenePath.empty()) {
+    const fs::path sp = pathFromUtf8(scenePath);
+    if (sp.has_parent_path()) {
+      const fs::path p = sp.parent_path() / rp;
+      if (isFile(p)) return p.string();
+    }
+  }
+  if (!rootDir.empty()) {
+    const fs::path p = pathFromUtf8(rootDir) / rp;
+    if (isFile(p)) return p.string();
+  }
+  return std::string();
+}
+
 bool fileStartsWith(const std::string& path, const char* magic, size_t n) {
   std::ifstream f(pathFromUtf8(path), std::ios::binary);
   if (!f) return false;
@@ -125,7 +146,7 @@ void addWarning(ValidationResult& out, const std::string& msg) {
 
 }  // namespace
 
-ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir) {
+ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir, const std::string& scenePath) {
   ValidationResult out;
   out.entityCount = static_cast<int>(scene.entities.size());
   out.hudWidgetCount = static_cast<int>(scene.hud.widgets.size());
@@ -359,6 +380,24 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
         else if (!trg->trigger) addError(out, where + ": trigger entity '" + tid + "' has no 'trigger' block");
       }
     }
+  }
+  // Post-clear scene transition (flow.nextScene / flow.nextDelay).
+  if (!std::isfinite(scene.nextDelay) || scene.nextDelay < kNextSceneDelayMin || scene.nextDelay > kNextSceneDelayMax)
+    addError(out, "flow.nextDelay must be in 0..60 seconds (got " + std::to_string(scene.nextDelay) + ")");
+  if (!scene.nextScene.empty()) {
+    const std::string resolved = resolveNextSceneFile(rootDir, scenePath, scene.nextScene);
+    if (resolved.empty()) {
+      std::string where;
+      if (!scenePath.empty()) where += "the scene directory of '" + scenePath + "'";
+      if (!rootDir.empty()) {
+        if (!where.empty()) where += " and ";
+        where += "project root '" + rootDir + "'";
+      }
+      addError(out, "flow.nextScene file not found: " + scene.nextScene +
+                        (where.empty() ? std::string() : " (searched " + where + ")"));
+    }
+  } else if (scene.nextDelay != kNextSceneDelayDefault) {
+    addWarning(out, "flow.nextDelay has no effect without flow.nextScene");
   }
   for (const EntityDef& e : scene.entities) {
     if (e.id == "player" && !e.active) addError(out, "entity 'player': the player must start active");

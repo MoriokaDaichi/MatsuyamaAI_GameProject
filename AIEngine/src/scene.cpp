@@ -61,9 +61,11 @@ void saveScene(const SceneDef& s, const std::string& path) {
   r.set("name", Json::makeString(s.name));
   r.set("arenaHalf", num(s.arenaHalf));
   r.set("seed", Json::makeNumber(s.seed));
-  if (s.titleScreen || !s.flowEvents.empty()) {
+  if (s.titleScreen || !s.nextScene.empty() || s.nextDelay != kNextSceneDelayDefault || !s.flowEvents.empty()) {
     Json fj = Json::makeObject();
     if (s.titleScreen) fj.set("titleScreen", Json::makeBool(true));
+    if (!s.nextScene.empty()) fj.set("nextScene", Json::makeString(s.nextScene));
+    if (s.nextDelay != kNextSceneDelayDefault) fj.set("nextDelay", num(s.nextDelay));
     if (!s.flowEvents.empty()) {
       Json ea = Json::makeArray();
       for (const FlowEventDef& fe : s.flowEvents) {
@@ -357,6 +359,16 @@ SceneDef loadScene(const std::string& path) {
     const Json& fl = root.at("flow");
     if (!fl.isObject()) throw std::runtime_error("scene: 'flow' must be an object");
     if (fl.has("titleScreen")) s.titleScreen = fl.at("titleScreen").boolean(false);
+    if (fl.has("nextScene")) {
+      if (!fl.at("nextScene").isString()) throw std::runtime_error("scene: 'flow.nextScene' must be a string");
+      s.nextScene = fl.at("nextScene").string("");
+    }
+    if (fl.has("nextDelay")) {
+      if (!fl.at("nextDelay").isNumber()) throw std::runtime_error("scene: 'flow.nextDelay' must be a number");
+      s.nextDelay = fl.at("nextDelay").f(kNextSceneDelayDefault);
+      if (!std::isfinite(s.nextDelay) || s.nextDelay < kNextSceneDelayMin || s.nextDelay > kNextSceneDelayMax)
+        throw std::runtime_error("scene: 'flow.nextDelay' must be in 0..60 seconds");
+    }
     if (fl.has("events")) {
       const Json& arr = fl.at("events");
       if (!arr.isArray()) throw std::runtime_error("scene: 'flow.events' must be an array");

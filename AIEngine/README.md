@@ -466,6 +466,15 @@ Sprint 28〜33 で入った見た目の不具合 3 点を、新しい機能を�
 - `Game::updateFlowEvents()` が `soundEvents` に `{name: sound, pos: target.pos, volume: 1.0}` を追加するだけで、`stateHash` や決定論には影響しません。ランタイム/Studio の既存の音声再生・ステレオ定位がそのまま適用されます。
 - `validate` は `sound` 未指定を error、`audio.sfx` に未定義の名前を warning にします。`scene.cpp` は `sound` を parse/save します。デモ `collector.json` 自体にはイベントを追加していません（挙動を変えないため）。
 
+### シーン遷移（`flow.nextScene` / `flow.nextDelay`）
+
+- **スキーマ**: `"flow": { "nextScene": "scenes/next.json", "nextDelay": 1.5 }`。`nextScene` は省略可の文字列（空・未指定 = 遷移しない）、`nextDelay` は省略可の秒数（0..60、既定 1.0）。型違い・範囲外は `loadScene` がキー名付きエラー（`scene: 'flow.nextScene' must be a string` / `scene: 'flow.nextDelay' must be in 0..60 seconds`）。`saveScene` は `titleScreen` → `nextScene` → `nextDelay`（既定以外のみ）→ `events` の順で `flow` に出力します。
+- **解決順**: `nextScene` が絶対パスならそのまま。相対パスは **現在のシーンファイルのディレクトリ → プロジェクトルート** の順に探します。ここでのプロジェクトルートは、現在のシーンが `scenes/` フォルダ内ならその親、それ以外はカレントディレクトリです（`validate` / MCP も同じ規則）。`validate` は `flow.nextScene` のファイル存在を error（キー名付き）、`nextDelay` の範囲を error、`nextScene` なしの `nextDelay` を warning にします。
+- **決定論（`Game`）**: `Game::step` のクリア判定後に、`cleared` かつ `nextScene` が非空で `framesSinceClear >= round(nextDelay * 60)` になった時点で一度だけ遷移リクエストを立てます（`Game::takeSceneTransitionRequest()` が true を返して消費。固定ステップの `kFixedHz=60` のみ使用し実時間・乱数は不使用）。`nextDelay: 0` ならクリアしたステップで即リクエスト、既定 1.0 ならクリアの 60 フレーム後。`nextScene` が無いシーンではリクエストは発生せず、既存の `stateHash`（collector: `f3dd4c07d56f5920`・628 フレーム）は不変です。
+- **セーブ／ロードとリセット**: 遷移リクエストの状態はセーブに含めず、`cleared` / `framesSinceClear` から再計算します。`reset()` は保留中のリクエストを破棄して最初から数え直します。しきい値前に保存したセーブは残りフレーム後に同じフレームで発火し、しきい値到達後（`framesSinceClear >= round(nextDelay*60)`）のクリア済み状態をロードすると次のステップでリクエストが再発火します。
+- **手動プレイ（`play`）**: リクエストを消費すると、`nextScene` を解決して別インスタンスの `Game` に読み込んでから差し替え（失敗時は現在のシーンを維持）、描画設定（画質プロファイル適用後の `render`）・`preloadScene`・音声設定を更新し、BGM を次シーンの設定で停止→開始（`stopBgm(fade)` → `startBgm()`、次シーンに BGM が無ければ停止のみ）します。HUD/言語/ウィンドウはそのまま、`title` は次シーンの `titleScreen` に従い、遷移ログ `[transition] <old> -> <new> (<path>)` を出します。次シーンが見つからない・読み込みに失敗した場合は `[transition] ... staying in the current scene` をログしてクリア済みの現在シーンに留まります（クラッシュしません）。
+- **未対応（このスライス）**: `watch` / `sim` は従来どおり単一シーン（クリア 45 フレーム後に終了する既存の意味を維持し、遷移リクエストは無視）。Studio の再生も遷移リクエストを消費せず単一シーンのまま（`nextScene` / `nextDelay` は読み書きで保持されますがインスペクター UI は未追加）。
+
 ### Studio 移動ギズモ（Sprint 31）
 
 - 停止中（編集モード）でエンティティを選択すると、ビューポート上に **X（赤）/ Y（緑）/ Z（青）の移動ギズモ** を表示します。軸ハンドルをマウスで左ドラッグすると、そのワールド軸に沿って選択エンティティの `transform.pos` を移動できます（ドラッグ量はカメラ距離に応じたスクリーン投影から換算）。

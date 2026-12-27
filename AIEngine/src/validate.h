@@ -31,4 +31,6 @@ struct ValidationResult {
 };
 
 // rootDir: project root (the folder containing scenes/, assets/, locales/). Empty = cwd only.
-ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir);
+// scenePath: optional path of the scene file being validated (used to resolve flow.nextScene relative to its directory).
+ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir,
+                               const std::string& scenePath = std::string());

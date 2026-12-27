@@ -172,11 +172,20 @@ struct FlowEventDef {
   Vec3 pos{0.0f, 0.0f, 0.0f};
 };
 
+// Post-clear scene transition (flow.nextScene / flow.nextDelay): delay bounds in seconds and default.
+static constexpr float kNextSceneDelayDefault = 1.0f;
+static constexpr float kNextSceneDelayMin = 0.0f;
+static constexpr float kNextSceneDelayMax = 60.0f;
+
 struct SceneDef {
   std::string name;
   float arenaHalf = 13.0f;
   int seed = 1;
   bool titleScreen = false;  // interactive play starts on a title screen (HUD widgets with visible="title")
+  // Post-clear transition: nextScene is a scene JSON path (absolute, or relative to the current scene's
+  // directory first and then to the project root); empty = no transition. nextDelay = seconds after clear.
+  std::string nextScene;
+  float nextDelay = kNextSceneDelayDefault;
   std::vector<FlowEventDef> flowEvents;
   CameraCfg camera;
   PlayerCfg player;

@@ -60,6 +60,8 @@ void Game::reset() {
   contactEvents.clear();
   soundEvents.clear();
   flowFired_.assign(scene.flowEvents.size(), false);
+  sceneTransitionFired_ = false;
+  sceneTransitionPending_ = false;
   particles_.clear();
   emitAccum_.assign(scene.entities.size(), 0.0f);
   particleRng_ = 0x9E3779B9u ^ static_cast<uint32_t>(scene.seed);
@@ -315,11 +317,27 @@ void Game::step(const InputState& inRaw, float dt) {
     framesSinceClear++;
   }
 
+  // --- Post-clear scene transition (flow.nextScene): deterministic delay measured in fixed steps since clear.
+  if (cleared && !scene.nextScene.empty() && !sceneTransitionFired_) {
+    const int delayFrames = static_cast<int>(
+        std::lround(static_cast<double>(scene.nextDelay) * static_cast<double>(kFixedHz)));
+    if (framesSinceClear >= std::max(0, delayFrames)) {
+      sceneTransitionFired_ = true;
+      sceneTransitionPending_ = true;
+    }
+  }
+
   // --- Declarative flow events (timers, collected thresholds, triggers, clear): activate/deactivate/spawn entities.
   updateFlowEvents(triggersBefore);
 
   updateParticles(dt);
   updateCamera(in, dt);
+}
+
+bool Game::takeSceneTransitionRequest() {
+  if (!sceneTransitionPending_) return false;
+  sceneTransitionPending_ = false;
+  return true;
 }
 
 float Game::nextRand01() {
