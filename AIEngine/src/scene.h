@@ -51,7 +51,9 @@ struct LightDef {
   float outerConeDeg = 40.0f;
 };
 
-static constexpr int kMaxSceneLights = 8;
+// Sprint 35: local point/spot lights live in a StructuredBuffer and are culled per screen tile.
+// Up to kMaxSceneLights are supported (128+ requirement); kMaxLightsPerTile bounds each tile's list.
+static constexpr int kMaxSceneLights = 256;
 
 struct RenderCfg {
   Vec3 clearColor{0.03f, 0.04f, 0.075f};
@@ -76,7 +78,7 @@ struct RenderCfg {
   // Procedural HDR environment map IBL (Sprint 29): opt-in, generated from sky/sun settings.
   bool environmentMap = false;   // scenes without it keep the legacy procedural ambient IBL
   float environmentIntensity = 1.0f;  // 0..4 multiplier for environment diffuse/specular
-  std::vector<LightDef> lights;  // up to kMaxSceneLights point/spot lights
+  std::vector<LightDef> lights;  // up to kMaxSceneLights point/spot lights (Sprint 35: StructuredBuffer + tiled culling)
 };
 
 struct EntityDef {

@@ -109,6 +109,17 @@ public:
   bool gpuTimingEnabled() const { return timingEnabled_; }
   UINT msaaSamples() const { return msaaSamples_; }  // Sprint 26: 4 when HDR + depth support 4x MSAA, else 1
   double lastFrameFileCheckMs() const { return frameFileCheckMs_; }
+  // Sprint 35: clustered local-light stats from the last record() (bench report / verification).
+  static constexpr UINT kLightTileColumns = 32;    // screen-space tiles across NDC width
+  static constexpr UINT kLightTileRows = 18;       // screen-space tiles across NDC height
+  static constexpr UINT kMaxLightsPerTile = 128;   // per-tile cap; overflow switches the frame to all-lights fallback
+  static constexpr UINT kLightTileCount = kLightTileColumns * kLightTileRows;
+  UINT lastActiveLightCount() const { return lastActiveLights_; }
+  UINT lastLightTileReferences() const { return lastLightTileRefs_; }
+  UINT lastLightTileMax() const { return lastLightTileMax_; }
+  UINT lastLightTileOverflowTiles() const { return lastLightTileOverflowTiles_; }
+  UINT lastLightTileOverflowCandidates() const { return lastLightTileOverflowCandidates_; }
+  bool lastLightFallback() const { return lastLightFallback_; }
   // Sprint 24: culling toggle (--no-cull for ON/OFF image comparisons). Instancing stays active.
   void setCullingEnabled(bool enabled) { cullingEnabled_ = enabled; }
   bool cullingEnabled() const { return cullingEnabled_; }
@@ -189,6 +200,21 @@ private:
     DirectX::XMFLOAT4 extra;
   };
 
+  // Sprint 35: local lights (StructuredBuffer t13) and per-tile light lists (t14 metadata, t15 indices).
+  // The C++ and HLSL layouts are the same 4 x float4 sequence (64-byte stride).
+  struct alignas(16) LightBufferEntry {
+    float posRange[4];      // xyz world position, w range
+    float colorIntensity[4];// rgb authored color, w intensity
+    float dirType[4];       // xyz normalized spot direction, w type (0 point, 1 spot)
+    float cone[4];          // x cos(outer), y cos(inner), zw padding
+  };
+  struct LightTileEntry {
+    uint32_t offset = 0;
+    uint32_t count = 0;
+  };
+  static_assert(sizeof(LightBufferEntry) == 64, "LightBufferEntry must match the HLSL LightData stride");
+  static_assert(sizeof(LightTileEntry) == 8, "LightTileEntry must match the HLSL LightTile stride");
+
   struct ModelEntry {
     std::string path;
     uint64_t mtime = 0;
@@ -237,7 +263,8 @@ private:
   static constexpr UINT kEnvCubeLevels = 5;
   static constexpr UINT kIrrCubeSize = 16;
   static constexpr UINT kBrdfLutSize = 64;
-  static constexpr UINT kExtraSrvPerSlot = 6;  // t7 env cube, t8 irradiance cube, t9 BRDF LUT, t10 depth, t11 AO, t12 AO blur (Sprint 34)
+  static constexpr UINT kExtraSrvPerSlot = 9;  // t7 env cube, t8 irradiance cube, t9 BRDF LUT, t10 depth, t11 AO,
+                                               // t12 AO blur, t13 lights, t14 tile metadata, t15 tile light indices (Sprint 35)
   void createEnvironmentDefaults();
   void updateEnvironmentDescriptors(UINT slot);
   void buildEnvironmentCpu(const RenderCfg& rc);
@@ -370,6 +397,28 @@ private:
   UINT slotTriangles_[4]{};
   UINT slotCulledView_[4]{};
   UINT slotCulledShadow_[4]{};
+  // Sprint 35: per-frame-slot upload buffers for local lights (t13) and per-tile light lists (t14 metadata, t15 indices).
+  // Each buffer holds kFrameSlots contiguous slots; per-slot SRVs select the slot with Buffer.FirstElement.
+  static constexpr UINT64 kLightDataSlotBytes = static_cast<UINT64>(kMaxSceneLights) * sizeof(LightBufferEntry);
+  static constexpr UINT64 kLightTileMetaSlotBytes = static_cast<UINT64>(kLightTileCount) * sizeof(LightTileEntry);
+  static constexpr UINT64 kLightTileIndexSlotBytes =
+      static_cast<UINT64>(kLightTileCount) * kMaxLightsPerTile * sizeof(uint32_t);
+  static_assert(kLightDataSlotBytes % 16 == 0 && kLightTileMetaSlotBytes % 16 == 0 &&
+                    kLightTileIndexSlotBytes % 16 == 0,
+                "light buffer slots must be aligned for GPU addresses");
+  Microsoft::WRL::ComPtr<ID3D12Resource> lightBuffer_;
+  Microsoft::WRL::ComPtr<ID3D12Resource> lightTileBuffer_;
+  Microsoft::WRL::ComPtr<ID3D12Resource> lightIndexBuffer_;
+  uint8_t* lightMapped_ = nullptr;
+  uint8_t* lightTileMapped_ = nullptr;
+  uint8_t* lightIndexMapped_ = nullptr;
+  UINT lastActiveLights_ = 0;
+  UINT lastLightTileRefs_ = 0;
+  UINT lastLightTileMax_ = 0;
+  UINT lastLightTileOverflowTiles_ = 0;
+  UINT lastLightTileOverflowCandidates_ = 0;
+  bool lastLightFallback_ = false;
+
   // Sprint 24: per-slot structured upload buffer for instanced draws (4 frame slots x 2 regions:
   // Sprint 28: shadow region has kMaxShadowCascades * kInstanceCapacity entries (one sub-range per cascade),
   // main region has kInstanceCapacity entries).

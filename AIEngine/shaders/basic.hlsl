@@ -13,10 +13,6 @@ cbuffer Frame : register(b0)
     float4 gAmbient;       // rgb: ambient light color (sRGB-authored)
     float4 gFogColor;      // rgb: fog / horizon color (sRGB-authored)
     float4 gShadowParams;  // x: texel size, y: reserved, z: normal offset, w: enabled
-    float4 gLightPos[8];   // xyz: world position, w: range (0 = unused)
-    float4 gLightColor[8]; // rgb: authored color, w: intensity
-    float4 gLightDir[8];   // xyz: normalized spot direction, w: type (0 point, 1 spot)
-    float4 gLightCone[8];  // x: cos(outer), y: cos(inner)
     float4 gGrade;         // x: exposure, y: saturation, z: contrast, w: unused (Sprint 13)
     float4 gCamRight;      // xyz: camera right vector (billboard particles, Sprint 16)
     float4 gCamUp;         // xyz: camera up vector
@@ -28,6 +24,7 @@ cbuffer Frame : register(b0)
     float4 gScreenParams;  // Sprint 29: xy = 1/internal W,H; zw = internal W,H
     float4 gAoParams;      // Sprint 29: x = strength 0..1 (0 disables), y = radius, z = bias
     float4 gEnvParams;     // Sprint 29: x = env map enabled, y = intensity
+    float4 gLightParams;   // Sprint 35: x active lights, y tile columns, z tile rows, w max lights per tile
 };
 
 cbuffer ShadowCascade : register(b7)
@@ -85,6 +82,24 @@ Texture2D gBrdfLut : register(t9);
 Texture2D gDepthMap : register(t10);
 Texture2D gAoMap : register(t11);
 Texture2D gAoBlurMap : register(t12);  // Sprint 34: horizontal AO blur scratch (vertical pass input)
+
+// Sprint 35: local scene lights move to StructuredBuffers and are culled per screen tile.
+// The C++ layout (SceneGpu::LightBufferEntry / LightTileEntry) uses the same 64 / 8-byte sequences.
+struct LightData
+{
+    float4 posRange;        // xyz world position, w range
+    float4 colorIntensity;  // rgb authored color, w intensity
+    float4 dirType;         // xyz normalized spot direction, w type (0 point, 1 spot)
+    float4 cone;            // x cos(outer), y cos(inner), zw padding
+};
+struct LightTile
+{
+    uint offset;
+    uint count;
+};
+StructuredBuffer<LightData> gLights : register(t13);
+StructuredBuffer<LightTile> gLightTiles : register(t14);
+StructuredBuffer<uint> gTileLightIndices : register(t15);
 SamplerState gSampler : register(s0);
 SamplerComparisonState gShadowSampler : register(s1);
 SamplerState gIblSampler : register(s2);
@@ -251,6 +266,29 @@ float3 evalLight(float3 n, float3 v, float3 l, float3 radiance, float3 diffuseCo
     float3 kd = (1.0 - F) * (1.0 - metallic);
     float3 diffuse = kd * diffuseColor / kPI;
     return (diffuse + spec) * radiance * NdotL;
+}
+
+// Sprint 35: one local point / spot light from the StructuredBuffer (shared by tiled and fallback paths).
+float3 evalLocalLight(LightData ld, float3 worldPos, float3 n, float3 v, float3 diffuseColor,
+                      float metallic, float roughness, float3 F0)
+{
+    float range = ld.posRange.w;
+    if (range <= 0.0) return float3(0.0, 0.0, 0.0);
+    float3 toLight = ld.posRange.xyz - worldPos;
+    float dist2 = dot(toLight, toLight);
+    if (dist2 >= range * range) return float3(0.0, 0.0, 0.0);
+    float dist = sqrt(max(dist2, 1e-6));
+    float3 l = toLight / dist;
+    float att = saturate(1.0 - dist / range);
+    att *= att;
+    if (ld.dirType.w > 0.5)
+    {
+        float cone = smoothstep(ld.cone.x, ld.cone.y, dot(-l, ld.dirType.xyz));
+        att *= cone;
+    }
+    if (att <= 0.0) return float3(0.0, 0.0, 0.0);
+    float3 radiance = toLinear(saturate(ld.colorIntensity.rgb)) * ld.colorIntensity.w * att * 2.8;
+    return evalLight(n, v, l, radiance, diffuseColor, metallic, roughness, F0);
 }
 
 // ------------------------------------------------------------------ SSAO depth helpers (Sprint 29/34)
@@ -458,26 +496,35 @@ float4 PSMain(PSInput input) : SV_TARGET
     float shadow = sampleShadow(input.worldPos);
     float3 color = evalLight(n, V, L, sunLin * max(gSunColor.w, 0.0) * shadow, diffuseColor, metallic, roughness, F0);
 
-    // Local point / spot lights (max 8, no per-light shadows yet).
-    [loop] for (int i = 0; i < 8; ++i)
+    // Sprint 35: local point / spot lights from the StructuredBuffer, limited per pixel by screen-tile culling.
+    // The CPU includes every light sphere that intersects the tile frustum (conservative), so no seams occur.
+    // If any tile exceeded its cap, lightParams.w == 0 switches this frame to the all-lights fallback below.
     {
-        float range = gLightPos[i].w;
-        if (range <= 0.0) continue;
-        float3 toLight = gLightPos[i].xyz - input.worldPos;
-        float dist2 = dot(toLight, toLight);
-        if (dist2 >= range * range) continue;
-        float dist = sqrt(max(dist2, 1e-6));
-        float3 l = toLight / dist;
-        float att = saturate(1.0 - dist / range);
-        att *= att;
-        if (gLightDir[i].w > 0.5)
+        uint activeLights = (uint)(gLightParams.x + 0.5);
+        if (gLightParams.w < 0.5)
         {
-            float cone = smoothstep(gLightCone[i].x, gLightCone[i].y, dot(-l, gLightDir[i].xyz));
-            att *= cone;
+            [loop] for (uint fi = 0u; fi < activeLights; ++fi)
+            {
+                color += evalLocalLight(gLights[fi], input.worldPos, n, V, diffuseColor, metallic, roughness, F0);
+            }
         }
-        if (att <= 0.0) continue;
-        float3 radiance = toLinear(saturate(gLightColor[i].rgb)) * gLightColor[i].w * att * 2.8;
-        color += evalLight(n, V, l, radiance, diffuseColor, metallic, roughness, F0);
+        else
+        {
+            uint tileCols = max(1u, (uint)(gLightParams.y + 0.5));
+            uint tileRows = max(1u, (uint)(gLightParams.z + 0.5));
+            uint tileCap = (uint)(gLightParams.w + 0.5);
+            float2 internalSize = max(gScreenParams.zw, float2(1.0, 1.0));
+            float2 tileUv = input.sv.xy * float2((float)tileCols, (float)tileRows) / internalSize;
+            uint2 tile = min(uint2(max(floor(tileUv), 0.0)), uint2(tileCols - 1u, tileRows - 1u));
+            LightTile lt = gLightTiles[tile.y * tileCols + tile.x];
+            uint count = min(lt.count, tileCap);
+            [loop] for (uint li = 0u; li < count; ++li)
+            {
+                uint lightIndex = gTileLightIndices[lt.offset + li];
+                if (lightIndex >= activeLights) continue;
+                color += evalLocalLight(gLights[lightIndex], input.worldPos, n, V, diffuseColor, metallic, roughness, F0);
+            }
+        }
     }
 
     // Sprint 29: SSAO from the single-sample depth prepass (ambient/IBL only; transparent skips it).
