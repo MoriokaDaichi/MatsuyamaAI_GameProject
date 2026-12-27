@@ -241,30 +241,28 @@ void blendGltfPoses(const std::vector<GltfPoseTrs>& from, const std::vector<Gltf
   }
 }
 
-// Evaluates the node base pose + optional clip at clipTime and returns the skinning matrices
-// (inverseBind * jointWorld, row-vector convention). Empty when the skin index is invalid.
-// Sprint 33: when hasPrevPose is set and blend < 1, the current pose (anim/clipTime) is crossfaded
-// from the previous pose (prevAnim/prevClipTime; null = bind pose) in local TRS space before
-// computing joint world matrices.
-std::vector<XMFLOAT4X4> buildSkinPalette(const std::vector<GltfNode>& nodes, const std::vector<GltfSkin>& skins,
-                                         int skinIndex, const GltfAnimation* anim, float clipTime,
-                                         const GltfAnimation* prevAnim = nullptr, float prevClipTime = 0.0f,
-                                         bool hasPrevPose = false, float blend = 1.0f) {
-  std::vector<XMFLOAT4X4> palette;
-  if (skinIndex < 0 || static_cast<size_t>(skinIndex) >= skins.size()) return palette;
-  const GltfSkin& skin = skins[static_cast<size_t>(skinIndex)];
-  palette.resize(skin.joints.size());
-  const size_t nodeCount = nodes.size();
-  if (nodeCount == 0) return palette;
+// One clip of a pose stack; `blend` is its weight over the layers below (ignored for the first layer).
+struct GltfClipLayer {
+  const GltfAnimation* anim = nullptr;  // null = bind pose
+  float time = 0.0f;
+  float blend = 1.0f;
+};
 
+// Evaluates the clip layers bottom-up in local TRS space and returns the model-space matrix of every node.
+std::vector<XMMATRIX> evaluateNodeWorlds(const std::vector<GltfNode>& nodes, const std::vector<GltfClipLayer>& layers) {
+  const size_t nodeCount = nodes.size();
   std::vector<GltfPoseTrs> pose;
-  evaluateGltfPose(nodes, anim, clipTime, pose);
-  if (hasPrevPose && blend < 1.0f) {
-    std::vector<GltfPoseTrs> prevPose;
-    std::vector<GltfPoseTrs> mixedPose;
-    evaluateGltfPose(nodes, prevAnim, prevClipTime, prevPose);
-    blendGltfPoses(prevPose, pose, blend, mixedPose);
-    pose.swap(mixedPose);
+  evaluateGltfPose(nodes, layers.empty() ? nullptr : layers[0].anim, layers.empty() ? 0.0f : layers[0].time, pose);
+  for (size_t i = 1; i < layers.size(); ++i) {
+    std::vector<GltfPoseTrs> upperPose;
+    evaluateGltfPose(nodes, layers[i].anim, layers[i].time, upperPose);
+    if (layers[i].blend < 1.0f) {
+      std::vector<GltfPoseTrs> mixedPose;
+      blendGltfPoses(pose, upperPose, layers[i].blend, mixedPose);
+      pose.swap(mixedPose);
+    } else {
+      pose.swap(upperPose);
+    }
   }
   auto localOf = [&](size_t i) -> XMMATRIX {
     const GltfPoseTrs& p = pose[i];
@@ -295,10 +293,20 @@ std::vector<XMFLOAT4X4> buildSkinPalette(const std::vector<GltfNode>& nodes, con
       state[ni] = 2;
     }
   }
+  return world;
+}
+
+// Returns the skinning matrices (inverseBind * jointWorld, row-vector convention). Empty when the skin index is invalid.
+std::vector<XMFLOAT4X4> buildSkinPalette(const std::vector<GltfSkin>& skins, int skinIndex,
+                                         const std::vector<XMMATRIX>& world) {
+  std::vector<XMFLOAT4X4> palette;
+  if (skinIndex < 0 || static_cast<size_t>(skinIndex) >= skins.size()) return palette;
+  const GltfSkin& skin = skins[static_cast<size_t>(skinIndex)];
+  palette.resize(skin.joints.size());
   for (size_t j = 0; j < skin.joints.size(); ++j) {
     XMMATRIX m = XMMatrixIdentity();
     const int jointNode = skin.joints[j];
-    if (jointNode >= 0 && static_cast<size_t>(jointNode) < nodeCount) {
+    if (jointNode >= 0 && static_cast<size_t>(jointNode) < world.size()) {
       XMFLOAT4X4 ibmF{};
       std::memcpy(&ibmF, skin.inverseBindMatrices[j].data(), 16 * sizeof(float));
       m = XMLoadFloat4x4(&ibmF) * world[static_cast<size_t>(jointNode)];
@@ -1299,6 +1307,34 @@ void SceneGpu::ensureEnvironmentMap(UINT slot, const RenderCfg& rc) {
   updateEnvironmentDescriptors(slot);
 }
 
+bool SceneGpu::createSkinnedVb(UINT64 bytes, SkinnedVb& out) {
+  const D3D12_HEAP_PROPERTIES uploadHeap = heapProps(D3D12_HEAP_TYPE_UPLOAD);
+  const D3D12_RESOURCE_DESC desc = bufferDesc(bytes);
+  SkinnedVb vb;
+  if (FAILED(device_->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                              nullptr, IID_PPV_ARGS(vb.buf.GetAddressOf()))))
+    return false;
+  void* ptr = nullptr;
+  const D3D12_RANGE noRead{0, 0};
+  if (FAILED(vb.buf->Map(0, &noRead, &ptr))) return false;
+  vb.mapped = static_cast<uint8_t*>(ptr);
+  vb.capacity = bytes;
+  out = vb;
+  return true;
+}
+
+// Grows the slot's vertex buffer so `bytes` fit. On failure the old buffer stays and record() skips what does not fit.
+void SceneGpu::ensureSkinnedVbCapacity(UINT slot, UINT64 bytes) {
+  SkinnedVb& vb = skinnedVb_[slot];
+  if (bytes <= vb.capacity || vb.capacity >= kSkinnedVbMaxBytes) return;
+  UINT64 newCapacity = vb.capacity;
+  while (newCapacity < bytes && newCapacity < kSkinnedVbMaxBytes) newCapacity *= 2;
+  SkinnedVb grown;
+  if (!createSkinnedVb(newCapacity, grown)) return;
+  retiredEnv_.push_back(RetiredEnv{vb.buf, retireFenceHint_});  // released after the GPU has finished with it
+  vb = grown;
+}
+
 void SceneGpu::addAssetMessage(const std::string& msg) {
   // Keep only the most recent messages so a broken asset does not grow memory forever.
   if (assetMessages_.size() >= 32) assetMessages_.erase(assetMessages_.begin());
@@ -1332,11 +1368,10 @@ void SceneGpu::shutdown() {
     instanceMapped_ = nullptr;
   }
   instanceBuffer_.Reset();
-  if (skinnedVbMapped_ && skinnedVb_) {
-    skinnedVb_->Unmap(0, nullptr);
-    skinnedVbMapped_ = nullptr;
+  for (SkinnedVb& vb : skinnedVb_) {
+    if (vb.mapped && vb.buf) vb.buf->Unmap(0, nullptr);
+    vb = SkinnedVb{};
   }
-  skinnedVb_.Reset();
   skinnedDraws_.clear();
   warnedClipKeys_.clear();
   mainInstanceScratch_.clear();
@@ -2064,6 +2099,7 @@ int SceneGpu::ensureModel(const std::string& relPath, double* outNextCheck) {
     if (partIndex < 0) continue;
     ModelInstance mi;
     mi.part = partIndex;
+    mi.node = gi.node;
     // Sprint 32: skinned instances use the skin's joint palette in model space (identity matrix).
     if (gi.skin >= 0 && static_cast<size_t>(gi.skin) < entry->skins.size() &&
         entry->parts[static_cast<size_t>(partIndex)].skinned) {
@@ -2173,8 +2209,7 @@ void SceneGpu::swapWith(SceneGpu& other) noexcept {
   swap(frameSlot_, other.frameSlot_);
   swap(instanceBuffer_, other.instanceBuffer_);
   swap(instanceMapped_, other.instanceMapped_);
-  swap(skinnedVb_, other.skinnedVb_);
-  swap(skinnedVbMapped_, other.skinnedVbMapped_);
+  for (int i = 0; i < 4; ++i) swap(skinnedVb_[i], other.skinnedVb_[i]);
   swap(skinnedDraws_, other.skinnedDraws_);
   swap(warnedClipKeys_, other.warnedClipKeys_);
   swap(mainInstanceScratch_, other.mainInstanceScratch_);
@@ -2665,20 +2700,12 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     instanceMapped_ = static_cast<uint8_t*>(ptr);
   }
 
-  // ----- Sprint 32: CPU-skinned vertex upload ring (one persistent-mapped region per frame slot).
-  {
-    skinnedDraws_.clear();
-    warnedClipKeys_.clear();
-    const UINT64 bytes = static_cast<UINT64>(kFrameSlots) * kSkinnedVbSlotBytes;
-    D3D12_RESOURCE_DESC skd = bufferDesc(bytes);
-    check(device_->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &skd,
-                                           D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
-                                           IID_PPV_ARGS(skinnedVb_.GetAddressOf())),
-          "SceneGpu create skinned vertex buffer");
-    void* ptr = nullptr;
-    D3D12_RANGE rr{0, 0};
-    check(skinnedVb_->Map(0, &rr, &ptr), "SceneGpu map skinned vertex buffer");
-    skinnedVbMapped_ = static_cast<uint8_t*>(ptr);
+  // ----- Sprint 32: CPU-skinned vertex upload buffers (one per frame slot; grown on demand in record()).
+  static_assert(kFrameSlots == 4, "skinnedVb_ holds one buffer per frame slot");
+  skinnedDraws_.clear();
+  warnedClipKeys_.clear();
+  for (SkinnedVb& vb : skinnedVb_) {
+    if (!createSkinnedVb(kSkinnedVbInitialBytes, vb)) throw std::runtime_error("SceneGpu create skinned vertex buffer failed");
   }
 
   // ----- GPU timestamp query ring (Sprint 21b): 18 timestamps x 4 slots, 256-byte aligned readback slots.
@@ -3343,10 +3370,20 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   // through the legacy (gInstanceMode == 0) path below so static instancing / shaders stay untouched.
   skinnedDraws_.clear();
   {
-    uint8_t* const skBase = skinnedVbMapped_ + static_cast<size_t>(slot) * kSkinnedVbSlotBytes;
-    const D3D12_GPU_VIRTUAL_ADDRESS skGpuBase =
-        skinnedVb_->GetGPUVirtualAddress() + static_cast<UINT64>(slot) * kSkinnedVbSlotBytes;
-    UINT skCursor = 0;
+    UINT64 requiredBytes = 0;
+    for (const DrawItem& it : items) {
+      const int mi = cachedModelId(it.modelId);
+      if (mi < 0 || !models_[mi]->hasSkin) continue;
+      for (const ModelInstance& inst : models_[mi]->instances) {
+        if (inst.skin < 0) continue;
+        const UINT64 bytes = models_[mi]->parts[static_cast<size_t>(inst.part)].cpuVertices.size() * sizeof(GltfVertex);
+        requiredBytes += (bytes + 15u) & ~static_cast<UINT64>(15u);
+      }
+    }
+    ensureSkinnedVbCapacity(slot, requiredBytes);
+    const SkinnedVb& skVb = skinnedVb_[slot];
+    const D3D12_GPU_VIRTUAL_ADDRESS skGpuBase = skVb.buf->GetGPUVirtualAddress();
+    UINT64 skCursor = 0;
     for (const DrawItem& it : items) {
       if (it.modelId < 0) continue;
       const int mi = cachedModelId(it.modelId);
@@ -3375,50 +3412,62 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
           addAssetMessage("model animation clip not found ('" + name + "'): " + me.path);
         return nullptr;
       };
-      const GltfAnimation* clip = nullptr;
-      float clipTime = 0.0f;
-      if (it.anim && !it.animClip.empty()) clip = resolveClip(it.animClip, it.animClock, it.animLoop, clipTime);
-      // Sprint 33: optional outgoing clip for a crossfade (weight `animBlend` = current clip).
-      const GltfAnimation* prevClip = nullptr;
-      float prevClipTime = 0.0f;
-      bool hasPrevClip = false;
-      float clipBlend = 1.0f;
-      if (it.anim && !it.animPrevClip.empty() && it.animBlend < 1.0f) {
-        hasPrevClip = true;
-        clipBlend = std::clamp(it.animBlend, 0.0f, 1.0f);
-        prevClip = resolveClip(it.animPrevClip, it.animPrevClock, it.animLoop, prevClipTime);
+      std::vector<GltfClipLayer> layers;
+      if (it.anim && !it.animClip.empty()) {
+        // Sprint 33: outgoing clips of running crossfades first, then the current clip on top.
+        for (const AnimPoseLayer& l : it.animOutgoing) {
+          GltfClipLayer layer;
+          layer.anim = resolveClip(l.clip, l.clock, it.animLoop, layer.time);
+          layer.blend = l.blend;
+          layers.push_back(layer);
+        }
+        GltfClipLayer current;
+        current.anim = resolveClip(it.animClip, it.animClock, it.animLoop, current.time);
+        current.blend = it.animBlend;
+        layers.push_back(current);
       }
+      const std::vector<XMMATRIX> nodeWorlds = evaluateNodeWorlds(me.nodes, layers);
+      const XMMATRIX entM = entityMatrix(it);
       int cachedSkin = -2;
       std::vector<XMFLOAT4X4> palette;
       for (const ModelInstance& inst : me.instances) {
-        if (inst.skin < 0 || inst.part < 0 || inst.part >= static_cast<int>(me.parts.size())) continue;
+        if (inst.part < 0 || inst.part >= static_cast<int>(me.parts.size())) continue;
         const ModelPart& part = me.parts[static_cast<size_t>(inst.part)];
+        SkinnedPartDraw sd;
+        sd.item = &it;
+        sd.modelIndex = mi;
+        sd.partIndex = inst.part;
+        if (inst.skin < 0) {
+          // Static part of a skinned model (e.g. a weapon parented to a hand joint): follow the animated node.
+          const bool animated = !layers.empty() && inst.node >= 0 && static_cast<size_t>(inst.node) < nodeWorlds.size();
+          const XMMATRIX partM = animated ? nodeWorlds[static_cast<size_t>(inst.node)] : XMLoadFloat4x4(&inst.matrix);
+          XMStoreFloat4x4(&sd.world, partM * entM);
+          sd.vbv = part.vbv;
+          skinnedDraws_.push_back(sd);
+          continue;
+        }
         if (!part.skinned || part.cpuVertices.size() != part.cpuSkin.size()) continue;
         if (inst.skin != cachedSkin) {
-          palette = buildSkinPalette(me.nodes, me.skins, inst.skin, clip, clipTime, prevClip, prevClipTime,
-                                     hasPrevClip, clipBlend);
+          palette = buildSkinPalette(me.skins, inst.skin, nodeWorlds);
           cachedSkin = inst.skin;
         }
         if (palette.empty()) continue;
         const UINT vertexCount = static_cast<UINT>(part.cpuVertices.size());
         const UINT64 bytes = static_cast<UINT64>(vertexCount) * sizeof(GltfVertex);
-        skCursor = (skCursor + 15u) & ~15u;
-        if (skCursor + bytes > kSkinnedVbSlotBytes) {
+        skCursor = (skCursor + 15u) & ~static_cast<UINT64>(15u);
+        if (skCursor + bytes > skVb.capacity) {
           const std::string key = me.path + "|<skinned-buffer-full>";
           if (warnedClipKeys_.insert(key).second)
             addAssetMessage("skinned vertex buffer full; extra skinned parts skipped: " + me.path);
           continue;
         }
-        skinGltfVertices(part.cpuVertices, part.cpuSkin, palette, reinterpret_cast<GltfVertex*>(skBase + skCursor));
-        SkinnedPartDraw sd;
-        sd.item = &it;
-        sd.modelIndex = mi;
-        sd.partIndex = inst.part;
+        skinGltfVertices(part.cpuVertices, part.cpuSkin, palette, reinterpret_cast<GltfVertex*>(skVb.mapped + skCursor));
+        XMStoreFloat4x4(&sd.world, entM);
         sd.vbv.BufferLocation = skGpuBase + skCursor;
         sd.vbv.SizeInBytes = static_cast<UINT>(bytes);
         sd.vbv.StrideInBytes = sizeof(GltfVertex);
         skinnedDraws_.push_back(sd);
-        skCursor += static_cast<UINT>(bytes);
+        skCursor += bytes;
       }
     }
   }
@@ -3752,9 +3801,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     auto drawSkinnedShadow = [&]() {
       for (const SkinnedPartDraw& sd : skinnedDraws_) {
         setInstanceArgs(0, 0);
-        XMFLOAT4X4 mf;
-        XMStoreFloat4x4(&mf, entityMatrix(*sd.item));
-        cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
+        cmd->SetGraphicsRoot32BitConstants(1, 16, &sd.world.m[0][0], 0);
         const ModelPart& part =
             models_[static_cast<size_t>(sd.modelIndex)]->parts[static_cast<size_t>(sd.partIndex)];
         cmd->IASetVertexBuffers(0, 1, &sd.vbv);
@@ -3907,9 +3954,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     // Sprint 32: CPU-skinned parts (single-sample depth prepass, mode 0).
     for (const SkinnedPartDraw& sd : skinnedDraws_) {
       setInstanceArgs(0, 0);
-      XMFLOAT4X4 mf;
-      XMStoreFloat4x4(&mf, entityMatrix(*sd.item));
-      cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
+      cmd->SetGraphicsRoot32BitConstants(1, 16, &sd.world.m[0][0], 0);
       const ModelPart& part = models_[static_cast<size_t>(sd.modelIndex)]->parts[static_cast<size_t>(sd.partIndex)];
       cmd->IASetVertexBuffers(0, 1, &sd.vbv);
       cmd->IASetIndexBuffer(&part.ibv);
@@ -4097,9 +4142,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     const DrawItem& it = *sd.item;
     const ModelPart& part = models_[static_cast<size_t>(sd.modelIndex)]->parts[static_cast<size_t>(sd.partIndex)];
     setInstanceArgs(0, 0);
-    XMFLOAT4X4 mf;
-    XMStoreFloat4x4(&mf, entityMatrix(it));
-    cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
+    cmd->SetGraphicsRoot32BitConstants(1, 16, &sd.world.m[0][0], 0);
     const float col[12] = {part.baseColor[0] * it.color.x, part.baseColor[1] * it.color.y,
                            part.baseColor[2] * it.color.z, part.hasNormal ? 1.0f : 0.0f,
                            part.metallic, part.roughness, part.hasNormal ? 1.0f : 0.0f,

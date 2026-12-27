@@ -429,6 +429,7 @@ GltfModel loadGltfModel(const std::string& path) {
       if (skinned && out.primitives[static_cast<size_t>(primIndex)].skin.empty()) continue;
       GltfInstance inst;
       inst.primitive = primIndex;
+      inst.node = static_cast<int>(n);
       inst.skin = skinned ? skinIndex : -1;
       // cgltf stores 16 floats in column-major order for column-vector math. DirectXMath uses row-vector math
       // with row-major memory: the same 16 floats in the same order already represent the transposed

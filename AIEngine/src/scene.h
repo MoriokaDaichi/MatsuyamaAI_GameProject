@@ -150,6 +150,8 @@ struct EntityDef {
 
 // Sprint 33: maximum crossfade duration (seconds) accepted for entity anim.fade.
 static constexpr float kAnimFadeMax = 10.0f;
+// Maximum number of outgoing clips kept while crossfades overlap (the oldest one is dropped beyond this).
+static constexpr int kAnimOutgoingMax = 8;
 
 // Declarative game-flow event (Sprint 6): when a deterministic condition fires, run an action on an entity.
 //   when:   "time:<seconds>" | "frame:<n>" | "collected:<n>" | "cleared"
