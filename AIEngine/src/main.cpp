@@ -384,6 +384,8 @@ static std::string resolveAsset(const std::string& rel) {
   return rel;
 }
 
+static std::wstring utf8ToWide(const std::string& s);
+
 // Project root used to resolve flow.nextScene fallbacks: parent of a "scenes" directory, otherwise the cwd.
 // Keep this in sync with validate.cpp / runValidate / mcp_server rootDirForScene.
 static std::string sceneProjectRoot(const std::string& scenePath) {
@@ -396,12 +398,14 @@ static std::string sceneProjectRoot(const std::string& scenePath) {
 
 // Resolves flow.nextScene: absolute paths as-is; relative paths try the current scene's directory first,
 // then the project root. Returns an existing file path, or an empty string when nothing was found.
+// nextScene comes from the scene JSON (UTF-8), while currentScenePath / projectRoot and the returned path use the
+// native narrow encoding expected by loadScene. May throw when a path has no native narrow representation.
 static std::string resolveNextScenePath(const std::string& currentScenePath, const std::string& nextScene,
                                         const std::string& projectRoot) {
   if (nextScene.empty()) return std::string();
   std::error_code ec;
   auto isFile = [&ec](const fs::path& p) { return fs::is_regular_file(p, ec); };
-  const fs::path np(nextScene);
+  const fs::path np(utf8ToWide(nextScene));
   if (np.is_absolute()) return isFile(np) ? np.string() : std::string();
   const fs::path cur(currentScenePath);
   if (cur.has_parent_path()) {
@@ -853,20 +857,22 @@ static int runPlay(const Options& opt, const SceneDef& def, const std::string& s
         if (game.takeSceneTransitionRequest()) {
           const std::string oldName = game.scene.name;
           const std::string nextRef = game.scene.nextScene;
-          const std::string resolved = resolveNextScenePath(currentScenePath, nextRef, projectRoot);
-          if (resolved.empty()) {
-            std::cout << "[transition] next scene not found: '" << nextRef << "' (from '" << currentScenePath
-                      << "'; tried the scene directory and project root '" << projectRoot
-                      << "') - staying in the current scene\n";
-          } else {
-            try {
+          std::string resolved;
+          try {
+            resolved = resolveNextScenePath(currentScenePath, nextRef, projectRoot);
+            if (resolved.empty()) {
+              std::cout << "[transition] next scene not found: '" << nextRef << "' (from '" << currentScenePath
+                        << "'; tried the scene directory and project root '" << projectRoot
+                        << "') - staying in the current scene\n";
+            } else {
               // Build the next run separately first so a broken next scene never leaves the current run half-replaced.
               const SceneDef nextDef = loadScene(resolved);
               Game nextGame;
               nextGame.load(nextDef);
+              std::string nextRoot = sceneProjectRoot(resolved);
               game = std::move(nextGame);
               currentScenePath = resolved;
-              projectRoot = sceneProjectRoot(currentScenePath);
+              projectRoot = std::move(nextRoot);
               drawRc = applyQualityProfile(game.scene.render, qp);
               rend.preloadScene(game.scene);
               if (audioOn) {
@@ -880,10 +886,10 @@ static int runPlay(const Options& opt, const SceneDef& def, const std::string& s
               jumpQueued = false;
               title = game.scene.titleScreen;
               std::cout << "[transition] " << oldName << " -> " << game.scene.name << " (" << resolved << ")\n";
-            } catch (const std::exception& ex) {
-              std::cout << "[transition] failed to load next scene '" << resolved << "': " << ex.what()
-                        << " - staying in the current scene\n";
             }
+          } catch (const std::exception& ex) {
+            std::cout << "[transition] failed to load next scene '" << (resolved.empty() ? nextRef : resolved)
+                      << "': " << ex.what() << " - staying in the current scene\n";
           }
           break;
         }
