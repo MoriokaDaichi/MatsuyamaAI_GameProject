@@ -1853,6 +1853,8 @@ static int runImageDiff(const Options& opt) {
 
 int main(int argc, char** argv) {
   SetConsoleOutputCP(CP_UTF8);
+  setvbuf(stdout, nullptr, _IONBF, 0);
+  std::cout << std::unitbuf;
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   installCrashHandler("AIEngine");
   CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);

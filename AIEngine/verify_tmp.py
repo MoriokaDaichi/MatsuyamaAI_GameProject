@@ -18,14 +18,19 @@ scene('C','scenes/tmpv/シーン_c.json','')
 scene('D','scenes/tmpv/d.json','missing.json')
 def play(s):
     out=open('out.txt','wb');p=subprocess.Popen([exe,'play','--warp','--width','320','--height','180','--scene',s],stdout=out,stderr=subprocess.STDOUT)
-    time.sleep(45);alive=p.poll() is None
+    
+    t0=time.time()
+    while time.time()-t0<150 and p.poll() is None:
+        time.sleep(3);x=open('out.txt','rb').read().decode('utf-8','replace')
+        if 'staying in' in x: time.sleep(8);break
+    print('waited',round(time.time()-t0));alive=p.poll() is None
     P=ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.HWND,wintypes.LPARAM)
     def cb(h,l):
         pid=wintypes.DWORD();u.GetWindowThreadProcessId(h,ctypes.byref(pid))
-        if pid.value==p.pid:u.PostMessageW(h,0x10,0,0)
+        if pid.value==p.pid:print('window',h,u.IsWindowVisible(h));u.PostMessageW(h,0x10,0,0)
         return True
     u.EnumWindows(P(cb),0)
-    try:rc=p.wait(20)
+    try:rc=p.wait(60)
     except subprocess.TimeoutExpired:p.kill();rc='killed'
     out.close();t=open('out.txt','rb').read().decode('utf-8','replace')
     print('=====',s,'alive=',alive,'rc=',rc);print(t);return alive,rc,t
