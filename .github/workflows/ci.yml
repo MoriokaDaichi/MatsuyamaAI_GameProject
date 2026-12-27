@@ -7,13 +7,20 @@ permissions:
 jobs:
   verify:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: AIEngine
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 8e853e08b663078f8f36632ffe6db51186fddcee
+          path: base
       - shell: cmd
+        run: tools\build.bat
+      - shell: cmd
+        working-directory: base/AIEngine
         run: tools\build.bat
       - shell: cmd
         run: python -X utf8 verify_tmp.py
