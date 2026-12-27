@@ -1,0 +1,31 @@
+{
+  "name": "Bench Anim 10",
+  "arenaHalf": 40,
+  "seed": 1337,
+  "camera": { "mode": "follow", "distance": 14.5, "height": 10, "lookY": 0.6, "lookZ": -0.6, "fovDeg": 50 },
+  "player": { "radius": 0.5, "moveSpeed": 7, "accel": 42, "decel": 34, "jumpSpeed": 6, "gravity": -18 },
+  "render": { "clearColor": [0.03, 0.04, 0.075], "fogColor": [0.03, 0.04, 0.075], "ambient": [0.28, 0.32, 0.42], "sunDir": [0.45, 1, 0.35], "sunColor": [1, 0.9, 0.78], "sunIntensity": 3.1, "fogDensity": 0.012, "fxaa": true, "bloom": 0.25, "bloomThreshold": 0.85, "exposure": 1.1, "saturation": 1.08, "contrast": 1.05, "ao": 0.6, "aoRadius": 0.8, "environmentMap": true, "environmentIntensity": 1.0 },
+  "entities": [
+    { "id": "player", "mesh": "cube", "transform": { "pos": [0, 0.5, 0], "scale": [0.9, 1, 0.9] }, "color": [0.2, 0.85, 1], "roughness": 0.35 },
+    { "id": "floor", "mesh": "plane", "transform": { "pos": [0, 0, 0], "scale": [80, 1, 80] }, "color": [0.10, 0.12, 0.16], "roughness": 0.72 },
+    { "id": "orb_01", "mesh": "diamond", "transform": { "pos": [9, 1.1, 0], "scale": [0.55, 0.55, 0.55] }, "color": [1, 0.85, 0.25], "emissive": [0.5, 0.36, 0.08], "collectible": { "radius": 1.1 }, "motion": { "bobAmp": 0.2, "bobFreq": 1.7, "spin": 0.7 } },
+    { "id": "orb_02", "mesh": "diamond", "transform": { "pos": [6.894, 1.1, 5.785], "scale": [0.55, 0.55, 0.55] }, "color": [1, 0.85, 0.25], "emissive": [0.5, 0.36, 0.08], "collectible": { "radius": 1.1 }, "motion": { "bobAmp": 0.2, "bobFreq": 1.7, "spin": 0.7 } },
+    { "id": "orb_03", "mesh": "diamond", "transform": { "pos": [1.563, 1.1, 8.863], "scale": [0.55, 0.55, 0.55] }, "color": [1, 0.85, 0.25], "emissive": [0.5, 0.36, 0.08], "collectible": { "radius": 1.1 }, "motion": { "bobAmp": 0.2, "bobFreq": 1.7, "spin": 0.7 } },
+    { "id": "orb_04", "mesh": "diamond", "transform": { "pos": [-4.5, 1.1, 7.794], "scale": [0.55, 0.55, 0.55] }, "color": [1, 0.85, 0.25], "emissive": [0.5, 0.36, 0.08], "collectible": { "radius": 1.1 }, "motion": { "bobAmp": 0.2, "bobFreq": 1.7, "spin": 0.7 } },
+    { "id": "orb_05", "mesh": "diamond", "transform": { "pos": [-8.457, 1.1, 3.078], "scale": [0.55, 0.55, 0.55] }, "color": [1, 0.85, 0.25], "emissive": [0.5, 0.36, 0.08], "collectible": { "radius": 1.1 }, "motion": { "bobAmp": 0.2, "bobFreq": 1.7, "spin": 0.7 } },
+    { "id": "orb_06", "mesh": "diamond", "transform": { "pos": [-8.457, 1.1, -3.078], "scale": [0.55, 0.55, 0.55] }, "color": [1, 0.85, 0.25], "emissive": [0.5, 0.36, 0.08], "collectible": { "radius": 1.1 }, "motion": { "bobAmp": 0.2, "bobFreq": 1.7, "spin": 0.7 } },
+    { "id": "orb_07", "mesh": "diamond", "transform": { "pos": [-4.5, 1.1, -7.794], "scale": [0.55, 0.55, 0.55] }, "color": [1, 0.85, 0.25], "emissive": [0.5, 0.36, 0.08], "collectible": { "radius": 1.1 }, "motion": { "bobAmp": 0.2, "bobFreq": 1.7, "spin": 0.7 } },
+    { "id": "orb_08", "mesh": "diamond", "transform": { "pos": [1.563, 1.1, -8.863], "scale": [0.55, 0.55, 0.55] }, "color": [1, 0.85, 0.25], "emissive": [0.5, 0.36, 0.08], "collectible": { "radius": 1.1 }, "motion": { "bobAmp": 0.2, "bobFreq": 1.7, "spin": 0.7 } },
+    { "id": "orb_09", "mesh": "diamond", "transform": { "pos": [6.894, 1.1, -5.785], "scale": [0.55, 0.55, 0.55] }, "color": [1, 0.85, 0.25], "emissive": [0.5, 0.36, 0.08], "collectible": { "radius": 1.1 }, "motion": { "bobAmp": 0.2, "bobFreq": 1.7, "spin": 0.7 } },
+    { "id": "hero_001", "mesh": "cube", "model": "assets/models/humanoid.glb", "transform": { "pos": [-10.574, 0, -6.473], "scale": [1, 1, 1], "yawDeg": 75.386 }, "color": [0.825, 0.899, 0.943], "anim": { "clip": "Idle", "loop": true, "speed": 1.078, "start": 0.259 } },
+    { "id": "hero_002", "mesh": "cube", "model": "assets/models/humanoid.glb", "transform": { "pos": [-8.331, 0, -6.337], "scale": [1, 1, 1], "yawDeg": 97.773 }, "color": [0.923, 0.801, 0.809], "anim": { "clip": "Walk", "loop": true, "speed": 0.991, "start": 0.715 } },
+    { "id": "hero_003", "mesh": "cube", "model": "assets/models/humanoid.glb", "transform": { "pos": [-5.798, 0, -6.297], "scale": [1, 1, 1], "yawDeg": 6.519 }, "color": [0.997, 0.842, 0.996], "anim": { "clip": "Idle", "loop": true, "speed": 0.909, "start": 0.979 } },
+    { "id": "hero_004", "mesh": "cube", "model": "assets/models/humanoid.glb", "transform": { "pos": [-3.295, 0, -6.258], "scale": [1, 1, 1], "yawDeg": 24.573 }, "color": [0.92, 0.968, 0.762], "anim": { "clip": "Walk", "loop": true, "speed": 0.789, "start": 0.698 } },
+    { "id": "hero_005", "mesh": "cube", "model": "assets/models/humanoid.glb", "transform": { "pos": [-0.859, 0, -6.423], "scale": [1, 1, 1], "yawDeg": 151.74 }, "color": [0.992, 0.932, 0.825], "anim": { "clip": "Idle", "loop": true, "speed": 0.806, "start": 0.741 } },
+    { "id": "hero_006", "mesh": "cube", "model": "assets/models/humanoid.glb", "transform": { "pos": [1.41, 0, -6.229], "scale": [1, 1, 1], "yawDeg": 44.096 }, "color": [0.981, 0.887, 0.788], "anim": { "clip": "Walk", "loop": true, "speed": 1.24, "start": 0.5 } },
+    { "id": "hero_007", "mesh": "cube", "model": "assets/models/humanoid.glb", "transform": { "pos": [3.718, 0, -6.157], "scale": [1, 1, 1], "yawDeg": 74.653 }, "color": [0.871, 0.862, 0.885], "anim": { "clip": "Idle", "loop": true, "speed": 0.899, "start": 0.487 } },
+    { "id": "hero_008", "mesh": "cube", "model": "assets/models/humanoid.glb", "transform": { "pos": [6.273, 0, -6.453], "scale": [1, 1, 1], "yawDeg": 155.269 }, "color": [0.815, 0.889, 0.819], "anim": { "clip": "Walk", "loop": true, "speed": 1.079, "start": 0.254 } },
+    { "id": "hero_009", "mesh": "cube", "model": "assets/models/humanoid.glb", "transform": { "pos": [8.653, 0, -6.267], "scale": [1, 1, 1], "yawDeg": 99.819 }, "color": [0.792, 0.76, 0.917], "anim": { "clip": "Idle", "loop": true, "speed": 1.043, "start": 0.62 } },
+    { "id": "hero_010", "mesh": "cube", "model": "assets/models/humanoid.glb", "transform": { "pos": [10.941, 0, -6.354], "scale": [1, 1, 1], "yawDeg": 88.601 }, "color": [0.959, 0.934, 0.866], "anim": { "clip": "Walk", "loop": true, "speed": 1.039, "start": 0.209 } }
+  ]
+}

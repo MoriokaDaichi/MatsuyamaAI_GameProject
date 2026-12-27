@@ -131,10 +131,12 @@ void Game::step(const InputState& inRaw, float dt) {
   frame++;
   prevTime = time;
   time += dt;
-  // Sprint 33: retire finished crossfades. Once a clip is fully replaced, everything below it is invisible too.
+  // Sprint 33: retire finished crossfades only once the interpolated render time (prevTime..time) has
+  // passed their fade end. Removing them on simulated `time` alone snaps the last interpolated step.
+  // Once a clip is fully replaced, everything below it is invisible too.
   for (Entity& e : entities) {
     for (size_t k = e.animOutgoing.size(); k-- > 0;) {
-      if (time < e.animOutgoing[k].fadeStart + e.animOutgoing[k].fadeDur) continue;
+      if (prevTime < e.animOutgoing[k].fadeStart + e.animOutgoing[k].fadeDur) continue;
       e.animOutgoing.erase(e.animOutgoing.begin(), e.animOutgoing.begin() + static_cast<std::ptrdiff_t>(k) + 1);
       break;
     }
