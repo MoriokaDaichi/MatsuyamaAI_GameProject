@@ -27,7 +27,7 @@ def play(s):
     P=ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.HWND,wintypes.LPARAM)
     def cb(h,l):
         pid=wintypes.DWORD();u.GetWindowThreadProcessId(h,ctypes.byref(pid))
-        if pid.value==p.pid:print('window',h,u.IsWindowVisible(h));u.PostMessageW(h,0x10,0,0)
+        if pid.value==p.pid and u.IsWindowVisible(h):print('window',h,u.IsWindowVisible(h));u.PostMessageW(h,0x10,0,0)
         return True
     u.EnumWindows(P(cb),0)
     try:rc=p.wait(60)
