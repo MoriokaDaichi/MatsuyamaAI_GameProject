@@ -160,6 +160,9 @@ struct Game {
   int collected = 0;
   bool cleared = false;
   int framesSinceClear = 0;
+  // Post-clear scene transition request (flow.nextScene, deterministic): becomes pending once
+  // framesSinceClear reaches round(nextDelay * 60). The host consumes it with takeSceneTransitionRequest().
+  bool takeSceneTransitionRequest();
 
   CameraState camera;
   CameraState prevCamera;  // previous fixed step state for play-mode render interpolation (not saved/hashed)
@@ -168,6 +171,8 @@ struct Game {
   std::vector<ContactEvent> contactEvents;
   std::vector<SoundEvent> soundEvents;  // deterministic audio cues (played by runtime/Studio, exported in reports)
   std::vector<bool> flowFired_;          // one-shot state for "time:/frame:/collected:/cleared" flow events
+  bool sceneTransitionFired_ = false;    // delay threshold reached since reset/clear (one-shot latch)
+  bool sceneTransitionPending_ = false;  // request waiting to be consumed by the host
   std::vector<Particle> particles_;      // deterministic decorative particles from "emitter" entities
   std::vector<float> emitAccum_;         // per-entity fractional emission accumulator
   uint32_t particleRng_ = 0x9E3779B9u;
