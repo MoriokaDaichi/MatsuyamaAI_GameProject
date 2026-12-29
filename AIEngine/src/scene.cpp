@@ -262,6 +262,8 @@ void saveScene(const SceneDef& s, const std::string& path) {
       em.set("radius", num(e.emitRadius));
       if (e.emitGravity != 0.0f) em.set("gravity", num(e.emitGravity));
       if (e.emitDrag != 0.0f) em.set("drag", num(e.emitDrag));
+      if (!e.emitTexture.empty()) em.set("texture", Json::makeString(e.emitTexture));
+      if (e.emitFadeIn != kEmitFadeInDefault) em.set("fadeIn", num(e.emitFadeIn));
       ej.set("emitter", em);
     }
     if (e.bobAmp != 0.0f || e.bobFreq != 0.0f || e.spinSpeed != 0.0f) {
@@ -792,6 +794,14 @@ SceneDef loadScene(const std::string& path) {
       e.emitRadius = readNum(em, "radius", e.emitRadius);
       e.emitGravity = readNum(em, "gravity", e.emitGravity);
       e.emitDrag = readNum(em, "drag", e.emitDrag);
+      if (em.has("texture")) {
+        if (!em.at("texture").isString())
+          throw std::runtime_error("scene: entity '" + e.id + "' emitter.texture must be a string");
+        e.emitTexture = em.at("texture").string("");
+      }
+      e.emitFadeIn = readNum(em, "fadeIn", e.emitFadeIn);
+      if (!(e.emitFadeIn >= 0.0f) || e.emitFadeIn > kEmitFadeInMax)
+        throw std::runtime_error("scene: entity '" + e.id + "' emitter.fadeIn must be in 0..2");
       if (e.emitGravity < -30.0f || e.emitGravity > 30.0f)
         throw std::runtime_error("scene: entity '" + e.id + "' emitter.gravity must be in -30..30");
       if (e.emitDrag < 0.0f || e.emitDrag > 10.0f)

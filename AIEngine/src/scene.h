@@ -81,6 +81,10 @@ struct RenderCfg {
   std::vector<LightDef> lights;  // up to kMaxSceneLights point/spot lights (Sprint 35: StructuredBuffer + tiled culling)
 };
 
+// Sprint 38: billboard particle fade-in (seconds) default / maximum accepted for emitter.fadeIn.
+static constexpr float kEmitFadeInDefault = 0.08f;
+static constexpr float kEmitFadeInMax = 2.0f;
+
 struct EntityDef {
   std::string id;
   MeshKind mesh = MeshKind::Cube;
@@ -123,17 +127,21 @@ struct EntityDef {
   float triggerRadius = 1.5f;
   // false = starts hidden/inactive (can be shown later with a flow "activate"/"spawn" event; saved as "active": false)
   bool active = true;
-  // deterministic decorative particle emitter (Sprint 11): emits small diamond "motes" around the entity.
+  // deterministic decorative particle emitter (Sprint 11): emits additive billboard "motes" around the entity.
   // Uses color/emissive above for particle appearance; inactive entities emit nothing.
   bool emitter = false;
   float emitRate = 8.0f;    // particles per second
   float emitLife = 1.6f;    // particle lifetime (seconds)
   float emitSpeed = 0.7f;   // radial launch speed (m/s)
-  float emitSize = 0.11f;   // particle scale (diamond mesh)
+  float emitSize = 0.11f;   // particle scale
   float emitRise = 0.4f;    // upward drift added to launch velocity (m/s)
   float emitRadius = 0.3f;  // spawn sphere radius around entity pos
   float emitGravity = 0.0f; // vertical acceleration (m/s^2, negative = fall)
   float emitDrag = 0.0f;    // velocity damping per second (0 = none)
+  // Sprint 38: optional particle sprite texture (PNG, empty = default round glow) and fade-in seconds.
+  float emitFadeIn = kEmitFadeInDefault;
+  std::string emitTexture;
+  int emitTextureId = -1;   // integer asset handle assigned at Game::load(); not saved to JSON
 
   // motion (decorative)
   float bobAmp = 0.0f;

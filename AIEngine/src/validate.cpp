@@ -209,6 +209,8 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
       if (e.emitRadius < 0.0f) addError(out, where + ": emitter.radius must be >= 0");
       if (e.emitGravity < -30.0f || e.emitGravity > 30.0f) addError(out, where + ": emitter.gravity must be in -30..30");
       if (e.emitDrag < 0.0f || e.emitDrag > 10.0f) addError(out, where + ": emitter.drag must be in 0..10");
+      if (!(e.emitFadeIn >= 0.0f) || e.emitFadeIn > kEmitFadeInMax)
+        addError(out, where + ": emitter.fadeIn must be in 0..2");
       if (e.emitRate * e.emitLife > 512.0f)
         addWarning(out, where + ": emitter rate*life is very high (" + std::to_string(e.emitRate * e.emitLife) +
                             "); particles are capped at 512");
@@ -235,6 +237,7 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
     checkPngRef("texture", e.texture);
     checkPngRef("normalTexture", e.normalTexture);
     checkPngRef("ormTexture", e.ormTexture);
+    checkPngRef("emitter.texture", e.emitTexture);
     if (!e.model.empty() && (!e.normalTexture.empty() || !e.ormTexture.empty()))
       addWarning(out, where + ": normalTexture/ormTexture apply to procedural meshes only; model materials are used for glTF/GLB");
     if (!e.model.empty()) {

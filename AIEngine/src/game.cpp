@@ -33,6 +33,7 @@ void Game::load(const SceneDef& def) {
     e.normalTextureId = internTextureAsset(e.normalTexture);
     e.ormTextureId = internTextureAsset(e.ormTexture);
     e.modelId = internModelAsset(e.model);
+    e.emitTextureId = internTextureAsset(e.emitTexture);
   }
   playerIndex = -1;
   for (int i = 0; i < (int)scene.entities.size(); ++i) {
@@ -395,6 +396,8 @@ void Game::updateParticles(float dt) {
       p.emissiveIntensity = e.def.emissiveIntensity;
       p.gravity = e.def.emitGravity;
       p.drag = e.def.emitDrag;
+      p.fadeIn = e.def.emitFadeIn;
+      p.textureId = e.def.emitTextureId;
       particles_.push_back(p);
     }
     if (acc > 4.0f) acc = 4.0f;  // avoid burst after inactive periods / very low frame rates
@@ -988,12 +991,21 @@ void Game::buildDrawList(std::vector<DrawItem>& out, float alpha) const {
     d.sprite = true;
     d.pos = lerpVec(p.prevPos, p.pos, t);
     const float lifeT = clampf(p.life > 0.0f ? p.age / p.life : 1.0f, 0.0f, 1.0f);
-    const float fade = (1.0f - lifeT) * (1.0f - lifeT);  // smooth fade-out in the additive pass
+    // Sprint 38: fade-in over fadeIn seconds, then smooth quadratic fade-out in the additive pass.
+    // factor = smoothstep(0, fadeInFraction, lifeT) * (1 - lifeT)^2, where fadeInFraction = clamp(fadeIn / life, 0, 1).
+    const float fadeInFraction = p.life > 0.0f ? clampf(p.fadeIn / p.life, 0.0f, 1.0f) : 0.0f;
+    float fadeInK = 1.0f;  // fadeIn == 0: no fade-in (smoothstep with equal edges is not used)
+    if (fadeInFraction > 0.0f) {
+      const float x = clampf(lifeT / fadeInFraction, 0.0f, 1.0f);
+      fadeInK = x * x * (3.0f - 2.0f * x);
+    }
+    const float fade = fadeInK * (1.0f - lifeT) * (1.0f - lifeT);
     const float s = p.size * (0.55f + 0.45f * (1.0f - lifeT)) * 2.6f;
     d.scale = Vec3(s, s, s);
     d.color = Vec3{p.color.x * fade, p.color.y * fade, p.color.z * fade};
     d.emissive = Vec3{p.emissive.x * fade, p.emissive.y * fade, p.emissive.z * fade};
     d.emissiveIntensity = p.emissiveIntensity;
+    d.textureId = p.textureId;  // Sprint 38: emitter sprite texture (bound at t0 in the particle pass; -1 = white fallback)
     out.push_back(d);
   }
 }

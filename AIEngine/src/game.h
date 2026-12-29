@@ -45,7 +45,9 @@ struct DrawItem {
   float yaw = 0.0f;
   bool grid = false;
   bool sprite = false;  // additive camera-facing billboard particle (Sprint 16; uses emissive + color)
-  int textureId = -1;        // Sprint 23 (E): integer handles (resolved by SceneGpu; no strings per draw)
+  // Sprint 23 (E): integer handles (resolved by SceneGpu; no strings per draw).
+  // For sprite items textureId is the particle sprite texture from the emitter (-1 = default round glow; Sprint 38).
+  int textureId = -1;
   int normalTextureId = -1;
   int ormTextureId = -1;
   int modelId = -1;
@@ -101,6 +103,8 @@ struct Particle {
   float phase = 0.0f;
   float gravity = 0.0f;
   float drag = 0.0f;
+  float fadeIn = kEmitFadeInDefault;  // Sprint 38: fade-in duration in seconds (0 = immediate)
+  int textureId = -1;                 // Sprint 38: emitter sprite texture asset handle (-1 = default round glow)
 };
 
 // Runtime crossfade record: `clip` is being replaced by the next entry (or by Entity::animClip for the last one).
