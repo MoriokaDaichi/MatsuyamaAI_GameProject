@@ -264,6 +264,7 @@ void saveScene(const SceneDef& s, const std::string& path) {
       if (e.emitDrag != 0.0f) em.set("drag", num(e.emitDrag));
       if (!e.emitTexture.empty()) em.set("texture", Json::makeString(e.emitTexture));
       if (e.emitFadeIn != kEmitFadeInDefault) em.set("fadeIn", num(e.emitFadeIn));
+      if (e.emitSoftDistance != kEmitSoftDistanceDefault) em.set("softDistance", num(e.emitSoftDistance));
       ej.set("emitter", em);
     }
     if (e.bobAmp != 0.0f || e.bobFreq != 0.0f || e.spinSpeed != 0.0f) {
@@ -802,6 +803,9 @@ SceneDef loadScene(const std::string& path) {
       e.emitFadeIn = readNum(em, "fadeIn", e.emitFadeIn);
       if (!(e.emitFadeIn >= 0.0f) || e.emitFadeIn > kEmitFadeInMax)
         throw std::runtime_error("scene: entity '" + e.id + "' emitter.fadeIn must be in 0..2");
+      e.emitSoftDistance = readNum(em, "softDistance", e.emitSoftDistance);
+      if (!(e.emitSoftDistance >= 0.0f) || e.emitSoftDistance > kEmitSoftDistanceMax)
+        throw std::runtime_error("scene: entity '" + e.id + "' emitter.softDistance must be in 0..5");
       if (e.emitGravity < -30.0f || e.emitGravity > 30.0f)
         throw std::runtime_error("scene: entity '" + e.id + "' emitter.gravity must be in -30..30");
       if (e.emitDrag < 0.0f || e.emitDrag > 10.0f)

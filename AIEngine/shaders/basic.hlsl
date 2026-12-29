@@ -54,7 +54,8 @@ cbuffer Material2 : register(b3)
 
 // Sprint 24: instanced draws. gInstanceMode==0 uses the b1/b2/b3 root constants (legacy/single draws);
 // gInstanceMode==1 reads per-instance model matrix, color (a = glTF normal flip), emissive (w = flags)
-// and extra (x = emissiveIntensity, Sprint 26).
+// and extra (x = emissiveIntensity, Sprint 26; for particle sprites extra.y = soft depth fade distance
+// in meters, Sprint 39, while opaque instances use extra.y = AO enable).
 struct InstanceData
 {
     float4x4 model;
@@ -858,6 +859,8 @@ struct ParticleVSOut
     float emissiveIntensity : TEXCOORD1;
     float4 color : COLOR0;
     float4 emissive : COLOR1;
+    float viewDepth : TEXCOORD2;    // Sprint 39: camera view-space Z of this sprite vertex (world units)
+    float softDistance : TEXCOORD3; // Sprint 39: soft depth fade distance in meters (0 = disabled)
 };
 
 ParticleVSOut ParticleVSMain(VSInput input, uint instId : SV_InstanceID)
@@ -866,6 +869,7 @@ ParticleVSOut ParticleVSMain(VSInput input, uint instId : SV_InstanceID)
     float4 color = gColor;
     float4 emissive = gEmissive;
     float emissiveIntensity = gExtra.y;
+    float softDistance = gExtra.w;  // legacy particle path: b2 gExtra.w carries softDistance (Sprint 39)
     if (gInstanceMode != 0)
     {
         InstanceData inst = gInstances[gInstanceStart + instId];
@@ -873,17 +877,22 @@ ParticleVSOut ParticleVSMain(VSInput input, uint instId : SV_InstanceID)
         color = inst.color;
         emissive = inst.emissive;
         emissiveIntensity = inst.extra.x;
+        softDistance = inst.extra.y;  // Sprint 39: per-sprite soft depth fade distance
     }
     float3 center = float3(model._m30, model._m31, model._m32);
     float sx = length(float3(model._m00, model._m01, model._m02));
     float sy = length(float3(model._m10, model._m11, model._m12));
     float3 world = center + gCamRight.xyz * (input.pos.x * sx) + gCamUp.xyz * (input.pos.z * sy);
+    // Same view-depth convention as SSAO / cascaded shadows: dot(world - eye, camera forward).
+    float3 camFwd = normalize(cross(gCamUp.xyz, gCamRight.xyz));
     ParticleVSOut o;
     o.sv = mul(float4(world, 1.0), gViewProj);
     o.uv = input.uv;
     o.emissiveIntensity = max(emissiveIntensity, 0.0);
     o.color = color;
     o.emissive = emissive;
+    o.viewDepth = dot(world - gCamPos.xyz, camFwd);
+    o.softDistance = max(softDistance, 0.0);
     return o;
 }
 
@@ -903,6 +912,22 @@ float4 ParticlePSMain(ParticleVSOut input) : SV_TARGET
     // Sprint 26: linear HDR additive glow (no saturate/tone map here; tonemapped by the post pass).
     float3 emLin = toLinear(max(input.emissive.rgb, 0.0)) * (kEmissiveGain * 1.5 * input.emissiveIntensity);
     float3 col = (baseLin * 0.55 + emLin) * glow;
+    // Sprint 39: soft particles. Fade the sprite where its view depth approaches the opaque scene depth.
+    // gDepthMap (t10) is the single-sample 1x depth prepass at internal resolution, so this works the same
+    // with 4x MSAA and the 1x fallback (no MSAA depth resolve needed). Background (cleared to 1.0) and
+    // softDistance == 0 leave the sprite unchanged.
+    if (input.softDistance > 1e-5)
+    {
+        int2 maxPx = int2((int)gScreenParams.z - 1, (int)gScreenParams.w - 1);
+        int2 px = clamp(int2(input.sv.xy), int2(0, 0), maxPx);
+        float sceneRaw = gDepthMap.Load(int3(px, 0)).r;
+        if (sceneRaw < 0.9999)
+        {
+            float sceneViewZ = ssaoViewDepth(input.sv.xy * gScreenParams.xy, sceneRaw);
+            float softFade = saturate((sceneViewZ - input.viewDepth) / input.softDistance);
+            col *= softFade;
+        }
+    }
     return float4(max(col, 0.0), 1.0);
 }
 
