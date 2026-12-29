@@ -167,6 +167,8 @@ struct Game {
   // Post-clear scene transition request (flow.nextScene, deterministic): becomes pending once
   // framesSinceClear reaches round(nextDelay * 60). The host consumes it with takeSceneTransitionRequest().
   bool takeSceneTransitionRequest();
+  // Non-consuming check for hosts that defer the transition (e.g. Studio with unsaved edits).
+  bool sceneTransitionPending() const { return sceneTransitionPending_; }
 
   CameraState camera;
   CameraState prevCamera;  // previous fixed step state for play-mode render interpolation (not saved/hashed)

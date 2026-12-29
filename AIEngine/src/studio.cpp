@@ -29,6 +29,7 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -483,6 +484,7 @@ struct StudioState {
   // ---- playback (Unity style Play / Pause / Step)
   int playMode = 0;        // 0 = stopped, 1 = playing, 2 = paused
   bool stepOnce = false;
+  bool transitionDeferredLogged = false;  // logged once while a flow.nextScene request waits for Save
   int controlIdx = 0;      // 0 = manual, 1 = greedy, 2 = idle, 3 = wander
   const char* controlName() const {
     static const char* names[4] = {"manual", "greedy", "idle", "wander"};
@@ -850,6 +852,113 @@ static void resetPlayback(StudioState& st) {
     }
   }
   studioLog(LogLevel::Info, "シミュレーションをリセットしました");
+}
+
+// Project root used to resolve flow.nextScene fallbacks: parent of a "scenes" directory, otherwise g_rootDir.
+// Keep in sync with main.cpp sceneProjectRoot / validate.cpp / mcp_server rootDirForScene.
+static std::string sceneProjectRoot(const std::string& scenePath) {
+  std::error_code ec;
+  const fs::path sp(scenePath);
+  if (sp.has_parent_path() && sp.parent_path().filename() == "scenes" && sp.parent_path().has_parent_path())
+    return sp.parent_path().parent_path().string();
+  return g_rootDir.empty() ? fs::current_path(ec).string() : g_rootDir;
+}
+
+// Resolves flow.nextScene: absolute paths as-is; relative paths try the current scene's directory first,
+// then the project root. Returns an existing file path, or an empty string when nothing was found.
+// nextScene comes from the scene JSON (UTF-8), while currentScenePath / projectRoot use the native narrow encoding.
+static std::string resolveNextScenePath(const std::string& currentScenePath, const std::string& nextScene) {
+  if (nextScene.empty()) return std::string();
+  std::error_code ec;
+  auto isFile = [&ec](const fs::path& p) { return fs::is_regular_file(p, ec); };
+  const fs::path np(toWide(nextScene));
+  if (np.is_absolute()) return isFile(np) ? np.string() : std::string();
+  const fs::path cur(currentScenePath);
+  if (cur.has_parent_path()) {
+    const fs::path p = cur.parent_path() / np;
+    if (isFile(p)) return p.string();
+  }
+  const std::string root = sceneProjectRoot(currentScenePath);
+  if (!root.empty()) {
+    const fs::path p = fs::path(root) / np;
+    if (isFile(p)) return p.string();
+  }
+  return std::string();
+}
+
+// Consumes a pending post-clear flow.nextScene request while Studio is playing. Unsaved edits defer the
+// transition (same policy as external live reload) so they are never discarded silently; the request stays
+// pending in Game and fires after Save. On success the next scene is loaded into a temporary Game first and
+// then swapped in, keeping playMode (and bot/replay/audio state) consistent.
+static void handleSceneTransitionRequest(StudioState& st) {
+  if (st.dirty) {
+    if (st.game.sceneTransitionPending()) {
+      if (!st.transitionDeferredLogged) {
+        st.transitionDeferredLogged = true;
+        studioLog(LogLevel::Warning, "シーン遷移リクエストがありますが未保存の編集があるため保留します（保存すると遷移します）");
+      }
+    } else {
+      st.transitionDeferredLogged = false;
+    }
+    return;
+  }
+  st.transitionDeferredLogged = false;
+  if (!st.game.takeSceneTransitionRequest()) return;
+  const std::string oldName = st.game.scene.name;
+  const std::string nextRef = st.game.scene.nextScene;
+  std::string resolved;
+  try {
+    resolved = resolveNextScenePath(st.scenePath, nextRef);
+  } catch (const std::exception& e) {
+    logf(LogLevel::Error, "シーン遷移に失敗しました（現在のシーンに留まります）: %s", e.what());
+    return;
+  }
+  if (resolved.empty()) {
+    logf(LogLevel::Warning, "シーン遷移: nextScene が見つかりません: '%s'（現在のシーンに留まります）", nextRef.c_str());
+    return;
+  }
+  try {
+    const SceneDef nextDef = loadScene(resolved);
+    Game nextGame;
+    nextGame.load(nextDef);
+    const std::string nextName = nextDef.name;
+    const float nextBgmFade = nextDef.audio.bgm.fade;
+    st.scenePath = resolved;
+    st.sceneDef = nextDef;
+    st.game = std::move(nextGame);
+    std::snprintf(st.sceneNameBuf, sizeof(st.sceneNameBuf), "%s", st.sceneDef.name.c_str());
+    st.dirty = false;
+    st.sceneMtime = fileMtime(resolved);
+    resetEditorCamera(st);
+    selectEntityById(st, "player");
+    if (st.selected < 0) st.selected = -1;
+    // Recording / replay scripts belong to the old scene; stop them and keep playing the new scene.
+    st.recording = false;
+    st.recordFrames.clear();
+    st.hasReplay = false;
+    st.replayFrames.clear();
+    st.replayFrame = 0;
+    st.useReplayInput = false;
+    st.soundCursor = 0;
+    st.ptHasReport = false;
+    st.ptReport = Json();
+    st.ptSummary.clear();
+    if (st.audioReady) {
+      applyStudioAudioConfig(st);
+      st.audio.stopBgm(nextBgmFade);
+      st.audio.startBgm();
+    }
+    if (st.controlIdx != 0) {
+      try {
+        st.bot.init(st.controlName(), st.game.scene.seed);
+      } catch (...) {
+      }
+    }
+    st.contentDirty = true;
+    logf(LogLevel::Success, "シーン遷移: %s -> %s (%s)", oldName.c_str(), nextName.c_str(), relToRoot(resolved).c_str());
+  } catch (const std::exception& e) {
+    logf(LogLevel::Error, "シーン遷移に失敗しました（現在のシーンに留まります）: %s", e.what());
+  }
 }
 
 static void drawMenuBar(StudioState& st) {
@@ -1787,6 +1896,28 @@ static bool inputStringField(const char* label, std::string& value) {
   return false;
 }
 
+// Mirrors loadScene()'s 'when' validation so the inspector can warn before saving an unloadable scene.
+static bool isValidFlowWhen(const std::string& when) {
+  if (when == "cleared") return true;
+  for (const char* prefix : {"time:", "frame:", "collected:"}) {
+    const std::string p(prefix);
+    if (when.rfind(p, 0) != 0) continue;
+    const std::string num = when.substr(p.size());
+    if (num.empty()) return false;
+    char* end = nullptr;
+    const double v = std::strtod(num.c_str(), &end);
+    return end != nullptr && *end == '\0' && std::isfinite(v) && v >= 0.0;
+  }
+  if (when.rfind("trigger:", 0) == 0) {
+    const size_t colon = when.rfind(':');
+    if (colon == std::string::npos || colon <= 8) return false;
+    const std::string id = when.substr(8, colon - 8);
+    const std::string phase = when.substr(colon + 1);
+    return !id.empty() && (phase == "enter" || phase == "exit");
+  }
+  return false;
+}
+
 static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size) {
   ImGui::SetNextWindowPos(pos);
   ImGui::SetNextWindowSize(size);
@@ -1932,7 +2063,152 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
   }
   changed |= ImGui::DragFloat("アリーナ半径", &st.sceneDef.arenaHalf, 0.1f, 2.0f, 200.0f, "%.2f");
   changed |= ImGui::InputInt("シード", &st.sceneDef.seed);
-  changed |= ImGui::Checkbox("タイトル画面を表示 (flow.titleScreen・手動プレイ開始時)", &st.sceneDef.titleScreen);
+
+  if (ImGui::CollapsingHeader("フロー (flow)", ImGuiTreeNodeFlags_DefaultOpen)) {
+    changed |= ImGui::Checkbox("タイトル画面 (titleScreen・手動プレイ)", &st.sceneDef.titleScreen);
+    // Explicit widths leave room for the trailing labels at 125% DPI (the inspector column is narrow).
+    ImGui::SetNextItemWidth(UI(118.0f));
+    changed |= inputStringField("次のシーン (nextScene)", st.sceneDef.nextScene);
+    ImGui::PushStyleColor(ImGuiCol_Text, kColMuted);
+    ImGui::TextWrapped("現在のシーンディレクトリ → プロジェクトルートの順に解決（空 = 遷移なし）");
+    ImGui::PopStyleColor();
+    ImGui::SetNextItemWidth(UI(118.0f));
+    if (ImGui::DragFloat("遷移待ち (nextDelay 秒)", &st.sceneDef.nextDelay, 0.05f, kNextSceneDelayMin, kNextSceneDelayMax, "%.2f",
+                         ImGuiSliderFlags_AlwaysClamp)) {
+      // Keep typed values inside the range loadScene() accepts, otherwise the saved scene could not be reopened.
+      st.sceneDef.nextDelay = std::clamp(st.sceneDef.nextDelay, kNextSceneDelayMin, kNextSceneDelayMax);
+      changed = true;
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, kColMuted);
+    if (st.sceneDef.nextScene.empty() && st.sceneDef.nextDelay != kNextSceneDelayDefault) {
+      ImGui::TextWrapped("nextScene が空のため nextDelay は効果ありません（validate は warning）");
+    } else if (!st.sceneDef.nextScene.empty()) {
+      ImGui::TextWrapped("クリア後に nextScene へ遷移（0..60 秒、既定 %.1f）。再生中のみ動作し、未保存の編集がある間は保留",
+                         static_cast<double>(kNextSceneDelayDefault));
+    }
+    ImGui::PopStyleColor();
+    ImGui::SeparatorText("フローイベント (flow.events)");
+    static const char* kFlowActions[5] = {"activate", "deactivate", "spawn", "sound", "anim"};
+    auto& events = st.sceneDef.flowEvents;
+    if (ImGui::Button("＋ フローイベントを追加")) {
+      FlowEventDef fe;
+      fe.when = "cleared";
+      fe.action = "activate";
+      for (const EntityDef& ent : st.sceneDef.entities) {
+        if (ent.id != "player") {
+          fe.target = ent.id;
+          break;
+        }
+      }
+      events.push_back(fe);
+      changed = true;
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%d 件", static_cast<int>(events.size()));
+    for (int fi = 0; fi < static_cast<int>(events.size()); ++fi) {
+      FlowEventDef& fe = events[static_cast<size_t>(fi)];
+      ImGui::PushID(7600 + fi);
+      bool actionOk = false;
+      for (const char* a : kFlowActions) actionOk = actionOk || fe.action == a;
+      const bool whenOk = isValidFlowWhen(fe.when);
+      const bool eventOk = actionOk && whenOk && !fe.target.empty() && (fe.action != "sound" || !fe.sound.empty()) &&
+                           (fe.action != "anim" || !fe.clip.empty()) && (fe.action == "anim" || fe.clip.empty());
+      // "###flowEvent" keeps the header ID stable while the displayed summary changes (otherwise it closes mid-edit).
+      char hdr[320];
+      std::snprintf(hdr, sizeof(hdr), "%s#%d: %s → %s %s###flowEvent", eventOk ? "" : "[要確認] ", fi + 1, fe.when.c_str(),
+                    fe.action.c_str(), fe.target.c_str());
+      if (ImGui::CollapsingHeader(hdr, ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::SetNextItemWidth(UI(250.0f));
+        changed |= inputStringField("条件 (when)", fe.when);
+        ImGui::PushStyleColor(ImGuiCol_Text, kColMuted);
+        ImGui::TextWrapped("例: cleared / time:1.0 / frame:60 / collected:3 / trigger:robot:enter");
+        ImGui::PopStyleColor();
+        if (!whenOk) {
+          ImGui::PushStyleColor(ImGuiCol_Text, kColWarn);
+          ImGui::TextWrapped("when の書式が不正です（このまま保存すると再読込でエラー）");
+          ImGui::PopStyleColor();
+        }
+        int actionIdx = 0;
+        for (int i = 0; i < 5; ++i) {
+          if (fe.action == kFlowActions[i]) actionIdx = i;
+        }
+        ImGui::SetNextItemWidth(UI(178.0f));
+        if (ImGui::Combo("アクション (action)", &actionIdx, kFlowActions, 5)) {
+          fe.action = kFlowActions[actionIdx];
+          // Keep the event valid for loadScene(): clip is only allowed with "anim", sound is required for "sound".
+          if (fe.action != "anim") fe.clip.clear();
+          if (fe.action != "sound") {
+            fe.sound.clear();
+          } else if (fe.sound.empty()) {
+            fe.sound = st.sceneDef.audio.sfx.empty() ? std::string("trigger") : st.sceneDef.audio.sfx.front().name;
+          }
+          if (fe.action == "anim" && fe.clip.empty()) {
+            for (const EntityDef& ent : st.sceneDef.entities) {
+              if (ent.anim && !ent.animClip.empty()) {
+                fe.clip = ent.animClip;
+                break;
+              }
+            }
+          }
+          changed = true;
+        }
+        ImGui::SetNextItemWidth(UI(150.0f));
+        changed |= inputStringField("対象 (target)", fe.target);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(UI(84.0f));
+        if (ImGui::BeginCombo("##targetPick", "候補")) {
+          for (const EntityDef& ent : st.sceneDef.entities) {
+            const bool selected = (ent.id == fe.target);
+            if (ImGui::Selectable(ent.id.c_str(), selected)) {
+              fe.target = ent.id;
+              changed = true;
+            }
+            if (selected) ImGui::SetItemDefaultFocus();
+          }
+          ImGui::EndCombo();
+        }
+        if (fe.target.empty()) {
+          ImGui::PushStyleColor(ImGuiCol_Text, kColWarn);
+          ImGui::TextWrapped("target は必須です（空のまま保存すると再読込でエラー）");
+          ImGui::PopStyleColor();
+        }
+        if (fe.action == "sound") {
+          ImGui::SetNextItemWidth(UI(190.0f));
+          changed |= inputStringField("効果音 (sound)", fe.sound);
+          if (fe.sound.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, kColWarn);
+            ImGui::TextWrapped("action \"sound\" には sound が必須です");
+            ImGui::PopStyleColor();
+          }
+          std::string sfxHint = "利用可能な sfx:";
+          for (const AudioSfxDef& sf : st.sceneDef.audio.sfx) sfxHint += " " + sf.name;
+          if (st.sceneDef.audio.sfx.empty()) sfxHint += " (なし・audio.sfx に定義してください)";
+          ImGui::PushStyleColor(ImGuiCol_Text, kColMuted);
+          ImGui::TextWrapped("%s", sfxHint.c_str());
+          ImGui::PopStyleColor();
+        }
+        if (fe.action == "anim") {
+          ImGui::SetNextItemWidth(UI(190.0f));
+          changed |= inputStringField("クリップ (clip)", fe.clip);
+          if (fe.clip.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, kColWarn);
+            ImGui::TextWrapped("action \"anim\" には clip が必須です");
+            ImGui::PopStyleColor();
+          }
+        }
+        changed |= ImGui::Checkbox("位置を指定 (at)", &fe.hasPos);
+        if (fe.hasPos) changed |= dragFloat3("位置 (at)", fe.pos, 0.05f, -200.0f, 200.0f);
+        if (ImGui::Button("このイベントを削除")) {
+          events.erase(events.begin() + fi);
+          changed = true;
+          ImGui::PopID();
+          break;
+        }
+      }
+      ImGui::PopID();
+    }
+    if (events.empty()) ImGui::TextDisabled("フローイベントはありません");
+  }
 
   if (ImGui::CollapsingHeader("カメラ設定", ImGuiTreeNodeFlags_DefaultOpen)) {
     static const char* kCamModes[4] = {"follow (固定追従)", "thirdPerson (三人称)", "firstPerson (一人称)",
@@ -3035,6 +3311,8 @@ static void drawHelpModal(StudioState& st) {
         "【ヒエラルキー（左）／インスペクター（右）】\n"
         "  エンティティを選択すると、右で全パラメータを数値ドラッグ／カラーピッカーで調整できます\n"
         "  変更は即座にビューポートへ反映されます。「保存 (Ctrl+S)」でシーン JSON に書き戻します\n"
+        "  シーン設定の「フロー (flow)」で titleScreen / nextScene / nextDelay / flow.events を編集できます\n"
+        "  再生中に nextScene の遷移が発火すると次のシーンを読み込んで再生を続けます（未保存の編集がある間は保留）\n"
         "\n"
         "【下部タブ】\n"
         "  コンテンツ : scenes / shaders / shots / reports のファイル一覧とプレビュー\n"
@@ -3106,6 +3384,8 @@ static void stepSimulation(StudioState& st, bool manualAllowed, bool recordFrame
   st.lastInput = in;
   st.game.step(in, kFixedDt);
   if (recordFrame && st.recording) st.recordFrames.push_back(in);
+  // flow.nextScene: after the clear delay elapses, Studio loads the next scene and keeps playing (see helper).
+  handleSceneTransitionRequest(st);
 }
 
 // ============================================================================
