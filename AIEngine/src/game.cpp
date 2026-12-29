@@ -397,6 +397,7 @@ void Game::updateParticles(float dt) {
       p.gravity = e.def.emitGravity;
       p.drag = e.def.emitDrag;
       p.fadeIn = e.def.emitFadeIn;
+      p.softDistance = e.def.emitSoftDistance;
       p.textureId = e.def.emitTextureId;
       particles_.push_back(p);
     }
@@ -1005,6 +1006,7 @@ void Game::buildDrawList(std::vector<DrawItem>& out, float alpha) const {
     d.color = Vec3{p.color.x * fade, p.color.y * fade, p.color.z * fade};
     d.emissive = Vec3{p.emissive.x * fade, p.emissive.y * fade, p.emissive.z * fade};
     d.emissiveIntensity = p.emissiveIntensity;
+    d.softDistance = p.softDistance;  // Sprint 39: soft depth fade distance (0 = hard depth-tested sprite)
     d.textureId = p.textureId;  // Sprint 38: emitter sprite texture (bound at t0 in the particle pass; -1 = white fallback)
     out.push_back(d);
   }

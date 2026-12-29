@@ -4645,7 +4645,8 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     XMStoreFloat4x4(&data.model, entityMatrix(it));
     data.color = XMFLOAT4(it.color.x, it.color.y, it.color.z, 0.0f);
     data.emissive = XMFLOAT4(it.emissive.x, it.emissive.y, it.emissive.z, 0.0f);
-    data.extra = XMFLOAT4(it.emissiveIntensity, 0.0f, 0.0f, 0.0f);  // particles skip AO
+    // Sprint 39: extra.x = emissiveIntensity, extra.y = soft particle depth fade distance in meters (0 = off).
+    data.extra = XMFLOAT4(it.emissiveIntensity, std::clamp(it.softDistance, 0.0f, kEmitSoftDistanceMax), 0.0f, 0.0f);
     spriteInstanceScratch_.push_back(data);
     spriteOwners.push_back(static_cast<UINT>(gi));
   }
@@ -5295,6 +5296,10 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     markTimestamp(10);
     if (!spriteInstanceScratch_.empty()) {
       cmd->SetPipelineState(particlePso_.Get());  // same main root signature / srvHeap as the opaque pass
+      // Sprint 39: rebind the extra table so ParticlePSMain samples gDepthMap (t10 = single-sample opaque depth
+      // prepass, already in PIXEL_SHADER_RESOURCE state) for the soft particle depth fade. No MSAA resolve is
+      // needed: the 1x depth prepass matches the internal resolution for both 4x MSAA and 1x fallback.
+      cmd->SetGraphicsRootDescriptorTable(12, extraSrvGpu(slot * kExtraSrvPerSlot));
       cmd->SetGraphicsRootDescriptorTable(6, srvGpu(flatNormalSrv_));
       cmd->SetGraphicsRootDescriptorTable(7, srvGpu(defaultOrmSrv_));
       const MeshGPU& mesh = meshes_[static_cast<int>(MeshKind::Plane)];
@@ -5317,8 +5322,10 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
           XMFLOAT4X4 mf;
           XMStoreFloat4x4(&mf, entityMatrix(it));
           cmd->SetGraphicsRoot32BitConstants(1, 16, &mf.m[0][0], 0);
-          const float col[12] = {it.color.x, it.color.y, it.color.z, 0.0f, 0.0f, 0.0f,
-                                 0.0f, 0.0f, 1.0f, it.emissiveIntensity, 0.0f, 0.0f};  // particles: no AO
+          // b2 gExtra = (opacity, emissiveIntensity, aoEnable, softDistance): particles skip AO (Sprint 39 adds w).
+          const float col[12] = {it.color.x, it.color.y, it.color.z, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                 1.0f, it.emissiveIntensity, 0.0f,
+                                 std::clamp(it.softDistance, 0.0f, kEmitSoftDistanceMax)};
           cmd->SetGraphicsRoot32BitConstants(2, 12, col, 0);
           const float em[4] = {it.emissive.x, it.emissive.y, it.emissive.z, 0.0f};
           cmd->SetGraphicsRoot32BitConstants(3, 4, em, 0);

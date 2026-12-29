@@ -2036,8 +2036,11 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
         changed |= inputStringField("パーティクル用テクスチャ (PNG)", e.emitTexture);
         changed |= ImGui::DragFloat("フェードイン (fadeIn 秒)", &e.emitFadeIn, 0.01f, 0.0f, kEmitFadeInMax, "%.2f",
                                     ImGuiSliderFlags_AlwaysClamp);
+        changed |= ImGui::DragFloat("ソフトパーティクル距離 (softDistance m)", &e.emitSoftDistance, 0.01f, 0.0f,
+                                    kEmitSoftDistanceMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
         ImGui::TextDisabled("テクスチャは加算グローに乗算 (空欄 = 既定の円形グロー)。色は上のマテリアル設定を継承");
         ImGui::TextDisabled("fadeIn 秒かけてフェードインした後、寿命で (1-t)^2 フェードアウト。最大 512 粒");
+        ImGui::TextDisabled("softDistance: 不透明ジオメトリと交差する粒を手前 softDistance m でフェード (0 = 無効)");
       }
     }
 

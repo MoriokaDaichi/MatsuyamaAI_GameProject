@@ -84,6 +84,9 @@ struct RenderCfg {
 // Sprint 38: billboard particle fade-in (seconds) default / maximum accepted for emitter.fadeIn.
 static constexpr float kEmitFadeInDefault = 0.08f;
 static constexpr float kEmitFadeInMax = 2.0f;
+// Sprint 39: soft particle depth fade (meters) default / maximum accepted for emitter.softDistance (0 = disabled).
+static constexpr float kEmitSoftDistanceDefault = 0.35f;
+static constexpr float kEmitSoftDistanceMax = 5.0f;
 
 struct EntityDef {
   std::string id;
@@ -140,6 +143,9 @@ struct EntityDef {
   float emitDrag = 0.0f;    // velocity damping per second (0 = none)
   // Sprint 38: optional particle sprite texture (PNG, empty = default round glow) and fade-in seconds.
   float emitFadeIn = kEmitFadeInDefault;
+  // Sprint 39: soft particle depth fade distance (meters, 0 = disabled). Particles fade out as they approach
+  // opaque geometry within this distance of the camera view depth, hiding hard depth-test intersections.
+  float emitSoftDistance = kEmitSoftDistanceDefault;
   std::string emitTexture;
   int emitTextureId = -1;   // integer asset handle assigned at Game::load(); not saved to JSON
 
