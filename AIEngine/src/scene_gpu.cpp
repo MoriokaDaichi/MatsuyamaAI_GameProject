@@ -626,6 +626,13 @@ struct OpaqueGroup {
   UINT count = 0;
 };
 
+// Sprint 38: billboard particle sprite batches grouped by resolved texture SRV (t0).
+struct SpriteGroup {
+  UINT texSrv = 1;
+  UINT first = 0;
+  UINT count = 0;
+};
+
 struct ShadowGroup {
   bool isModel = false;
   bool gpuSkinned = false;  // Sprint 36: instanced GPU-skinned parts (gInstanceMode == 2)
@@ -1775,6 +1782,8 @@ void SceneGpu::preloadScene(const SceneDef& scene) {
       if (e.textureId >= 0) ensureTextureId(e.textureId, kDefaultWhiteSrv, nullptr, TextureKind::BaseColor);
       if (e.normalTextureId >= 0) ensureTextureId(e.normalTextureId, flatNormalSrv_, nullptr, TextureKind::Normal);
       if (e.ormTextureId >= 0) ensureTextureId(e.ormTextureId, defaultOrmSrv_, nullptr, TextureKind::Orm);
+      if (e.emitter && e.emitTextureId >= 0)
+        ensureTextureId(e.emitTextureId, kDefaultWhiteSrv, nullptr, TextureKind::BaseColor);
       if (e.modelId >= 0) ensureModelId(e.modelId);
     }
   } catch (...) {
@@ -3655,7 +3664,11 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   // The gathering and drawing code below only reads cached handles, so a reload reached from this frame can
   // never retire a model/texture entry that is still referenced by groups or SRVs later in record().
   for (const DrawItem& it : items) {
-    if (it.sprite) continue;
+    if (it.sprite) {
+      // Sprint 38: particle sprite texture (t0); empty/-1 stays on the white fallback (round glow).
+      ensureTextureId(it.textureId, kDefaultWhiteSrv, nullptr, TextureKind::BaseColor);
+      continue;
+    }
     if (it.modelId >= 0) {
       const int mi = ensureModelId(it.modelId);
       if (mi >= 0) continue;
@@ -4602,7 +4615,12 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   }
 
   // Additive billboard particles share the same per-slot instance buffer.
+  // Sprint 38: particles are grouped by sprite texture SRV so t0 is rebound per batch in the particle pass.
   spriteInstanceScratch_.clear();
+  std::vector<SpriteGroup> spriteGroups;
+  spriteGroups.reserve(16);
+  std::unordered_map<UINT, int> spriteGroupMap;
+  std::vector<UINT> spriteOwners;
   for (const DrawItem& it : items) {
     if (!it.sprite) continue;
     const float r = kMeshBoundRadius[static_cast<int>(MeshKind::Plane)] * entityMaxScale(it);
@@ -4610,15 +4628,30 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
       ++frameCulledView;
       continue;
     }
+    const UINT texSrv = cachedTextureId(it.textureId, kDefaultWhiteSrv);
+    int gi = -1;
+    const auto sit = spriteGroupMap.find(texSrv);
+    if (sit == spriteGroupMap.end()) {
+      gi = static_cast<int>(spriteGroups.size());
+      SpriteGroup sg;
+      sg.texSrv = texSrv;
+      spriteGroups.push_back(sg);
+      spriteGroupMap.emplace(texSrv, gi);
+    } else {
+      gi = sit->second;
+    }
+    spriteGroups[static_cast<size_t>(gi)].count++;
     InstanceData data{};
     XMStoreFloat4x4(&data.model, entityMatrix(it));
     data.color = XMFLOAT4(it.color.x, it.color.y, it.color.z, 0.0f);
     data.emissive = XMFLOAT4(it.emissive.x, it.emissive.y, it.emissive.z, 0.0f);
     data.extra = XMFLOAT4(it.emissiveIntensity, 0.0f, 0.0f, 0.0f);  // particles skip AO
     spriteInstanceScratch_.push_back(data);
+    spriteOwners.push_back(static_cast<UINT>(gi));
   }
 
   const bool mainInstanced = (mainInstanceScratch_.size() + spriteInstanceScratch_.size()) <= kInstanceCapacity;
+  UINT spriteInstanceBase = shadowRegionCapacity + static_cast<UINT>(mainInstanceScratch_.size());
   if (mainInstanced) {
     if (!mainInstanceScratch_.empty()) {
       compactGroups(mainInstanceScratch_, instanceOwnerScratch_, mainGroups);
@@ -4626,8 +4659,18 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
                   mainInstanceScratch_.size() * sizeof(InstanceData));
     }
     if (!spriteInstanceScratch_.empty()) {
-      std::memcpy(slotInstances + shadowRegionCapacity + mainInstanceScratch_.size(), spriteInstanceScratch_.data(),
-                  spriteInstanceScratch_.size() * sizeof(InstanceData));
+      // Compact sprites into contiguous per-texture ranges (same layout as compactGroups, written directly).
+      UINT cursor = 0;
+      for (SpriteGroup& g : spriteGroups) {
+        g.first = cursor;
+        cursor += g.count;
+      }
+      std::vector<UINT> writePos(spriteGroups.size(), 0);
+      for (size_t i = 0; i < spriteGroups.size(); ++i) writePos[i] = spriteGroups[i].first;
+      for (size_t i = 0; i < spriteInstanceScratch_.size(); ++i) {
+        const UINT g = spriteOwners[i];
+        slotInstances[spriteInstanceBase + writePos[g]++] = spriteInstanceScratch_[i];
+      }
     }
   }
 
@@ -5252,21 +5295,24 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     markTimestamp(10);
     if (!spriteInstanceScratch_.empty()) {
       cmd->SetPipelineState(particlePso_.Get());  // same main root signature / srvHeap as the opaque pass
-      cmd->SetGraphicsRootDescriptorTable(4, srvGpu(kDefaultWhiteSrv));
       cmd->SetGraphicsRootDescriptorTable(6, srvGpu(flatNormalSrv_));
       cmd->SetGraphicsRootDescriptorTable(7, srvGpu(defaultOrmSrv_));
       const MeshGPU& mesh = meshes_[static_cast<int>(MeshKind::Plane)];
       cmd->IASetVertexBuffers(0, 1, &mesh.vbv);
       if (mainInstanced) {
-        const UINT start = shadowRegionCapacity + static_cast<UINT>(mainInstanceScratch_.size());
-        setInstanceArgs(start, 1);
-        const UINT count = static_cast<UINT>(spriteInstanceScratch_.size());
-        cmd->DrawInstanced(mesh.count, count, 0, 0);
-        countDraw((mesh.count / 3) * count);
+        // Sprint 38: one instanced draw per sprite texture (t0 = white fallback when the emitter has no texture).
+        for (const SpriteGroup& g : spriteGroups) {
+          if (g.count == 0) continue;
+          cmd->SetGraphicsRootDescriptorTable(4, srvGpu(g.texSrv));
+          setInstanceArgs(spriteInstanceBase + g.first, 1);
+          cmd->DrawInstanced(mesh.count, g.count, 0, 0);
+          countDraw((mesh.count / 3) * g.count);
+        }
       } else {
         // Instance pool overflow: legacy per-sprite path.
         for (const DrawItem& it : items) {
           if (!it.sprite) continue;
+          cmd->SetGraphicsRootDescriptorTable(4, srvGpu(cachedTextureId(it.textureId, kDefaultWhiteSrv)));
           setInstanceArgs(0, 0);
           XMFLOAT4X4 mf;
           XMStoreFloat4x4(&mf, entityMatrix(it));

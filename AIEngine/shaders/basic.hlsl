@@ -891,7 +891,14 @@ float4 ParticlePSMain(ParticleVSOut input) : SV_TARGET
 {
     float2 q = input.uv * 2.0 - 1.0;
     float r = saturate(1.0 - length(q));
-    float glow = r * r;
+    // Sprint 38: the sprite texture (t0) modulates the round glow. The default white 1x1 texture leaves it
+    // unchanged. Luminance (linearized like base color) times alpha supports both RGB glow maps on black and
+    // white RGBA sprites whose shape lives in the alpha channel. Additive blend is ONE/ONE; alpha is unused.
+    float4 sprite = gTexture.Sample(gSampler, input.uv);
+    float3 spriteLin = toLinear(saturate(sprite.rgb));
+    float spriteLum = dot(spriteLin, float3(0.2126, 0.7152, 0.0722));
+    float spriteMask = saturate(spriteLum * sprite.a);
+    float glow = r * r * spriteMask;
     float3 baseLin = toLinear(saturate(input.color.rgb));
     // Sprint 26: linear HDR additive glow (no saturate/tone map here; tonemapped by the post pass).
     float3 emLin = toLinear(max(input.emissive.rgb, 0.0)) * (kEmissiveGain * 1.5 * input.emissiveIntensity);
