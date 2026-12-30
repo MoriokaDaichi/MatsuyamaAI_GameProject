@@ -162,12 +162,22 @@ struct EntityDef {
   float animSpeed = 1.0f;     // clip time scale (negative plays backwards)
   float animStart = 0.0f;     // clip time offset in seconds at Game::time == 0
   float animFade = 0.0f;      // Sprint 33: crossfade seconds when flow action "anim" switches the clip (0 = instant)
+  // Sprint 40: optional move clip played automatically while the entity moves (empty = disabled, base clip only).
+  std::string animMoveClip;
+  float animMoveThreshold = 0.5f;  // horizontal speed (units/s) above which the move clip is selected
 };
 
 // Sprint 33: maximum crossfade duration (seconds) accepted for entity anim.fade.
 static constexpr float kAnimFadeMax = 10.0f;
 // Maximum number of outgoing clips kept while crossfades overlap (the oldest one is dropped beyond this).
 static constexpr int kAnimOutgoingMax = 8;
+// Sprint 40: move clip speed threshold (units/s) accepted for entity anim.moveThreshold and its hysteresis factor.
+// Auto selection enters the move clip strictly above moveThreshold and returns to the base clip at or below
+// kAnimMoveExitFactor * moveThreshold, so speeds hovering around the threshold do not flicker every frame.
+static constexpr float kAnimMoveThresholdDefault = 0.5f;
+static constexpr float kAnimMoveThresholdMin = 0.0f;
+static constexpr float kAnimMoveThresholdMax = 50.0f;
+static constexpr float kAnimMoveExitFactor = 0.8f;
 
 // Declarative game-flow event (Sprint 6): when a deterministic condition fires, run an action on an entity.
 //   when:   "time:<seconds>" | "frame:<n>" | "collected:<n>" | "cleared"
