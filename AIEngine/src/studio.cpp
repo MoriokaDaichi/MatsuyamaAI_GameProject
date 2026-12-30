@@ -2271,6 +2271,28 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
     changed |= ImGui::SliderFloat("露出 (exposure)", &st.sceneDef.render.exposure, 0.1f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     changed |= ImGui::SliderFloat("彩度 (saturation)", &st.sceneDef.render.saturation, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     changed |= ImGui::SliderFloat("コントラスト (contrast)", &st.sceneDef.render.contrast, 0.5f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SeparatorText("自動露出 (Sprint 41)");
+    changed |= ImGui::Checkbox("自動露出 (autoExposure)", &st.sceneDef.render.autoExposure);
+    changed |= ImGui::DragFloat("適応速度 (autoExposureSpeed /秒)", &st.sceneDef.render.autoExposureSpeed, 0.05f, 0.0f,
+                                kAutoExposureSpeedMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::DragFloat("露出 最小 (autoExposureMin)", &st.sceneDef.render.autoExposureMin, 0.01f, kAutoExposureMinLo,
+                         kAutoExposureMinHi, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
+      // Keep min <= max so the saved scene always reloads (min <= 4, max <= 8).
+      if (st.sceneDef.render.autoExposureMin > st.sceneDef.render.autoExposureMax)
+        st.sceneDef.render.autoExposureMax = st.sceneDef.render.autoExposureMin;
+      changed = true;
+    }
+    if (ImGui::DragFloat("露出 最大 (autoExposureMax)", &st.sceneDef.render.autoExposureMax, 0.01f, kAutoExposureMaxLo,
+                         kAutoExposureMaxHi, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
+      // max >= 0.1 and max < min <= 4 here, so lowering min to max stays inside 0.05..4.
+      if (st.sceneDef.render.autoExposureMax < st.sceneDef.render.autoExposureMin)
+        st.sceneDef.render.autoExposureMin = st.sceneDef.render.autoExposureMax;
+      changed = true;
+    }
+    changed |= ImGui::DragFloat("目標輝度 (autoExposureKey)", &st.sceneDef.render.autoExposureKey, 0.005f, kAutoExposureKeyLo,
+                                kAutoExposureKeyHi, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::TextDisabled("ON: HDR シーンの対数平均輝度から露出を GPU で自動算出（固定 1/60 秒で適応）。");
+    ImGui::TextDisabled("speed=0 で固定。手動の露出 (exposure) は自動露出の開始値になります。");
     ImGui::SeparatorText("ポストプロセス (Sprint 26 HDR)");
     changed |= ImGui::Checkbox("FXAA", &st.sceneDef.render.fxaa);
     changed |= ImGui::SliderFloat("ブルーム強度 (bloom)", &st.sceneDef.render.bloom, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);

@@ -126,6 +126,11 @@ void saveScene(const SceneDef& s, const std::string& path) {
   if (s.render.aoRadius != 0.8f) rd.set("aoRadius", num(s.render.aoRadius));
   if (s.render.environmentMap) rd.set("environmentMap", Json::makeBool(true));
   if (s.render.environmentIntensity != 1.0f) rd.set("environmentIntensity", num(s.render.environmentIntensity));
+  if (s.render.autoExposure) rd.set("autoExposure", Json::makeBool(true));
+  if (s.render.autoExposureSpeed != 1.5f) rd.set("autoExposureSpeed", num(s.render.autoExposureSpeed));
+  if (s.render.autoExposureMin != 0.5f) rd.set("autoExposureMin", num(s.render.autoExposureMin));
+  if (s.render.autoExposureMax != 2.0f) rd.set("autoExposureMax", num(s.render.autoExposureMax));
+  if (s.render.autoExposureKey != 0.18f) rd.set("autoExposureKey", num(s.render.autoExposureKey));
   if (!s.render.lights.empty()) {
     Json la = Json::makeArray();
     for (const LightDef& l : s.render.lights) {
@@ -531,6 +536,28 @@ SceneDef loadScene(const std::string& path) {
       throw std::runtime_error("scene: 'render.aoRadius' must be in 0.05..4");
     if (s.render.environmentIntensity < 0.0f || s.render.environmentIntensity > 4.0f)
       throw std::runtime_error("scene: 'render.environmentIntensity' must be in 0..4");
+    if (c.has("autoExposure")) {
+      if (!c.at("autoExposure").isBool()) throw std::runtime_error("scene: 'render.autoExposure' must be a boolean");
+      s.render.autoExposure = c.at("autoExposure").boolean(false);
+    }
+    s.render.autoExposureSpeed = readNum(c, "autoExposureSpeed", s.render.autoExposureSpeed);
+    s.render.autoExposureMin = readNum(c, "autoExposureMin", s.render.autoExposureMin);
+    s.render.autoExposureMax = readNum(c, "autoExposureMax", s.render.autoExposureMax);
+    s.render.autoExposureKey = readNum(c, "autoExposureKey", s.render.autoExposureKey);
+    if (!std::isfinite(s.render.autoExposureSpeed) || s.render.autoExposureSpeed < 0.0f ||
+        s.render.autoExposureSpeed > kAutoExposureSpeedMax)
+      throw std::runtime_error("scene: 'render.autoExposureSpeed' must be in 0..10");
+    if (!std::isfinite(s.render.autoExposureMin) || s.render.autoExposureMin < kAutoExposureMinLo ||
+        s.render.autoExposureMin > kAutoExposureMinHi)
+      throw std::runtime_error("scene: 'render.autoExposureMin' must be in 0.05..4");
+    if (!std::isfinite(s.render.autoExposureMax) || s.render.autoExposureMax < kAutoExposureMaxLo ||
+        s.render.autoExposureMax > kAutoExposureMaxHi)
+      throw std::runtime_error("scene: 'render.autoExposureMax' must be in 0.1..8");
+    if (s.render.autoExposureMin > s.render.autoExposureMax)
+      throw std::runtime_error("scene: 'render.autoExposureMin' must be <= 'render.autoExposureMax'");
+    if (!std::isfinite(s.render.autoExposureKey) || s.render.autoExposureKey < kAutoExposureKeyLo ||
+        s.render.autoExposureKey > kAutoExposureKeyHi)
+      throw std::runtime_error("scene: 'render.autoExposureKey' must be in 0.01..2");
     if (c.has("lights")) {
       const Json& la = c.at("lights");
       if (!la.isArray()) throw std::runtime_error("scene: 'render.lights' must be an array");

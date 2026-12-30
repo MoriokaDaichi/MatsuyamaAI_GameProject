@@ -932,17 +932,19 @@ float4 ParticlePSMain(ParticleVSOut input) : SV_TARGET
 }
 
 // ------------------------------------------------------------------ Post passes (Sprint 26: HDR bloom -> tone map -> FXAA)
-// Separate root signature: b5 root constants (16 dwords), t5 source SRV table, t6 bloom SRV table, static s5 linear clamp.
+// Separate root signature: b5 root constants (16 dwords), t5 source SRV table, t6 bloom SRV table,
+// t7 exposure SRV table (Sprint 41), static s5 linear clamp.
 cbuffer PostConstants : register(b5)
 {
     float4 gPost;   // x: source texel X, y: source texel Y, z: bloom strength, w: HDR linear bloom threshold
-    float4 gPost2;  // x: FXAA enabled (0/1), y: exposure, z: saturation, w: contrast
-    float4 gPost3;  // x: bloom upsample weight, yzw reserved
-    float4 gPost4;  // reserved
+    float4 gPost2;  // x: FXAA enabled (0/1), y: exposure (manual; auto-exposure seed), z: saturation, w: contrast
+    float4 gPost3;  // x: bloom upsample weight, y: auto-exposure speed (1/s), z: auto-exposure key, w: fixed dt (s)
+    float4 gPost4;  // x: auto-exposure enabled (0/1), y: exposure history invalid (0/1), z: auto min, w: auto max
 };
 
-Texture2D gPostSource : register(t5);   // HDR scene target (bloom / tone map) or LDR image (FXAA)
-Texture2D gPostBloom : register(t6);    // HDR bloom accumulation (tone map)
+Texture2D gPostSource : register(t5);     // HDR scene target (bloom / tone map) or LDR image (FXAA)
+Texture2D gPostBloom : register(t6);      // HDR bloom accumulation (tone map)
+Texture2D gPostExposure : register(t7);   // Sprint 41: previous / current adapted exposure (1x1 R32_FLOAT)
 SamplerState gPostSampler : register(s5);
 
 struct PostVSOut
@@ -1036,7 +1038,13 @@ float4 TonemapPSMain(PostVSOut input) : SV_TARGET
         bloom = max(gPostBloom.SampleLevel(gPostSampler, input.uv, 0).rgb, 0.0);
     }
     float3 combined = max(hdr + bloom * gPost.z, 0.0);
-    float3 ldr = tonemapGrade(combined, float4(gPost2.yzw, 1.0));
+    // Sprint 41: adapted exposure when auto exposure is enabled, otherwise the manual render.exposure value.
+    float3 gradeParams = float3(gPost2.y, gPost2.z, gPost2.w);
+    if (gPost4.x > 0.5)
+    {
+        gradeParams.x = gPostExposure.Load(int3(0, 0, 0));
+    }
+    float3 ldr = tonemapGrade(combined, float4(gradeParams, 1.0));
     return float4(ldr, 1.0);
 }
 
@@ -1079,6 +1087,50 @@ float4 FxaaPSMain(PostVSOut input) : SV_TARGET
     float lumaB = dot(rgbB, kLuma);
     if (lumaB < lumaMin || lumaB > lumaMax) return float4(rgbA, 1.0);
     return float4(rgbB, 1.0);
+}
+
+// ------------------------------------------------------------------ Auto exposure (Sprint 41)
+// Fixed 32x18 sample grid over the resolved HDR scene target (independent of output / internal resolution).
+static const int kAutoExposureCols = 32;
+static const int kAutoExposureRows = 18;
+static const float kAutoExposureLumMin = 1e-4;   // floor of the log2 domain (pure black pixels)
+static const float kAutoExposureLumMax = 64.0;   // clamp very bright outliers (emitters / sun glints)
+
+// 1x1 pass: luminance measurement + temporal adaptation in one draw. Reads the resolved HDR scene (t5, linear
+// radiance before bloom / exposure / tone map) and the previous adapted exposure (t7), writes the new adapted
+// exposure (R32_FLOAT). The next exposure is lerp(prev, clamp(key / logAvgLum, min, max), 1 - exp(-speed * dt)).
+float4 AutoExposurePSMain(PostVSOut input) : SV_TARGET
+{
+    float sumLog = 0.0;
+    int count = 0;
+    [loop] for (int y = 0; y < kAutoExposureRows; ++y)
+    {
+        [loop] for (int x = 0; x < kAutoExposureCols; ++x)
+        {
+            float2 uv = (float2(x, y) + 0.5) / float2(kAutoExposureCols, kAutoExposureRows);
+            float3 c = gPostSource.SampleLevel(gPostSampler, uv, 0).rgb;
+            // Ignore non-finite samples and clamp negatives / extremes before the geometric mean.
+            if (any(isnan(c)) || any(isinf(c))) continue;
+            c = max(c, 0.0);
+            float lum = dot(c, float3(0.2126, 0.7152, 0.0722));
+            lum = clamp(lum, kAutoExposureLumMin, kAutoExposureLumMax);
+            sumLog += log2(lum);
+            ++count;
+        }
+    }
+    float avgLog = (count > 0) ? (sumLog / (float)count) : log2(kAutoExposureLumMin);
+    float avgLum = exp2(avgLog);
+    float minExp = gPost4.z;
+    float maxExp = gPost4.w;
+    float key = max(gPost3.z, 1e-4);
+    float target = clamp(key / max(avgLum, 1e-6), minExp, maxExp);
+    // History: the previous frame's adapted exposure, or the manual render.exposure on the first adapted frame.
+    float prev = (gPost4.y > 0.5) ? clamp(gPost2.y, minExp, maxExp)
+                                  : clamp(gPostExposure.Load(int3(0, 0, 0)), minExp, maxExp);
+    float dt = max(gPost3.w, 0.0);
+    float t = 1.0 - exp(-max(gPost3.y, 0.0) * dt);
+    float adapted = clamp(lerp(prev, target, t), minExp, maxExp);
+    return float4(adapted, 0.0, 0.0, 1.0);
 }
 
 // ------------------------------------------------------------------ SSAO (Sprint 29) + blur (Sprint 34)

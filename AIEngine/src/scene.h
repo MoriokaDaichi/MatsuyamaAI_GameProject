@@ -78,8 +78,24 @@ struct RenderCfg {
   // Procedural HDR environment map IBL (Sprint 29): opt-in, generated from sky/sun settings.
   bool environmentMap = false;   // scenes without it keep the legacy procedural ambient IBL
   float environmentIntensity = 1.0f;  // 0..4 multiplier for environment diffuse/specular
+  // Automatic eye adaptation (Sprint 41): GPU log-average luminance of the HDR scene target drives exposure.
+  // Off by default: manual render.exposure is used and rendering is byte-identical to Sprint 39/40.
+  bool autoExposure = false;
+  float autoExposureSpeed = 1.5f;  // adaptation speed in 1/s (0..10); 0 = frozen at the starting exposure
+  float autoExposureMin = 0.5f;    // adapted exposure clamp lower bound (0.05..4)
+  float autoExposureMax = 2.0f;    // adapted exposure clamp upper bound (0.1..8)
+  float autoExposureKey = 0.18f;   // target middle gray: target exposure = key / log-average luminance (0.01..2)
   std::vector<LightDef> lights;  // up to kMaxSceneLights point/spot lights (Sprint 35: StructuredBuffer + tiled culling)
 };
+
+// Sprint 41: accepted ranges for auto-exposure settings (shared by loadScene, validate and Studio sliders).
+static constexpr float kAutoExposureSpeedMax = 10.0f;
+static constexpr float kAutoExposureMinLo = 0.05f;
+static constexpr float kAutoExposureMinHi = 4.0f;
+static constexpr float kAutoExposureMaxLo = 0.1f;
+static constexpr float kAutoExposureMaxHi = 8.0f;
+static constexpr float kAutoExposureKeyLo = 0.01f;
+static constexpr float kAutoExposureKeyHi = 2.0f;
 
 // Sprint 38: billboard particle fade-in (seconds) default / maximum accepted for emitter.fadeIn.
 static constexpr float kEmitFadeInDefault = 0.08f;
