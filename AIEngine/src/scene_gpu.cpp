@@ -43,9 +43,10 @@ constexpr UINT kRtvAo = 3 + kPostBloomCount;
 constexpr UINT kRtvAoBlur = kRtvAo + 1;  // Sprint 34: horizontal AO blur scratch target
 constexpr UINT kRtvExposure0 = kRtvAoBlur + 1;  // Sprint 41: auto-exposure ping-pong targets 0, 1
 constexpr UINT kRtvCount = kRtvExposure0 + 2;
-// Sprint 41: one adaptation step per recorded frame uses a fixed 1/60 s dt (never wall-clock time), so the same
-// frame sequence always yields the same exposure curve regardless of window pacing or GPU speed.
+// Sprint 41: one adaptation step per recorded frame. The default dt is fixed (never wall-clock time), so watch/bench
+// yield the same exposure curve for the same frame sequence; play/Studio override it with the real frame time.
 constexpr float kAutoExposureFixedDt = 1.0f / 60.0f;
+constexpr float kAutoExposureMaxDt = 0.25f;  // upper bound after a stall (loading, window drag)
 // Sprint 28: cascaded shadow map constants. Practical split scheme (lambda), up to 4 cascades, fixed
 // light view so texel snapping only depends on fixed light-space axes.
 constexpr UINT kMaxShadowCascades = 4;
@@ -2411,6 +2412,10 @@ int SceneGpu::ensureModel(const std::string& relPath, double* outNextCheck) {
   models_.push_back(std::move(entry));
   modelIndex_[relPath] = idx;
   return idx;
+}
+
+void SceneGpu::setAutoExposureDt(float seconds) {
+  autoExposureDt_ = std::isfinite(seconds) ? std::clamp(seconds, 0.0f, kAutoExposureMaxDt) : kAutoExposureFixedDt;
 }
 
 void SceneGpu::swapWith(SceneGpu& other) noexcept {
@@ -5440,7 +5445,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   const float autoInit = exposureHistoryValid_ ? 0.0f : 1.0f;
   auto setPostConstants = [&](const float texelX, const float texelY, const float upWeight) {
     const float c[16] = {texelX, texelY, bloomStrength, bloomThreshold, fxaaFlag, exposure, saturation, contrast,
-                         upWeight, autoSpeed, autoKey, kAutoExposureFixedDt,
+                         upWeight, autoSpeed, autoKey, autoExposureDt_,
                          autoEnable, autoInit, autoLo, autoHi};
     cmd->SetGraphicsRoot32BitConstants(0, 16, c, 0);
   };
@@ -5470,7 +5475,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   // Sprint 41: automatic eye adaptation. One 1x1 pass per frame when enabled: samples the resolved HDR sceneColor_
   // (pre-bloom, pre-tone-map, exposure-independent linear radiance) on a fixed 32x18 grid, takes the log-average
   // luminance, and writes exposureTex_[writeIdx] = clamp(lerp(prev, clamp(key / logAvgLum, min, max),
-  // 1 - exp(-speed * dt)), min, max) with dt = kAutoExposureFixedDt. prev is the previous frame's exposureTex_
+  // 1 - exp(-speed * dt)), min, max) with dt = autoExposureDt_ (fixed 1/60 unless the host sets it). prev is the previous frame's exposureTex_
   // [exposureIndex_] (ping-pong, same command list = ordered, no hazard); when history is invalid (init, shader
   // reload, or autoExposure toggled back on) the manual render.exposure seeds it, so there is no first-frame
   // flash. The manual path records no extra draw or barrier at all.

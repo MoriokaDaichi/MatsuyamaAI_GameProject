@@ -939,6 +939,7 @@ static int runPlay(const Options& opt, const SceneDef& def, const std::string& s
                 << rend.liveResolutionResources() << " creates=" << rend.resolutionCreates()
                 << " releases=" << rend.resolutionReleases() << "\n";
     }
+    rend.setAutoExposureDt(static_cast<float>(frameDt));
     if (!minimized) rend.render(drawCam, drawRc, items, nullptr, &hud, grab ? &grabBuf : nullptr, 320, 180);
     rend.pollGpuErrors();
     if (grab && !minimized) gifRec.addFrameBgra(grabBuf.data(), 320, 180);

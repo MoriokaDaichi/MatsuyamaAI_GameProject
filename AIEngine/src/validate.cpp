@@ -269,6 +269,11 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
       if (!std::isfinite(e.animFade) || e.animFade < 0.0f || e.animFade > kAnimFadeMax)
         addError(out, where + ": anim.fade must be in 0.." + std::to_string(static_cast<int>(kAnimFadeMax)) +
                              " seconds (got " + std::to_string(e.animFade) + ")");
+      if (!std::isfinite(e.animMoveThreshold) || e.animMoveThreshold < kAnimMoveThresholdMin ||
+          e.animMoveThreshold > kAnimMoveThresholdMax)
+        addError(out, where + ": anim.moveThreshold must be in 0.." +
+                            std::to_string(static_cast<int>(kAnimMoveThresholdMax)) + " units/s (got " +
+                            std::to_string(e.animMoveThreshold) + ")");
       if (e.model.empty()) {
         addWarning(out, where + ": anim applies to skinned glTF/GLB models only (set 'model')");
       } else {
@@ -281,18 +286,22 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
               if (gi.skin >= 0) hasSkin = true;
             }
             if (!hasSkin) addWarning(out, where + ": model has no skin; anim is ignored: " + e.model);
-            if (!e.animClip.empty()) {
-              bool found = false;
-              std::string names;
-              for (const GltfAnimation& a : gm.animations) {
-                if (a.name == e.animClip) found = true;
-                if (!names.empty()) names += ", ";
-                names += "'" + a.name + "'";
-              }
-              if (!found)
-                addError(out, where + ": anim.clip '" + e.animClip + "' not found in model (clips: " +
-                                  (names.empty() ? std::string("none") : names) + ")");
+            std::string names;
+            for (const GltfAnimation& a : gm.animations) {
+              if (!names.empty()) names += ", ";
+              names += "'" + a.name + "'";
             }
+            const std::string clipList = names.empty() ? std::string("none") : names;
+            auto checkClip = [&](const char* key, const std::string& clipName) {
+              if (clipName.empty()) return;
+              for (const GltfAnimation& a : gm.animations) {
+                if (a.name == clipName) return;
+              }
+              addError(out, where + ": anim." + key + " '" + clipName + "' not found in model (clips: " + clipList + ")");
+            };
+            // Sprint 40: anim.moveClip (when set) must name a clip of the same model, listed like anim.clip.
+            checkClip("clip", e.animClip);
+            checkClip("moveClip", e.animMoveClip);
           } catch (const std::exception& ex) {
             addError(out, where + ": model failed to load: " + std::string(ex.what()));
           }

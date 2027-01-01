@@ -2018,8 +2018,13 @@ static void drawInspector(StudioState& st, const ImVec2& pos, const ImVec2& size
         changed |= ImGui::DragFloat("開始オフセット (start 秒)", &e.animStart, 0.05f, -60.0f, 60.0f, "%.2f");
         changed |= ImGui::DragFloat("クロスフェード (fade 秒)", &e.animFade, 0.01f, 0.0f, kAnimFadeMax, "%.2f",
                                     ImGuiSliderFlags_AlwaysClamp);
+        // Sprint 40: move clip + threshold (empty moveClip = base clip only, same as before).
+        changed |= inputStringField("移動クリップ (moveClip)", e.animMoveClip);
+        changed |= ImGui::DragFloat("移動しきい値 (moveThreshold 単位/秒)", &e.animMoveThreshold, 0.05f,
+                                    kAnimMoveThresholdMin, kAnimMoveThresholdMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
         ImGui::TextDisabled("スキン付き glTF/GLB モデル用 (例: humanoid.glb の Idle / Walk)。時間はシミュレーション時刻から決まります");
-        ImGui::TextDisabled("fade は flow の action \"anim\" でクリップを切り替えたときのクロスフェード秒数 (0 = 即時)");
+        ImGui::TextDisabled("fade は flow の action \"anim\" や moveClip の自動切替のときのクロスフェード秒数 (0 = 即時)");
+        ImGui::TextDisabled("moveClip は水平速度が moveThreshold を超えると再生 (0.8×以下で base clip に戻る)。flow の action \"anim\" が優先");
       }
     }
     if (ImGui::CollapsingHeader("パーティクル (emitter)")) {
@@ -3877,6 +3882,7 @@ int main(int argc, char** argv) {
       }
     }
     sceneGpu.setRetireFence(dx.fenceValue + 1);
+    sceneGpu.setAutoExposureDt(static_cast<float>(realDt));
     sceneGpu.record(dx.cmd.Get(), cam, st.game.scene.render, items,
                     (st.showHud || st.showDebugOverlay) ? &hudInput : nullptr);
 

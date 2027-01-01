@@ -94,6 +94,11 @@ public:
   void record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, const RenderCfg& rc,
               const std::vector<DrawItem>& items, const HudFrameInput* hud = nullptr);
 
+  // Auto-exposure adaptation step (seconds) for the following record() calls. The default is the fixed 1/60 s step
+  // (watch / bench stay deterministic); interactive hosts (play, Studio) pass the real frame time every frame so
+  // the adaptation speed does not depend on the display refresh rate. Kept across shader reloads.
+  void setAutoExposureDt(float seconds);
+
   // Non-fatal asset warnings (missing texture/model, etc.) collected since the last call.
   std::vector<std::string> takeAssetMessages();
 
@@ -378,6 +383,7 @@ private:
   D3D12_RESOURCE_STATES exposureState_[kExposureTexCount]{};
   UINT exposureIndex_ = 0;
   bool exposureHistoryValid_ = false;
+  float autoExposureDt_ = 1.0f / 60.0f;  // see setAutoExposureDt(); host setting, intentionally not swapped by swapWith()
   Microsoft::WRL::ComPtr<ID3D12Resource> depth_;
   Microsoft::WRL::ComPtr<ID3D12Resource> depthLinear_;  // Sprint 29: single-sample depth prepass (SSAO input)
   Microsoft::WRL::ComPtr<ID3D12Resource> aoTarget_;     // Sprint 29: half-resolution R8 SSAO visibility (final after blur)

@@ -938,7 +938,7 @@ cbuffer PostConstants : register(b5)
 {
     float4 gPost;   // x: source texel X, y: source texel Y, z: bloom strength, w: HDR linear bloom threshold
     float4 gPost2;  // x: FXAA enabled (0/1), y: exposure (manual; auto-exposure seed), z: saturation, w: contrast
-    float4 gPost3;  // x: bloom upsample weight, y: auto-exposure speed (1/s), z: auto-exposure key, w: fixed dt (s)
+    float4 gPost3;  // x: bloom upsample weight, y: auto-exposure speed (1/s), z: auto-exposure key, w: adaptation dt (s)
     float4 gPost4;  // x: auto-exposure enabled (0/1), y: exposure history invalid (0/1), z: auto min, w: auto max
 };
 

@@ -132,6 +132,10 @@ struct Entity {
   std::string animClip;            // current clip name (def.animClip until a flow "anim" action overrides it)
   float animSwitchTime = 0.0f;     // Game::time when the current clip started (0 = scene start)
   std::vector<AnimFade> animOutgoing;  // clips being faded out, oldest first (empty when no fade is active)
+  // Sprint 40: automatic move clip selection. animManualOverride latches once a flow action "anim" switches this
+  // entity (manual clip wins over auto selection until reset/load); animMoveActive is the hysteresis state.
+  bool animManualOverride = false;
+  bool animMoveActive = false;
 };
 
 // Deterministic fixed-step game simulation. Shared by play, watch and sim modes.
@@ -212,6 +216,10 @@ private:
   void syncSolidCollider(int index);
   // Evaluates declarative scene.flowEvents after triggers/collectibles/clear state for this step.
   void updateFlowEvents(size_t triggersBefore);
+  // Sprint 40: starts a crossfade from the current runtime clip to `clip` (no-op for empty/same clip).
+  void switchAnimClip(Entity& e, const std::string& clip);
+  // Sprint 40: selects base vs move clip from horizontal speed with hysteresis (manual overrides excluded).
+  void updateMoveAnim();
   // Deterministic decorative particle update (Sprint 11).
   void updateParticles(float dt);
   float nextRand01();

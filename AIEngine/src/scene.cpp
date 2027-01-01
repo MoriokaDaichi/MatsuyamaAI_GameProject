@@ -286,6 +286,8 @@ void saveScene(const SceneDef& s, const std::string& path) {
       if (e.animSpeed != 1.0f) an.set("speed", num(e.animSpeed));
       if (e.animStart != 0.0f) an.set("start", num(e.animStart));
       if (e.animFade != 0.0f) an.set("fade", num(e.animFade));
+      if (!e.animMoveClip.empty()) an.set("moveClip", Json::makeString(e.animMoveClip));
+      if (e.animMoveThreshold != kAnimMoveThresholdDefault) an.set("moveThreshold", num(e.animMoveThreshold));
       ej.set("anim", an);
     }
     ents.push(ej);
@@ -881,6 +883,21 @@ SceneDef loadScene(const std::string& path) {
       if (!std::isfinite(e.animFade) || e.animFade < 0.0f || e.animFade > kAnimFadeMax)
         throw std::runtime_error("scene: entity '" + e.id + "' anim.fade must be in 0.." +
                                  std::to_string(static_cast<int>(kAnimFadeMax)) + " seconds");
+      // Sprint 40: optional move clip and speed threshold. Absent moveClip keeps the previous base-clip behavior.
+      if (an.has("moveClip")) {
+        if (!an.at("moveClip").isString())
+          throw std::runtime_error("scene: entity '" + e.id + "' anim.moveClip must be a string");
+        e.animMoveClip = an.at("moveClip").string("");
+      }
+      if (an.has("moveThreshold")) {
+        if (!an.at("moveThreshold").isNumber())
+          throw std::runtime_error("scene: entity '" + e.id + "' anim.moveThreshold must be a number");
+        e.animMoveThreshold = an.at("moveThreshold").f(kAnimMoveThresholdDefault);
+        if (!std::isfinite(e.animMoveThreshold) || e.animMoveThreshold < kAnimMoveThresholdMin ||
+            e.animMoveThreshold > kAnimMoveThresholdMax)
+          throw std::runtime_error("scene: entity '" + e.id + "' anim.moveThreshold must be in 0.." +
+                                   std::to_string(static_cast<int>(kAnimMoveThresholdMax)) + " units/s");
+      }
     }
 
     if (ej.has("trigger")) {
