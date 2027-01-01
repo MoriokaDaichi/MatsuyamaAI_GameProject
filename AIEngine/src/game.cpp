@@ -82,6 +82,8 @@ void Game::reset() {
     e.animClip = d.animClip;
     e.animSwitchTime = 0.0f;
     e.animOutgoing.clear();
+    e.animManualOverride = false;
+    e.animMoveActive = false;
     // The player is never a collectible: if it were, it would pick itself up at frame 1 (distance 0) and vanish.
     if (d.collectible && i != playerIndex) {
       totalOrbs++;
@@ -248,6 +250,10 @@ void Game::step(const InputState& inRaw, float dt) {
     e.pos = physics_.bodyPosition(entityBody_[i]);
     e.vel = physics_.bodyLinearVelocity(entityBody_[i]);
   }
+
+  // --- Sprint 40: automatic move clip selection from deterministic horizontal speed (after physics read-back,
+  // before flow events so a flow action "anim" fired in the same step takes precedence).
+  updateMoveAnim();
 
   // --- Rigid body contact events (Jolt ContactListener, drained every step).
   {
@@ -501,17 +507,47 @@ void Game::updateFlowEvents(size_t triggersBefore) {
       syncSolidCollider(idx);
     } else if (ev.action == "anim") {
       // Sprint 33: switch the target's runtime clip. Same clip = no-op so repeated triggers do not restart it.
-      if (!e.def.anim || ev.clip.empty() || e.animClip == ev.clip) continue;
-      if (e.def.animFade > 0.0f) {
-        // Keep clips that are still fading: the new fade must start from the pose that is visible right now.
-        e.animOutgoing.push_back(AnimFade{e.animClip, e.animSwitchTime, time, e.def.animFade});
-        if (e.animOutgoing.size() > static_cast<size_t>(kAnimOutgoingMax)) e.animOutgoing.erase(e.animOutgoing.begin());
-      } else {
-        e.animOutgoing.clear();
-      }
-      e.animClip = ev.clip;
-      e.animSwitchTime = time;  // the new clip starts at its anim.start offset at the switch time
+      // Sprint 40: a flow override wins over automatic move selection and latches until reset()/load.
+      if (!e.def.anim || ev.clip.empty()) continue;
+      e.animManualOverride = true;
+      e.animMoveActive = false;
+      switchAnimClip(e, ev.clip);
     }
+  }
+}
+
+void Game::switchAnimClip(Entity& e, const std::string& clip) {
+  if (!e.def.anim || clip.empty() || e.animClip == clip) return;
+  if (e.def.animFade > 0.0f) {
+    // Keep clips that are still fading: the new fade must start from the pose that is visible right now.
+    e.animOutgoing.push_back(AnimFade{e.animClip, e.animSwitchTime, time, e.def.animFade});
+    if (e.animOutgoing.size() > static_cast<size_t>(kAnimOutgoingMax)) e.animOutgoing.erase(e.animOutgoing.begin());
+  } else {
+    e.animOutgoing.clear();
+  }
+  e.animClip = clip;
+  e.animSwitchTime = time;  // the new clip starts at its anim.start offset at the switch time
+}
+
+void Game::updateMoveAnim() {
+  for (size_t i = 0; i < entities.size(); ++i) {
+    Entity& e = entities[i];
+    if (!e.def.anim || e.def.animMoveClip.empty() || e.animManualOverride) continue;
+    // Horizontal speed in units/s: player velocity, dynamic sphere velocity, static entities stay at 0 (base clip).
+    float hSpeed = 0.0f;
+    if (i == static_cast<size_t>(playerIndex)) {
+      hSpeed = std::sqrt(playerVel.x * playerVel.x + playerVel.z * playerVel.z);
+    } else if (e.def.dynamic) {
+      hSpeed = std::sqrt(e.vel.x * e.vel.x + e.vel.z * e.vel.z);
+    }
+    // Hysteresis: enter the move clip strictly above moveThreshold, fall back to the base clip at or below
+    // kAnimMoveExitFactor * moveThreshold. At threshold 0 this is "any speed > 0 moves, speed 0 is idle".
+    const float threshold = e.def.animMoveThreshold;
+    const float exitSpeed = threshold * kAnimMoveExitFactor;
+    const bool wantMove = e.animMoveActive ? (hSpeed > exitSpeed) : (hSpeed > threshold);
+    if (wantMove == e.animMoveActive) continue;
+    e.animMoveActive = wantMove;
+    switchAnimClip(e, wantMove ? e.def.animMoveClip : e.def.animClip);
   }
 }
 
@@ -580,12 +616,16 @@ Json Game::saveStateJson() const {
   for (int i = 0; i < (int)entities.size(); ++i) {
     const Entity& e = entities[i];
     if (!e.def.anim) continue;
-    const bool differs = e.animClip != e.def.animClip || e.animSwitchTime != 0.0f || !e.animOutgoing.empty();
+    const bool differs = e.animClip != e.def.animClip || e.animSwitchTime != 0.0f || !e.animOutgoing.empty() ||
+                         e.animManualOverride || e.animMoveActive;
     if (!differs) continue;
     Json a = Json::makeObject();
     a.set("id", Json::makeString(e.def.id));
     a.set("clip", Json::makeString(e.animClip));
     a.set("switch", Json::makeNumber(e.animSwitchTime));
+    // Sprint 40: flow override latch and hysteresis state (written only when set; older saves omit them).
+    if (e.animManualOverride) a.set("manual", Json::makeBool(true));
+    if (e.animMoveActive) a.set("move", Json::makeBool(true));
     auto writeFade = [](Json& out, const AnimFade& f) {
       out.set("prevClip", Json::makeString(f.clip));
       out.set("prevSwitch", Json::makeNumber(f.switchTime));
@@ -693,6 +733,14 @@ bool Game::loadStateJson(const Json& j, std::string* errOut) {
     std::string clip;
     float switchTime = 0.0f;
     std::vector<AnimFade> outgoing;
+    bool manual = false;  // Sprint 40: flow action "anim" latched (disables automatic move clip selection)
+    bool moveActive = false;  // Sprint 40: automatic selection hysteresis state
+  };
+  auto readAnimFlag = [](const Json& o, const char* key, bool& out) -> bool {
+    if (!o.has(key)) return true;
+    if (!o.at(key).isBool()) return false;
+    out = o.at(key).boolean(false);
+    return true;
   };
   auto readAnimNum = [](const Json& o, const char* key, float& out) -> bool {
     if (!o.has(key)) return true;
@@ -719,7 +767,8 @@ bool Game::loadStateJson(const Json& j, std::string* errOut) {
       AnimSave as;
       as.id = ao.at("id").string("");
       as.clip = ao.at("clip").string("");
-      if (as.id.empty() || as.clip.empty() || !readAnimNum(ao, "switch", as.switchTime))
+      if (as.id.empty() || as.clip.empty() || !readAnimNum(ao, "switch", as.switchTime) ||
+          !readAnimFlag(ao, "manual", as.manual) || !readAnimFlag(ao, "move", as.moveActive))
         return fail("state.animOverrides entry invalid");
       if (ao.has("olderFades")) {
         const Json& older = ao.at("olderFades");
@@ -816,6 +865,8 @@ bool Game::loadStateJson(const Json& j, std::string* errOut) {
       e.animClip = as.clip;
       e.animSwitchTime = as.switchTime;
       e.animOutgoing = as.outgoing;
+      e.animManualOverride = as.manual;
+      e.animMoveActive = as.moveActive;
       break;
     }
   }
