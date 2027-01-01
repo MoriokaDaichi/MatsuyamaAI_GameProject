@@ -31,15 +31,22 @@ constexpr DXGI_FORMAT kHdrColorFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;  // Spri
 constexpr DXGI_FORMAT kDepthFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
 constexpr UINT kSrvHeapSize = 2048;
 constexpr UINT kPostBloomCount = 6;  // must match SceneGpu::kBloomMips
-constexpr UINT kPostSrvScene = 0;    // postSrvHeap_ layout: sceneColor_, bloom mips, ldrTarget_
+constexpr UINT kPostSrvScene = 0;    // postSrvHeap_ layout: sceneColor_, bloom mips, ldrTarget_, exposure ping-pong
 constexpr UINT kPostSrvBloom0 = 1;
 constexpr UINT kPostSrvLdr = 1 + kPostBloomCount;
+constexpr UINT kPostSrvExposure0 = kPostSrvLdr + 1;  // Sprint 41: adapted exposure textures 0, 1 (R32_FLOAT 1x1)
+constexpr UINT kPostSrvCount = kPostSrvExposure0 + 2;
 constexpr UINT kRtvScene = 1;        // rtvHeap_ layout: offscreen_, scene target, ldrTarget_, bloom mips, AO target
 constexpr UINT kRtvLdr = 2;
 constexpr UINT kRtvBloom0 = 3;
 constexpr UINT kRtvAo = 3 + kPostBloomCount;
 constexpr UINT kRtvAoBlur = kRtvAo + 1;  // Sprint 34: horizontal AO blur scratch target
-constexpr UINT kRtvCount = kRtvAoBlur + 1;
+constexpr UINT kRtvExposure0 = kRtvAoBlur + 1;  // Sprint 41: auto-exposure ping-pong targets 0, 1
+constexpr UINT kRtvCount = kRtvExposure0 + 2;
+// Sprint 41: one adaptation step per recorded frame. The default dt is fixed (never wall-clock time), so watch/bench
+// yield the same exposure curve for the same frame sequence; play/Studio override it with the real frame time.
+constexpr float kAutoExposureFixedDt = 1.0f / 60.0f;
+constexpr float kAutoExposureMaxDt = 0.25f;  // upper bound after a stall (loading, window drag)
 // Sprint 28: cascaded shadow map constants. Practical split scheme (lambda), up to 4 cascades, fixed
 // light view so texel snapping only depends on fixed light-space axes.
 constexpr UINT kMaxShadowCascades = 4;
@@ -1695,6 +1702,7 @@ void SceneGpu::shutdown() {
   bloomUpPso_.Reset();
   tonemapPso_.Reset();
   fxaaPso_.Reset();
+  autoExposurePso_.Reset();
   particlePso_.Reset();
   transparentPso_.Reset();
   shadowPso_.Reset();
@@ -1705,6 +1713,12 @@ void SceneGpu::shutdown() {
   rootSig_.Reset();
   postRootSig_.Reset();
   shadowMap_.Reset();
+  for (UINT i = 0; i < kExposureTexCount; ++i) {
+    exposureTex_[i].Reset();
+    exposureState_[i] = D3D12_RESOURCE_STATE_COMMON;
+  }
+  exposureIndex_ = 0;
+  exposureHistoryValid_ = false;
   releaseResolutionTargets();
   hasViewportSrv_ = false;
   postSrvHeap_.Reset();
@@ -2400,6 +2414,10 @@ int SceneGpu::ensureModel(const std::string& relPath, double* outNextCheck) {
   return idx;
 }
 
+void SceneGpu::setAutoExposureDt(float seconds) {
+  autoExposureDt_ = std::isfinite(seconds) ? std::clamp(seconds, 0.0f, kAutoExposureMaxDt) : kAutoExposureFixedDt;
+}
+
 void SceneGpu::swapWith(SceneGpu& other) noexcept {
   using std::swap;
   swap(batchStaging_, other.batchStaging_);
@@ -2431,6 +2449,12 @@ void SceneGpu::swapWith(SceneGpu& other) noexcept {
     swap(bloomState_[i], other.bloomState_[i]);
   }
   swap(ldrState_, other.ldrState_);
+  for (UINT i = 0; i < kExposureTexCount; ++i) {
+    swap(exposureTex_[i], other.exposureTex_[i]);
+    swap(exposureState_[i], other.exposureState_[i]);
+  }
+  swap(exposureIndex_, other.exposureIndex_);
+  swap(exposureHistoryValid_, other.exposureHistoryValid_);
   swap(depth_, other.depth_);
   swap(depthLinear_, other.depthLinear_);
   swap(aoTarget_, other.aoTarget_);
@@ -2456,6 +2480,7 @@ void SceneGpu::swapWith(SceneGpu& other) noexcept {
   swap(bloomUpPso_, other.bloomUpPso_);
   swap(tonemapPso_, other.tonemapPso_);
   swap(fxaaPso_, other.fxaaPso_);
+  swap(autoExposurePso_, other.autoExposurePso_);
   swap(particlePso_, other.particlePso_);
   swap(transparentPso_, other.transparentPso_);
   swap(shadowPso_, other.shadowPso_);
@@ -2872,7 +2897,8 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
   {
     D3D12_DESCRIPTOR_HEAP_DESC rtvHd{};
     rtvHd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-    rtvHd.NumDescriptors = kRtvCount;  // 0 offscreen, 1 HDR scene, 2 LDR tone-map, 3..8 bloom mips, 9 SSAO, 10 AO blur
+    rtvHd.NumDescriptors = kRtvCount;  // 0 offscreen, 1 HDR scene, 2 LDR tone-map, 3..8 bloom mips, 9 SSAO, 10 AO blur,
+                                       // 11..12 Sprint 41 auto-exposure ping-pong (1x1 R32_FLOAT)
     check(device_->CreateDescriptorHeap(&rtvHd, IID_PPV_ARGS(rtvHeap_.GetAddressOf())), "SceneGpu create RTV heap");
     rtvInc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     D3D12_DESCRIPTOR_HEAP_DESC dsvHd{};
@@ -2887,10 +2913,11 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     check(device_->CreateDescriptorHeap(&srvHd, IID_PPV_ARGS(srvHeap_.GetAddressOf())), "SceneGpu create SRV heap");
     srvInc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
-    // Post-process source SRVs (sceneColor_, bloom mips, ldrTarget_) live in their own heap so srvHeap_ indices stay unchanged.
+    // Post-process source SRVs (sceneColor_, bloom mips, ldrTarget_, Sprint 41 exposure ping-pong) live in their own
+    // heap so srvHeap_ indices stay unchanged.
     D3D12_DESCRIPTOR_HEAP_DESC postHd{};
     postHd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    postHd.NumDescriptors = 2 + kPostBloomCount;
+    postHd.NumDescriptors = kPostSrvCount;
     postHd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     check(device_->CreateDescriptorHeap(&postHd, IID_PPV_ARGS(postSrvHeap_.GetAddressOf())), "SceneGpu create post SRV heap");
     postSrvInc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -2951,6 +2978,28 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
   static_assert(kBloomMips == kPostBloomCount, "bloom level count mismatch");
   pickMsaaSamples();
   createResolutionTargets();
+
+  // ----- Sprint 41: auto-exposure ping-pong targets (1x1 R32_FLOAT, owned by init; kept across resize).
+  //       RTV slots kRtvExposure0/1, postSrv SRV slots kPostSrvExposure0/1. Both start in RENDER_TARGET state;
+  //       the first enabled frame seeds history from the manual exposure (exposureHistoryValid_ == false).
+  {
+    D3D12_RESOURCE_DESC ed = tex2dDesc(1, 1, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+    D3D12_SHADER_RESOURCE_VIEW_DESC esrv{};
+    esrv.Format = DXGI_FORMAT_R32_FLOAT;
+    esrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    esrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    esrv.Texture2D.MipLevels = 1;
+    for (UINT i = 0; i < kExposureTexCount; ++i) {
+      check(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &ed, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                             nullptr, IID_PPV_ARGS(exposureTex_[i].GetAddressOf())),
+            "SceneGpu create auto-exposure target");
+      device_->CreateRenderTargetView(exposureTex_[i].Get(), nullptr, rtvCpu(kRtvExposure0 + i));
+      device_->CreateShaderResourceView(exposureTex_[i].Get(), &esrv, postSrvCpu(kPostSrvExposure0 + i));
+      exposureState_[i] = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    }
+    exposureIndex_ = 0;
+    exposureHistoryValid_ = false;
+  }
 
   // ----- Shadow map array (DSV 1 / SRV 0), owned by init (not recreated on resize)
   // Sprint 28: Texture2DArray with one slice per cascade (R32_TYPELESS depth, SRV R32_FLOAT array).
@@ -3332,14 +3381,16 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
           "SceneGpu CreateRootSignature (skin)");
   }
 
-  // ----- Post-process root signature (Sprint 26:
+  // ----- Post-process root signature (Sprint 26, Sprint 41 adds the exposure table:
   //   param0: root constants b5 (16 dwords: texelX, texelY, bloomStrength, bloomThreshold, fxaa, exposure,
-  //           saturation, contrast, bloomUpsampleWeight, 7 reserved)
+  //           saturation, contrast, bloomUpsampleWeight; Sprint 41 fills the remaining 7: autoSpeed, autoKey,
+  //           autoDt, autoEnable, autoInit, autoMin, autoMax)
   //   param1: descriptor table t5 (source SRV: HDR scene / bloom source / LDR image)
   //   param2: descriptor table t6 (bloom accumulation SRV for the tone-map pass)
+  //   param3: descriptor table t7 (Sprint 41: previous / current adapted exposure SRV, 1x1 R32_FLOAT)
   //   static sampler s5 (linear clamp)
   {
-    D3D12_DESCRIPTOR_RANGE ranges[2]{};
+    D3D12_DESCRIPTOR_RANGE ranges[3]{};
     ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     ranges[0].NumDescriptors = 1;
     ranges[0].BaseShaderRegister = 5;
@@ -3347,14 +3398,16 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     ranges[0].OffsetInDescriptorsFromTableStart = 0;
     ranges[1] = ranges[0];
     ranges[1].BaseShaderRegister = 6;
+    ranges[2] = ranges[0];
+    ranges[2].BaseShaderRegister = 7;  // Sprint 41: adapted exposure (t7)
 
-    D3D12_ROOT_PARAMETER params[3]{};
+    D3D12_ROOT_PARAMETER params[4]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.ShaderRegister = 5;
     params[0].Constants.RegisterSpace = 0;
     params[0].Constants.Num32BitValues = 16;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 3; ++i) {
       params[1 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
       params[1 + i].DescriptorTable.NumDescriptorRanges = 1;
       params[1 + i].DescriptorTable.pDescriptorRanges = &ranges[i];
@@ -3372,7 +3425,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     D3D12_ROOT_SIGNATURE_DESC rsd{};
-    rsd.NumParameters = 3;
+    rsd.NumParameters = 4;
     rsd.pParameters = params;
     rsd.NumStaticSamplers = 1;
     rsd.pStaticSamplers = &sampler;
@@ -3499,6 +3552,7 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     ComPtr<ID3DBlob> bloomUpPs = compileShader(src, shaderPath, "BloomUpPSMain", "ps_5_0");
     ComPtr<ID3DBlob> tonemapPs = compileShader(src, shaderPath, "TonemapPSMain", "ps_5_0");
     ComPtr<ID3DBlob> fxaaPs = compileShader(src, shaderPath, "FxaaPSMain", "ps_5_0");
+    ComPtr<ID3DBlob> autoExposurePs = compileShader(src, shaderPath, "AutoExposurePSMain", "ps_5_0");
     auto makePostPso = [&](const ComPtr<ID3DBlob>& ps, DXGI_FORMAT rtFormat, bool additiveBlend,
                            ComPtr<ID3D12PipelineState>& out, const char* what) {
       D3D12_GRAPHICS_PIPELINE_STATE_DESC ppd{};
@@ -3534,6 +3588,9 @@ void SceneGpu::initFresh(ID3D12Device* device, ID3D12CommandQueue* queue, int wi
     makePostPso(bloomUpPs, kHdrColorFormat, true, bloomUpPso_, "SceneGpu CreateGraphicsPipelineState (bloom up)");
     makePostPso(tonemapPs, kColorFormat, false, tonemapPso_, "SceneGpu CreateGraphicsPipelineState (tonemap)");
     makePostPso(fxaaPs, kColorFormat, false, fxaaPso_, "SceneGpu CreateGraphicsPipelineState (fxaa)");
+    // Sprint 41: 1x1 luminance + adaptation pass writing R32_FLOAT (only drawn when render.autoExposure is true).
+    makePostPso(autoExposurePs, DXGI_FORMAT_R32_FLOAT, false, autoExposurePso_,
+                "SceneGpu CreateGraphicsPipelineState (auto exposure)");
 
     // Sprint 29: SSAO fullscreen pass using the main root signature (b0 Frame + t7..t15 table), R8_UNORM output.
     // Sprint 34 adds depth-aware horizontal / vertical blur passes using the same signature and target format.
@@ -5362,7 +5419,6 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     cmd->ResourceBarrier(1, &sb);
     sceneState_ = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
   }
-  markTimestamp(13);
 
   // Sprint 27: 3D passes/bloom sample the internal-resolution HDR targets; tonemap/FXAA output to width_/height_.
   const float postTexelX = 1.0f / static_cast<float>(renderWidth_);
@@ -5375,9 +5431,22 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   const float exposure = std::clamp(rc.exposure, 0.1f, 4.0f);
   const float saturation = std::clamp(rc.saturation, 0.0f, 2.0f);
   const float contrast = std::clamp(rc.contrast, 0.5f, 2.0f);
+  // Sprint 41: auto-exposure constants fill the 7 reserved dwords of b5. With autoEnable == 0 the shader keeps
+  // using gPost2.y (manual exposure) and the exposure table is never read, so the manual path is unchanged.
+  const bool autoExposureOn = rc.autoExposure;
+  const float autoSpeed = std::clamp(rc.autoExposureSpeed, 0.0f, kAutoExposureSpeedMax);
+  const float autoMin = std::clamp(rc.autoExposureMin, kAutoExposureMinLo, kAutoExposureMinHi);
+  const float autoMax = std::clamp(rc.autoExposureMax, kAutoExposureMaxLo, kAutoExposureMaxHi);
+  const float autoLo = std::min(autoMin, autoMax);
+  const float autoHi = std::max(autoMin, autoMax);
+  const float autoKey = std::clamp(rc.autoExposureKey, kAutoExposureKeyLo, kAutoExposureKeyHi);
+  const float autoEnable = autoExposureOn ? 1.0f : 0.0f;
+  // autoInit is latched before the pass below updates exposureHistoryValid_: 1 = seed from manual exposure.
+  const float autoInit = exposureHistoryValid_ ? 0.0f : 1.0f;
   auto setPostConstants = [&](const float texelX, const float texelY, const float upWeight) {
     const float c[16] = {texelX, texelY, bloomStrength, bloomThreshold, fxaaFlag, exposure, saturation, contrast,
-                         upWeight, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+                         upWeight, autoSpeed, autoKey, autoExposureDt_,
+                         autoEnable, autoInit, autoLo, autoHi};
     cmd->SetGraphicsRoot32BitConstants(0, 16, c, 0);
   };
   auto setPostTarget = [&](UINT rtvIndex, UINT w, UINT h) {
@@ -5403,6 +5472,46 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     }
   };
 
+  // Sprint 41: automatic eye adaptation. One 1x1 pass per frame when enabled: samples the resolved HDR sceneColor_
+  // (pre-bloom, pre-tone-map, exposure-independent linear radiance) on a fixed 32x18 grid, takes the log-average
+  // luminance, and writes exposureTex_[writeIdx] = clamp(lerp(prev, clamp(key / logAvgLum, min, max),
+  // 1 - exp(-speed * dt)), min, max) with dt = autoExposureDt_ (fixed 1/60 unless the host sets it). prev is the previous frame's exposureTex_
+  // [exposureIndex_] (ping-pong, same command list = ordered, no hazard); when history is invalid (init, shader
+  // reload, or autoExposure toggled back on) the manual render.exposure seeds it, so there is no first-frame
+  // flash. The manual path records no extra draw or barrier at all.
+  if (autoExposureOn) {
+    const UINT readIdx = exposureIndex_;
+    const UINT writeIdx = 1 - readIdx;
+    cmd->SetGraphicsRootSignature(postRootSig_.Get());
+    ID3D12DescriptorHeap* autoHeaps[] = {postSrvHeap_.Get()};
+    cmd->SetDescriptorHeaps(1, autoHeaps);
+    cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    if (exposureState_[writeIdx] != D3D12_RESOURCE_STATE_RENDER_TARGET) {
+      D3D12_RESOURCE_BARRIER ebToRt = makeTransition(exposureTex_[writeIdx].Get(), exposureState_[writeIdx],
+                                                     D3D12_RESOURCE_STATE_RENDER_TARGET);
+      cmd->ResourceBarrier(1, &ebToRt);
+      exposureState_[writeIdx] = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    }
+    setPostTarget(kRtvExposure0 + writeIdx, 1, 1);
+    cmd->SetPipelineState(autoExposurePso_.Get());
+    setPostConstants(postTexelX, postTexelY, 1.0f);
+    cmd->SetGraphicsRootDescriptorTable(1, postSrvGpu(kPostSrvScene));  // t5: resolved HDR sceneColor_
+    cmd->SetGraphicsRootDescriptorTable(2, postSrvGpu(kPostSrvScene));  // t6: unused (table kept valid)
+    cmd->SetGraphicsRootDescriptorTable(3, postSrvGpu(kPostSrvExposure0 + readIdx));  // t7: previous exposure
+    cmd->DrawInstanced(3, 1, 0, 0);
+    countDraw(1);
+    D3D12_RESOURCE_BARRIER ebToPsr = makeTransition(exposureTex_[writeIdx].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    cmd->ResourceBarrier(1, &ebToPsr);
+    exposureState_[writeIdx] = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    exposureIndex_ = writeIdx;
+    exposureHistoryValid_ = true;
+  } else {
+    // Re-enabling auto exposure later restarts deterministically from the manual exposure.
+    exposureHistoryValid_ = false;
+  }
+  markTimestamp(13);
+
   // HDR bloom: prefilter to half res, progressive 13-tap downsample, additive tent upsample.
   markTimestamp(14);
   if (bloomStrength > 0.0f && bloomLevels_ > 0) {
@@ -5419,6 +5528,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
     setPostConstants(postTexelX, postTexelY, 1.0f);
     cmd->SetGraphicsRootDescriptorTable(1, postSrvGpu(kPostSrvScene));
     cmd->SetGraphicsRootDescriptorTable(2, postSrvGpu(kPostSrvScene));
+    cmd->SetGraphicsRootDescriptorTable(3, postSrvGpu(kPostSrvExposure0 + exposureIndex_));  // t7 (not read here)
     cmd->DrawInstanced(3, 1, 0, 0);
     countDraw(1);
     for (int i = 1; i < levels; ++i) {
@@ -5469,6 +5579,8 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   setPostConstants(postTexelX, postTexelY, 1.0f);
   cmd->SetGraphicsRootDescriptorTable(1, postSrvGpu(kPostSrvScene));
   cmd->SetGraphicsRootDescriptorTable(2, postSrvGpu(kPostSrvBloom0));
+  // Sprint 41: adapted exposure (1x1 R32_FLOAT); TonemapPSMain reads it only when auto-exposure is enabled.
+  cmd->SetGraphicsRootDescriptorTable(3, postSrvGpu(kPostSrvExposure0 + exposureIndex_));
   cmd->DrawInstanced(3, 1, 0, 0);
   countDraw(1);
   markTimestamp(17);
@@ -5485,6 +5597,7 @@ void SceneGpu::record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, co
   cmd->SetPipelineState(fxaaPso_.Get());
   setPostConstants(outTexelX, outTexelY, 1.0f);
   cmd->SetGraphicsRootDescriptorTable(1, postSrvGpu(kPostSrvLdr));
+  cmd->SetGraphicsRootDescriptorTable(3, postSrvGpu(kPostSrvExposure0 + exposureIndex_));  // t7 (not read here)
   cmd->DrawInstanced(3, 1, 0, 0);
   countDraw(1);
   markTimestamp(19);

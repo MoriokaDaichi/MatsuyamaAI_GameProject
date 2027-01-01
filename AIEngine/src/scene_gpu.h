@@ -94,6 +94,11 @@ public:
   void record(ID3D12GraphicsCommandList* cmd, const CameraState& cam, const RenderCfg& rc,
               const std::vector<DrawItem>& items, const HudFrameInput* hud = nullptr);
 
+  // Auto-exposure adaptation step (seconds) for the following record() calls. The default is the fixed 1/60 s step
+  // (watch / bench stay deterministic); interactive hosts (play, Studio) pass the real frame time every frame so
+  // the adaptation speed does not depend on the display refresh rate. Kept across shader reloads.
+  void setAutoExposureDt(float seconds);
+
   // Non-fatal asset warnings (missing texture/model, etc.) collected since the last call.
   std::vector<std::string> takeAssetMessages();
 
@@ -370,6 +375,15 @@ private:
   static constexpr UINT kBloomMips = 6;                    // half..1/64 resolution HDR bloom pyramid
   Microsoft::WRL::ComPtr<ID3D12Resource> bloomMips_[kBloomMips];
   D3D12_RESOURCE_STATES bloomState_[kBloomMips]{};  D3D12_RESOURCE_STATES ldrState_ = D3D12_RESOURCE_STATE_RENDER_TARGET;
+  // Sprint 41: auto-exposure ping-pong (1x1 R32_FLOAT, resolution-independent, kept across resize).
+  // exposureIndex_ is the texture written by the latest adapted frame (read by the tone-map pass);
+  // the other one is the previous frame's history input for the next adaptation step.
+  static constexpr UINT kExposureTexCount = 2;
+  Microsoft::WRL::ComPtr<ID3D12Resource> exposureTex_[kExposureTexCount];
+  D3D12_RESOURCE_STATES exposureState_[kExposureTexCount]{};
+  UINT exposureIndex_ = 0;
+  bool exposureHistoryValid_ = false;
+  float autoExposureDt_ = 1.0f / 60.0f;  // see setAutoExposureDt(); host setting, intentionally not swapped by swapWith()
   Microsoft::WRL::ComPtr<ID3D12Resource> depth_;
   Microsoft::WRL::ComPtr<ID3D12Resource> depthLinear_;  // Sprint 29: single-sample depth prepass (SSAO input)
   Microsoft::WRL::ComPtr<ID3D12Resource> aoTarget_;     // Sprint 29: half-resolution R8 SSAO visibility (final after blur)
@@ -419,6 +433,7 @@ private:
   Microsoft::WRL::ComPtr<ID3D12PipelineState> bloomUpPso_;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> tonemapPso_;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> fxaaPso_;
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> autoExposurePso_;  // Sprint 41: luminance + adaptation -> 1x1 R32_FLOAT
   Microsoft::WRL::ComPtr<ID3D12PipelineState> particlePso_;      // additive billboard particles (Sprint 16)
   Microsoft::WRL::ComPtr<ID3D12PipelineState> transparentPso_;   // alpha-blended transparent meshes (Sprint 17)
   Microsoft::WRL::ComPtr<ID3D12PipelineState> shadowPso_;

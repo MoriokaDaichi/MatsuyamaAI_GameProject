@@ -447,6 +447,22 @@ ValidationResult validateScene(const SceneDef& scene, const std::string& rootDir
   if (scene.render.environmentIntensity < 0.0f || scene.render.environmentIntensity > 4.0f)
     addError(out, "render.environmentIntensity must be in 0..4 (got " +
                       std::to_string(scene.render.environmentIntensity) + ")");
+  // Sprint 41: automatic eye adaptation.
+  if (!std::isfinite(scene.render.autoExposureSpeed) || scene.render.autoExposureSpeed < 0.0f ||
+      scene.render.autoExposureSpeed > kAutoExposureSpeedMax)
+    addError(out, "render.autoExposureSpeed must be in 0..10 (got " + std::to_string(scene.render.autoExposureSpeed) + ")");
+  if (!std::isfinite(scene.render.autoExposureMin) || scene.render.autoExposureMin < kAutoExposureMinLo ||
+      scene.render.autoExposureMin > kAutoExposureMinHi)
+    addError(out, "render.autoExposureMin must be in 0.05..4 (got " + std::to_string(scene.render.autoExposureMin) + ")");
+  if (!std::isfinite(scene.render.autoExposureMax) || scene.render.autoExposureMax < kAutoExposureMaxLo ||
+      scene.render.autoExposureMax > kAutoExposureMaxHi)
+    addError(out, "render.autoExposureMax must be in 0.1..8 (got " + std::to_string(scene.render.autoExposureMax) + ")");
+  if (scene.render.autoExposureMin > scene.render.autoExposureMax)
+    addError(out, "render.autoExposureMin must be <= render.autoExposureMax (got " +
+                      std::to_string(scene.render.autoExposureMin) + " > " + std::to_string(scene.render.autoExposureMax) + ")");
+  if (!std::isfinite(scene.render.autoExposureKey) || scene.render.autoExposureKey < kAutoExposureKeyLo ||
+      scene.render.autoExposureKey > kAutoExposureKeyHi)
+    addError(out, "render.autoExposureKey must be in 0.01..2 (got " + std::to_string(scene.render.autoExposureKey) + ")");
   if (static_cast<int>(scene.render.lights.size()) > kMaxSceneLights)
     addError(out, "render.lights has " + std::to_string(scene.render.lights.size()) + " entries (max " +
                       std::to_string(kMaxSceneLights) + "; extra lights are ignored by the renderer)");

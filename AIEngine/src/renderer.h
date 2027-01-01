@@ -50,6 +50,8 @@ public:
   void render(const CameraState& cam, const RenderCfg& rc, const std::vector<DrawItem>& items,
               const wchar_t* shotPath, const HudFrameInput* hud = nullptr,
               std::vector<uint8_t>* grabDownscaled = nullptr, int grabW = 320, int grabH = 180);
+  // Sprint 41: real frame time for auto exposure (play only; watch/bench keep the fixed 1/60 s default).
+  void setAutoExposureDt(float seconds) { scene_.setAutoExposureDt(seconds); }
   int width() const { return width_; }
   int height() const { return height_; }
 
